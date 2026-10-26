@@ -218,10 +218,8 @@ assembler, book, trigger and both bypasses: 14/14 caught. Two blind spots in the
 first version of the tests (threshold boundary, coincident enqueue/dequeue) were
 found this way and closed with the tests above.
 
-*Why cocotb and not UVM:* HFT FPGA teams overwhelmingly use Python/cocotb or
-in-house SV frameworks; the free toolchain here has no UVM-capable simulator;
-a Python model is far easier to keep bit-exact than an SV one. Adding a UVM-style
-testbench for a single block is possible but would be decoration.
+*Why cocotb and not UVM:* the free toolchain used here has no UVM-capable
+simulator, and a Python model is far easier to keep bit-exact than an SV one.
 
 *Not done:* formal proofs (SymbiYosys) of FIFO/book invariants; hardware-in-the-loop.
 
@@ -235,22 +233,21 @@ reports no timing.
 |---|---|---|---|---|
 | ≈ 2170 | ≈ 1690 | 14 / 43 | 4 | 152 |
 
-### 7.2 Vivado (to be filled in — run `make vivado` and `make sweep`)
+### 7.2 Vivado (`make vivado`, `make sweep`)
+
+Post-route, out-of-context, `xc7k70tfbg676-2`, Vivado 2026.1. Slack varies by about +/-0.3 ns between runs.
 
 | Part | Target | WNS (ns) | Fmax est. | LUT | FF | BRAM | Critical path |
 |---|---|---|---|---|---|---|---|
-| xc7k70t-2 | 6.4 ns | — | — | — | — | — | — |
-| | 5.0 ns | — | — | | | | |
-| | 4.0 ns | — | — | | | | |
+| xc7k70t-2 | 6.4 ns | +0.496 | | 5,820 (2,756 logic + 3,064 LUTRAM) | 1,798 | 0 | |
+| | 5.0 ns | +0.088 | about 200 MHz | | | | |
+| | 4.0 ns | -1.036 | | | | | message-FIFO read pointer, LUTRAM read, bypass mux, 32-bit price compare, drop-reason logic, `book/state` |
 
-Expected critical-path candidates to look at first: the `BT` state (occupancy
-mask → 64-way priority encode → level compare → `fired`/order register) and the
-Add path's level-RAM read → 32-bit add → write. Record one iteration
-(e.g. "WNS −0.4 → +0.1 ns after X") — that is the story interviewers probe.
+The iterations behind these numbers are in [TIMING_LOG.md](TIMING_LOG.md).
 
 ## 8. Optimisation roadmap (ordered by value)
 
-1. **Close timing and report Fmax** (§7.2); pipeline `BT` only if it limits.
+1. **Raise Fmax** (see [TIMING_LOG.md](TIMING_LOG.md)); pipeline `BT` only if it limits.
 2. **Speculative / cut-through transmit**: start streaming the constant 42-byte
    header before the book has decided, and poison the frame (e.g. bad FCS) if
    the trigger does not fire — needs MAC support. The first order byte can then
@@ -258,7 +255,7 @@ Add path's level-RAM read → 32-bit add → write. Record one iteration
 3. **Pipeline the book** (accept a message every cycle) with RAM write→read
    forwarding for back-to-back updates of the same level/order.
 4. **Per-symbol trigger parameters / imbalance (quantity-based) trigger.**
-5. **Tick-to-trade measured in hardware** with the PTP timestamp core
+5. **Tick-to-trade measured in hardware** with the timestamp core
    (timestamp at ingress SOF and egress SOF; histogram in BRAM).
 6. **Formal**: SymbiYosys on the FIFOs, order-table/level-RAM consistency, and
    the "exactly one order per rising edge" property.
@@ -267,14 +264,14 @@ Add path's level-RAM read → 32-bit add → write. Record one iteration
 
 * **MAC/PCS:** take 64-bit AXI-Stream from a 10G MAC (Forencich `eth_mac_10g`,
   XGMII/PCS 64b/66b). Its RX clock is a transceiver clock: cross into the core
-  clock with the Gray-coded async FIFO from the PTP project, or run the core on
+  clock with the Gray-coded async FIFO (`mdp_async_fifo`), or run the core on
   the same clock if the MAC and core share `clk`.
 * **Timestamps:** the PTP/timestamp core can tag frames at the MAC boundary to
   measure true wire-to-wire latency.
 * **Board constraints:** `syn/board_template.xdc`.
 
-## 10. Honest caveats
+## 10. Caveats
 * Latency numbers are RTL-simulation clock cycles, not hardware measurements.
-* The simplified protocol and fixed-window book are teaching-grade, not
-  production-grade; every simplification is listed above.
-* `syn/*.tcl` were written without a Vivado install to test against.
+* The simplified protocol and fixed-window book are not production-grade; every
+  simplification is listed above.
+* Vivado results are out-of-context (no MAC, no I/O constraints).
