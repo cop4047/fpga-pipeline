@@ -21,21 +21,25 @@ TB = os.path.join(ROOT, "tb")
 
 # (rtl file, text to replace, replacement, label)
 MUTANTS = [
-    ("mdp_book.sv", "(ask_lvl_c <= thr_lvl)", "(ask_lvl_c < thr_lvl)",
+    ("mdp_book.sv", "(LVL_W'(i) <= thr_lvl)", "(LVL_W'(i) < thr_lvl)",
      "trigger compare off-by-one"),
     ("mdp_book.sv", "(thr_diff >= 32'(N_LVL))", "(thr_diff > 32'(N_LVL))",
      "threshold exactly one window above base"),
-    ("mdp_book.sv", "mask[{w_sym, w_side}][w_lvl] <= (sub_qty != 32'd0);",
+    ("mdp_book.sv", "mask[{w_sym, w_side}][w_lvl] <= sub_nz;",
      "mask[{w_sym, w_side}][w_lvl] <= 1'b1;", "Del/Exe never clears occupancy bit"),
     ("mdp_book.sv", "if (oq_valid) begin\n                            drop_valid  <= 1'b1;\n                            drop_reason <= R_DUP_REF;",
      "if (1'b0) begin\n                            drop_valid  <= 1'b1;\n                            drop_reason <= R_DUP_REF;",
      "duplicate order ref not detected"),
-    ("mdp_book.sv", "m_del || rem_diff[32]", "m_del",
+    ("mdp_book.sv", "exe_all   = m_del || rem_diff[32];", "exe_all   = m_del;",
      "execute not clamped to remaining shares"),
     ("mdp_book.sv", "lvl_wdata = add_qty;", "lvl_wdata = lvl_rd;",
      "Add does not update level quantity"),
     ("mdp_book.sv", "else if (!cond_c) begin", "else if (1'b0) begin",
      "trigger never re-arms"),
+    ("mdp_book.sv", "if (w_side) sel_ask[w_lvl] <= sub_nz;", "if (w_side) sel_ask[w_lvl] <= 1'b1;",
+     "selected ask row not cleared on Del/Exe (v3 row copy)"),
+    ("mdp_fifo.sv", "if (push && (wp[AW-1:0] == rp_n)) head <= wr_data;",
+     "if (1'b0) head <= wr_data;", "FIFO head register misses write forward (v3)"),
     ("mdp_book.sv", "else if (!i_type_ok)", "else if (!i_type_ok)",   # placeholder removed below
      "(skipped placeholder)"),
     ("mdp_top.sv", "assign mq_wr         = m_valid && !(mq_empty && book_in_ready);",

@@ -100,8 +100,10 @@ module mdp_book #(
     wire i_type_ok  = i_add ? i_side_ok : (i_del || i_exe);
     wire i_ref_ok   = (i_ref[31:ORD_AW] == '0);
     wire i_sym_ok   = (i_sym[15:SYM_W] == '0);
-    wire [31:0] i_lvl_full = i_px - cfg_base_px;
-    wire i_px_ok    = (i_px >= cfg_base_px) && (i_lvl_full < 32'(N_LVL));
+    // one 33-bit subtract: bit 32 is the borrow (i_px < cfg_base_px)
+    wire [32:0] i_px_diff  = {1'b0, i_px} - {1'b0, cfg_base_px};
+    wire [LVL_W-1:0] i_lvl_full = i_px_diff[LVL_W-1:0];
+    wire i_px_ok    = !i_px_diff[32] && (i_px_diff[31:LVL_W] == '0);
     wire i_qty_ok   = (i_shs != 32'd0);
 
     logic       dec_drop;
@@ -123,7 +125,6 @@ module mdp_book #(
     // message fields kept for the TBL stage
     logic [ORD_AW-1:0] m_idx;
     logic              m_add, m_del, m_side_ask;
-    logic [SYM_W-1:0]  m_sym;
     logic [LVL_W-1:0]  m_lvl;
     logic [31:0]       m_shs;
 
@@ -155,7 +156,7 @@ module mdp_book #(
 
     // Add: address known at accept time.  Del/Exe: address comes from the table.
     always_comb begin
-        if (state == S_IDLE) lvl_raddr = {i_sym[SYM_W-1:0], i_side_ask, i_lvl_full[LVL_W-1:0]};
+        if (state == S_IDLE) lvl_raddr = {i_sym[SYM_W-1:0], i_side_ask, i_lvl_full};
         else                 lvl_raddr = {oq_sym, oq_side, oq_lvl};
     end
 
@@ -178,12 +179,25 @@ module mdp_book #(
     end
 
     // -------------------------------------------- TBL / LVL combinational logic
-    wire [32:0] rem_diff  = {1'b0, oq_rem} - {1'b0, m_shs};   // bit 32 = borrow: m_shs > oq_rem
-    wire        exe_all   = m_del || rem_diff[32];            // this message consumes the whole order
+    // Timing (v3): one 33-bit subtract serves both the execute clamp and the
+    // new remaining quantity.  rem_diff[32] is the borrow, i.e. m_shs > oq_rem;
+    // when m_shs == oq_rem the difference is already zero.  Previously a 32-bit
+    // compare (m_shs >= oq_rem) fed a mux that fed a second 32-bit subtract.
+    wire [32:0] rem_diff  = {1'b0, oq_rem} - {1'b0, m_shs};
+    wire        exe_all   = m_del || rem_diff[32];
     wire [31:0] exe_delta = exe_all ? oq_rem : m_shs;
-    wire [31:0] new_rem   = exe_all ? 32'd0 : rem_diff[31:0];
+    wire [31:0] new_rem   = exe_all ? 32'd0  : rem_diff[31:0];
+    wire        rem_nz    = !exe_all && (oq_rem != m_shs);   // new_rem != 0, no carry
     wire [31:0] add_qty   = lvl_rd + m_shs;
     wire [31:0] sub_qty   = lvl_rd - w_delta;
+    // Occupancy bits need only "is the new level quantity non-zero", which can
+    // be answered without waiting for a carry chain:
+    //   a - b != 0  <=>  a != b
+    //   a + b != 0  <=>  (a ^ b) != {(a | b) << 1}   (sum-equals-constant test,
+    //                    K = 0: bit i of the sum is 0 iff a_i ^ b_i equals the
+    //                    carry into bit i, and that carry must be a_{i-1}|b_{i-1})
+    wire        add_nz    = ((lvl_rd ^ m_shs) != {lvl_rd[30:0] | m_shs[30:0], 1'b0});
+    wire        sub_nz    = (lvl_rd != w_delta);
 
     always_comb begin
         ord_we    = 1'b0;
@@ -195,14 +209,14 @@ module mdp_book #(
             if (m_add) begin
                 if (!oq_valid) begin
                     ord_we    = 1'b1;
-                    ord_wdata = {1'b1, m_sym, m_side_ask, m_lvl, m_shs};
+                    ord_wdata = {1'b1, w_sym, m_side_ask, m_lvl, m_shs};
                     lvl_we    = 1'b1;
-                    lvl_waddr = {m_sym, m_side_ask, m_lvl};
+                    lvl_waddr = {w_sym, m_side_ask, m_lvl};
                     lvl_wdata = add_qty;
                 end
             end else if (oq_valid) begin
                 ord_we    = 1'b1;
-                ord_wdata = {(new_rem != 32'd0), oq_sym, oq_side, oq_lvl, new_rem};
+                ord_wdata = {rem_nz, oq_sym, oq_side, oq_lvl, new_rem};
             end
         end else if (state == S_LVL) begin
             lvl_we = 1'b1;
@@ -212,24 +226,40 @@ module mdp_book #(
     // ------------------------------------------------------------- occupancy
     logic [N_LVL-1:0] mask [0:(1<<(SYM_W+1))-1];
 
+    // Timing (v3): copies of the two occupancy rows of the symbol being updated,
+    // loaded in the same cycle as the mask write.  BT then priority-encodes flops
+    // directly instead of first muxing mask[] by w_sym (that 4:1 mux and the
+    // 98-fanout w_sym net headed the v2 critical path).
+    logic [N_LVL-1:0] sel_bid, sel_ask;
+
+    // lowest set bit of a 64-bit vector as a two-level tree: 8 groups of 8 are
+    // encoded in parallel, then the first non-empty group is selected.
+    localparam int PG  = 8;              // priority-encoder group size
+    localparam int PNG = N_LVL / PG;
+    function automatic logic [LVL_W:0] lsb_enc(input logic [N_LVL-1:0] v);
+        logic [PNG-1:0]      g_any;
+        logic [PNG*3-1:0]    g_idx;
+        logic [LVL_W:0]      r;
+        for (int g = 0; g < PNG; g++) begin
+            g_any[g] = |v[g*PG +: PG];
+            g_idx[g*3 +: 3] = 3'd0;
+            for (int b = PG-1; b >= 0; b--) if (v[g*PG+b]) g_idx[g*3 +: 3] = 3'(b);
+        end
+        r = '0;
+        for (int g = PNG-1; g >= 0; g--)
+            if (g_any[g]) r = {1'b1, (LVL_W-3)'(g), g_idx[g*3 +: 3]};
+        lsb_enc = r;
+    endfunction
+
+    function automatic logic [N_LVL-1:0] rev(input logic [N_LVL-1:0] v);
+        for (int i = 0; i < N_LVL; i++) rev[i] = v[N_LVL-1-i];
+    endfunction
+
     logic             bid_vld_c, ask_vld_c;
-    logic [LVL_W-1:0] bid_lvl_c, ask_lvl_c;
-    always_comb begin
-        bid_vld_c = 1'b0; bid_lvl_c = '0;
-        ask_vld_c = 1'b0; ask_lvl_c = '0;
-        for (int i = 0; i < N_LVL; i++) begin
-            if (mask[{w_sym, 1'b0}][i]) begin           // highest set bit wins
-                bid_vld_c = 1'b1;
-                bid_lvl_c = LVL_W'(i);
-            end
-        end
-        for (int i = N_LVL-1; i >= 0; i--) begin
-            if (mask[{w_sym, 1'b1}][i]) begin           // lowest set bit wins
-                ask_vld_c = 1'b1;
-                ask_lvl_c = LVL_W'(i);
-            end
-        end
-    end
+    logic [LVL_W-1:0] bid_lvl_c, ask_lvl_c, bid_rlvl;
+    assign {ask_vld_c, ask_lvl_c} = lsb_enc(sel_ask);       // lowest ask wins
+    assign {bid_vld_c, bid_rlvl}  = lsb_enc(rev(sel_bid));  // highest bid wins
+    assign bid_lvl_c = ~bid_rlvl;
 
     // ---------------------------------------------------- trigger (level domain)
     wire [31:0] thr_diff = cfg_buy_px - cfg_base_px;
@@ -240,8 +270,15 @@ module mdp_book #(
         thr_all   <= (cfg_buy_px >= cfg_base_px) && (thr_diff >= 32'(N_LVL));
         thr_lvl   <= thr_diff[LVL_W-1:0];
     end
-    wire thr_hit = !thr_never && (thr_all || (ask_lvl_c <= thr_lvl));
-    wire cond_c  = cfg_en && ask_vld_c && thr_hit;
+    // Timing (v3): "lowest ask level <= thr_lvl" is the same as "some ask bit at
+    // or below thr_lvl is set", so the fire decision is an AND-reduce against a
+    // static threshold mask and runs in parallel with the priority encoder
+    // instead of after it.
+    logic [N_LVL-1:0] thr_mask;
+    always_ff @(posedge clk)                            // cfg static: 2-cycle settle
+        for (int i = 0; i < N_LVL; i++)
+            thr_mask[i] <= !thr_never && (thr_all || (LVL_W'(i) <= thr_lvl));
+    wire cond_c  = cfg_en && |(sel_ask & thr_mask);
 
     logic [N_SYM-1:0] fired;
 
@@ -279,8 +316,8 @@ module mdp_book #(
                         m_add      <= i_add;
                         m_del      <= i_del;
                         m_side_ask <= i_side_ask;
-                        m_sym      <= i_sym[SYM_W-1:0];
-                        m_lvl      <= i_lvl_full[LVL_W-1:0];
+                        w_sym      <= i_sym[SYM_W-1:0];   // Add: symbol known now
+                        m_lvl      <= i_lvl_full;
                         m_shs      <= i_shs;
                         state      <= S_TBL;
                     end
@@ -293,8 +330,11 @@ module mdp_book #(
                             drop_reason <= R_DUP_REF;
                             state       <= S_IDLE;
                         end else begin
-                            mask[{m_sym, m_side_ask}][m_lvl] <= (add_qty != 32'd0);
-                            w_sym <= m_sym;
+                            mask[{w_sym, m_side_ask}][m_lvl] <= add_nz;
+                            sel_bid <= mask[{w_sym, 1'b0}];
+                            sel_ask <= mask[{w_sym, 1'b1}];
+                            if (m_side_ask) sel_ask[m_lvl] <= add_nz;
+                            else            sel_bid[m_lvl] <= add_nz;
                             state <= S_BT;
                         end
                     end else begin
@@ -313,7 +353,11 @@ module mdp_book #(
                 end
 
                 S_LVL: begin
-                    mask[{w_sym, w_side}][w_lvl] <= (sub_qty != 32'd0);
+                    mask[{w_sym, w_side}][w_lvl] <= sub_nz;
+                    sel_bid <= mask[{w_sym, 1'b0}];
+                    sel_ask <= mask[{w_sym, 1'b1}];
+                    if (w_side) sel_ask[w_lvl] <= sub_nz;
+                    else        sel_bid[w_lvl] <= sub_nz;
                     state <= S_BT;
                 end
 
@@ -324,9 +368,15 @@ module mdp_book #(
                     tb_bid_lvl_q <= bid_lvl_c;
                     tb_ask_vld_q <= ask_vld_c;
                     tb_ask_lvl_q <= ask_lvl_c;
-                    ord_sym      <= 16'(w_sym);      
-                    ord_lvl      <= ask_lvl_c;       
-                    ord_qty      <= cfg_qty;         
+                    // Timing fix (v2.2): the order payload registers load on
+                    // EVERY BT cycle.  Only ord_valid says whether they mean
+                    // anything, and mdp_top only reads them when ord_valid is
+                    // high.  Previously these loads were gated by the trigger
+                    // decision (cond_c && !fired), which put that whole logic
+                    // cone in front of a 40-wide clock-enable net.
+                    ord_sym      <= 16'(w_sym);
+                    ord_lvl      <= ask_lvl_c;
+                    ord_qty      <= cfg_qty;
                     if (cond_c && !fired[w_sym]) begin
                         ord_valid    <= 1'b1;
                         fired[w_sym] <= 1'b1;

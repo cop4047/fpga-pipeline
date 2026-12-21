@@ -2,6 +2,8 @@
 #   make sim        cocotb regression (Icarus)               ~12 s
 #   make lint       Verilator -Wall lint of the RTL
 #   make mutation   inject bugs one at a time, check the TB catches them  ~2 min
+#   make sta        open-source timing PROXY for mdp_top (yosys sta, cell delays only) ~30 s
+#   make formal     SAT proof of mdp_book's carry-free arithmetic rewrites  ~1 s
 #   make yosys      open-source synthesis (resource ESTIMATE, not Vivado) ~25 s
 #   make vivado     OOC synth+impl, reports in syn/out   (needs Vivado on PATH)
 #   make sweep      Fmax sweep                           (needs Vivado, after make vivado)
@@ -20,7 +22,7 @@
 PART   ?= xc7k70tfbg676-2
 PERIOD ?= 6.4
 
-.PHONY: sim lint mutation yosys vivado sweep clean itch-sim itch-pipe itch-lint itch-mutation itch-book-mutation itch-yosys \
+.PHONY: sim lint mutation sta formal yosys vivado sweep clean itch-sim itch-pipe itch-lint itch-mutation itch-book-mutation itch-yosys \
         ptp-sim ptp-lint ptp-mutation
 
 sim:
@@ -31,6 +33,12 @@ lint:
 
 mutation:
 	python3 tb/mutation_test.py
+
+sta:
+	mkdir -p syn/out; yosys -q -l syn/out/yosys_sta.log -s syn/yosys_sta.ys >/dev/null; grep -A30 'Latest arrival' syn/out/yosys_sta.log | head -30
+
+formal:
+	yosys -q -s formal/eq_book_arith.ys
 
 itch-sim:
 	$(MAKE) -C tb_itch

@@ -29,6 +29,7 @@ Same sweep on the earlier fixed-format design (WNS in ns, post-route, out-of-con
 | Baseline | +0.592 | +0.059 | -0.702 | -1.504 |
 | Order payload registers load every `BT` cycle (only `ord_valid` gated) | +0.607 | +0.021 | -0.759 | -1.745 |
 | Execute clamp as one subtract + borrow bit (was compare, mux, subtract) | +0.496 | +0.088 | -1.036 | -1.429 |
+| v3: FIFO head register, mask-AND trigger, row copies, carry-free zero tests (`TIMING_V3.md`) | not run yet | | | |
 
 Utilisation (156.25 MHz run): 5,820 LUTs (2,756 logic + 3,064 LUTRAM, 14.2 %), 1,798 FF, 0 BRAM, 0 DSP.
 
