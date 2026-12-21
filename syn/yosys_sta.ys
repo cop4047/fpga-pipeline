@@ -1,0 +1,10 @@
+# Open-source timing PROXY: Yosys synth_xilinx + `sta` (cell delays only: no routing,
+# no CARRY4/MUXF7/F8 arcs, LUTRAM read FFs modelled loosely).  Use it to compare
+# RTL versions against each other, never as a substitute for Vivado timing.
+#   yosys -s syn/yosys_sta.ys
+read_verilog -sv rtl/mdp_fifo.sv rtl/mdp_hdr_parse.sv rtl/mdp_msg_asm.sv rtl/mdp_book.sv rtl/mdp_order_tx.sv rtl/mdp_top.sv
+synth_xilinx -top mdp_top -family xc7 -flatten -noiopad -nobram -run :map_memory
+memory_nordff
+synth_xilinx -top mdp_top -family xc7 -flatten -noiopad -nobram -run map_memory:
+stat
+sta

@@ -5,7 +5,7 @@ ITCH 5.0 inside MoldUDP64, see `../docs/ITCH50.md`). Each is checked bit-for-bit
 against its Python golden model (`../model/mdp_model.py`, `../model/itch50.py`).
 
 The same pipeline as the RTL, written as fast, plain C++ for one CPU core, so the
-FPGA numbers have an honest comparison.
+FPGA numbers have a fair comparison.
 
 ```
 make check           # ITCH-lite: C++ output must equal the Python golden model, bit for bit
@@ -37,7 +37,7 @@ Other caveats to state when quoting numbers:
 - Numbers depend on the CPU, frequency scaling and what else is running. Quote
   the machine, the compiler flags and `--pin`; run it a few times.
 
-## Honest reading
+## Reading the numbers
 
 On core compute alone, a well-written CPU path is within a small factor of the
 FPGA core (tens of nanoseconds versus tens of nanoseconds). The FPGA's real

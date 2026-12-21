@@ -1,0 +1,4 @@
+read_verilog -sv formal/eq_book_arith.sv
+prep -top eq_book_arith
+flatten
+sat -prove ok 1 -verify -show-inputs

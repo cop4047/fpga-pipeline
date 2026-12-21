@@ -15,3 +15,6 @@ syn/runs/**/*.csv.tmp
 vivado*.log
 vivado*.str
 clockInfo.txt
+.Xil/
+**/.Xil/
+tb/results.json

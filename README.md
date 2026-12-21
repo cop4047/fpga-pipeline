@@ -1,13 +1,18 @@
-# mdpipe — a 10G ITCH 5.0 market-data → order FPGA pipeline (SystemVerilog + cocotb)
+# mdpipe — ITCH 5.0 market-data-to-order FPGA pipeline
 
-Receive Nasdaq **ITCH 5.0 over MoldUDP64** frames on a 64-bit AXI-Stream, keep a
-price-level order book in hardware, fire an order on a price trigger, and emit the
-order frame. **7–8 clock cycles (45–51 ns @ 156.25 MHz) tick-to-trade in RTL
-simulation**, measured by the design itself with an IEEE 1588-style hardware clock;
-the book can also run on a separate, unrelated core clock behind Gray-coded
-asynchronous FIFOs. Built as a portfolio project for low-latency / HFT FPGA roles:
-spec → Python golden model → C++ software baseline → RTL → constrained-random
-verification with mutation testing → synthesis flow → (next) board.
+SystemVerilog pipeline that receives Nasdaq **ITCH 5.0 over MoldUDP64** on a 64-bit
+AXI-Stream (10 Gb/s at 156.25 MHz), maintains a price-level order book in hardware,
+emits an order frame when a per-symbol price trigger fires, and timestamps every
+message with an on-chip IEEE 1588-style clock so that latency is measured by the
+design itself. The book can run on a separate core clock behind Gray-coded
+asynchronous FIFOs.
+
+Verified in simulation with cocotb against a Python golden model and a C++ software
+baseline, with mutation testing. Implemented in Vivado (out-of-context) at 200 to
+222 MHz on a Kintex-7. **There is no board bring-up yet: all latency figures are
+from RTL simulation.**
+
+## Architecture
 
 ```
 s_axis -> itch_frame -> [FIFO] -> itch_book + trigger -> [FIFO] -> order_tx -> m_axis
@@ -19,115 +24,53 @@ s_axis -> itch_frame -> [FIFO] -> itch_book + trigger -> [FIFO] -> order_tx -> m
                travels with the message and the order, so latency is measured on-chip
 ```
 
-Protocol rules and every design decision: **[docs/ITCH50.md](docs/ITCH50.md)**.
-Hardware timestamps, the clock and the clock-domain crossing, with what is and is not
-verified: **[docs/PTP_CDC.md](docs/PTP_CDC.md)**.
-The earlier fixed-format "ITCH-lite" design (`mdp_top`, tags `v1`, `v2`, `v2.1`) is
-kept and still builds; it is described in **[docs/SPEC.md](docs/SPEC.md)**.
+- **Framer** (`mdp_itch_frame`, `mdp_itch_unit`): Ethernet/IPv4/UDP screening, MoldUDP64
+  sequence tracking (gap, duplicate, heartbeat, end of session), and extraction of
+  unaligned, length-prefixed ITCH messages at one 64-bit word per clock.
+- **Book** (`mdp_itch_book`): order table and per-level quantity RAM in block RAM,
+  occupancy bitmask with priority encode for best bid/ask, per-symbol edge-armed
+  price trigger. Handles `A F E C X D U`; other message types are parsed, skipped and
+  counted.
+- **Order transmitter** (`mdp_order_tx`): 60-byte order frame.
+- **Timestamping and CDC** (`mdp_ptp_rtc`, `mdp_lat_stats`, `mdp_async_fifo`): described
+  in [docs/PTP_CDC.md](docs/PTP_CDC.md).
 
-## Results so far
+Protocol rules and design decisions: [docs/ITCH50.md](docs/ITCH50.md).
 
-### ITCH 5.0 / MoldUDP64 design (current)
+## Results
 
 | | |
 |---|---|
-| Protocol | ITCH 5.0 `A F E C X D U` (others parsed, skipped, counted) in MoldUDP64: sequence tracking (gap, duplicate, heartbeat, end of session), length-prefixed unaligned messages at 64 bits/clock |
-| Tick-to-trade (simulated, idle pipeline) | **7–8 cycles = 45–51 ns @ 156.25 MHz (35–40 ns @ 200 MHz)**, by the byte lane where the message starts. ITCH-lite took 5: real framing and decode cost 2–3 cycles. |
-| Hardware timestamps | 64-bit RTC (32.32 ns, rate trim 0.036 ppb/LSB, phase step) in the network domain; every message stamped when its last byte arrives; the stamp rides through the book into the order. `mdp_lat_stats` keeps last/min/max/sum/count. **Verified in simulation that the latency the hardware reports for every order equals the simulator's own timeline**, in both builds. |
-| Clock-domain crossing | `ASYNC_CORE=1`: book on `clk_core`, Gray-coded async FIFOs on both crossings, per-domain reset synchronisers. Tested over 9 unrelated clock pairs with a CDC-aware simulation model. Idle tick-to-trade becomes **10–12 cycles = 64–77 ns** (core at 250 MHz): the crossings cost about +20–25 ns, so a faster core does not buy latency here. |
-| Software baseline | C++ port of the same rules, bit-exact with the model: 30.6 M msgs/s single core; about 100 ns frame → order built (±20 ns, laptop under WSL, not isolated) |
-| Regression | RTC 5/5, async FIFO 5/5, pipeline 14/14 in both builds (one clock; two clocks), framer 4/4. The hardware-reported latency of every order is compared against the simulator timeline. |
-| Mutation testing | framer 16/16 non-equivalent bugs caught (17 injected); book 49/49 (50 injected); timestamp/clock/CDC additions 43/43 non-equivalent caught (45 injected: RTC 8, FIFO 13, framer stamps 6, pipeline stamps/stats 13, CDC wiring 5). Each equivalent mutant is explained in the script. |
+| Tick-to-trade (RTL simulation, idle pipeline) | **7 to 8 cycles = 44.8 to 51.2 ns at 156.25 MHz** (35 to 40 ns at 200 MHz), depending on the byte lane where the message starts. Measured from the clock edge where the triggering message's last byte is on `s_axis` to the launch of the order on `m_axis`. Excludes MAC, PCS and PHY. |
+| With a separate core clock (`ASYNC_CORE=1`, 250 MHz) | 10 to 12 cycles = 64 to 77 ns. The two crossings cost about 20 to 25 ns. Core clocks slower than the network clock queue messages, so latency there includes waiting (see [docs/PTP_CDC.md](docs/PTP_CDC.md)). |
+| Hardware timestamps | 64-bit RTC (32.32 ns format) in the network domain; every message is stamped when its last byte arrives and the stamp travels with the message into the order. In simulation, the latency the design reports for every order equals the simulator's own timeline, in both clock configurations. |
+| Regression | RTC 5/5, async FIFO 5/5, pipeline 14/14 in both clock configurations, framer 4/4. Constrained-random traffic checked bit-exactly against the Python model (top of book, drop reasons, order bytes, counters). |
+| Mutation testing | Framer 16/16 non-equivalent bugs caught (17 injected); book 49/49 (50 injected); timestamp, clock and CDC additions 43/43 (45 injected). Each equivalent mutant is explained in the script. |
 | Lint | Verilator `-Wall` clean |
-| yosys xc7 estimate | ≈ 4,300 LUT, ≈ 3,000 FF, 4 block RAMs (*estimate only*) |
-| **Vivado timing** (post-route, out-of-context, xc7k70tfbg676-2) | One clock, after two iterations (`docs/TIMING_LOG.md`): WNS **+0.215 ns @ 200 MHz, +0.024 ns @ 222 MHz**, −0.249 @ 250, −0.799 @ 286 (one run each). Placement noise is about ±0.5 ns at the failing targets, and +0.024 is inside it: read this as "about 222 MHz", not "closes with margin". Iteration 1, order table into block RAM: book 7,308 → 1,701 LUTs, Fmax unchanged (222 MHz −0.406). Iteration 2, empty-level test by comparison instead of the sum: the level-RAM → carry chain → occupancy-mask path left the worst-path list and 222 MHz met (−0.406 → +0.024). The next limits are `mdp_lat_stats` (two chained 40-bit carries), the level add into the level RAM, and the framer control cone. Out-of-context runs without `HD.CLK_SRC`, so clock skew is not estimated. The two-clock build and `report_cdc` have not been run in Vivado. The `tns` column in sweep CSVs is unreliable (always 0.0). |
-| Vivado utilisation (6.4 ns run) | 4,036 LUTs (3,608 logic + 428 LUTRAM; 9.8 % of the xc7k70t), 3,376 FF, 3 RAMB36 + 1 RAMB18, 0 DSP. Book 1,755 LUTs, framer 1,296. |
-| Hardware | not yet |
+| Vivado timing (post-route, out-of-context, `xc7k70tfbg676-2`, one clock) | WNS **+0.215 ns at 200 MHz, +0.024 ns at 222 MHz**, -0.249 ns at 250 MHz, -0.799 ns at 286 MHz (one run each). Placement noise is about ±0.5 ns at the failing targets and +0.024 ns is inside it, so read this as "about 222 MHz". Full history, with the change behind each run and the limiting path: [docs/TIMING_LOG.md](docs/TIMING_LOG.md). |
+| Vivado utilisation (156.25 MHz run) | 4,036 LUTs (3,608 logic + 428 LUTRAM; 9.8 % of the device), 3,376 FF, 3 RAMB36 + 1 RAMB18, 0 DSP. Book: 1,755 LUTs. |
+| Software baseline | C++ port of the same rules, bit-exact with the model: 30.6 M messages/s on one core; about 100 ns from frame to order built (±20 ns; laptop under WSL, not isolated). |
+| Hardware | None. |
 
-Latency is *core logic between the AXI-Streams* in simulation. It excludes
-MAC/PCS/PHY and is not a hardware measurement. "Measured by the hardware" above means the
-RTL's own timestamp counter inside the simulation, not a measurement on a board.
+Timing is out-of-context: no MAC, no I/O constraints, and no `HD.CLK_SRC`, so clock
+skew is not estimated. The two-clock build has not been run through Vivado and
+`report_cdc` has not been run. The `tns` column in the sweep CSVs is unreliable (always 0.0).
 
-| Simulated tick-to-trade (idle pipeline) | best | worst |
-|---|---|---|
-| One clock (156.25 MHz) | 44.8 ns (7 cycles) | 51.2 ns (8 cycles) |
-| `ASYNC_CORE=1`, core 250 MHz | 70.4 ns | 76.8 ns |
+## Scope and limitations
 
-Core clocks slower than the network clock queue messages, so latency there includes waiting (see `docs/PTP_CDC.md`).
+- Fixed 64-tick price window, 4-symbol watchlist, direct-mapped 1024-entry order table
+  (collisions are dropped, not chained).
+- One message in flight in the book: about one Add per 5 cycles, close to line rate for
+  38-byte messages.
+- No matching or risk logic. No back-pressure: overflow is counted, not prevented.
+- Sequence gaps are detected but not recovered. Only the first 36 bytes of a message are used.
+- Verification is simulation against a model of the specification written for this
+  project. Real Nasdaq capture data has not been replayed.
+- Latency excludes the MAC, PCS and PHY and is not a hardware measurement.
 
-### ITCH-lite design (v2.1), measured in Vivado
+Details: [docs/ITCH50.md](docs/ITCH50.md), [docs/SPEC.md](docs/SPEC.md) sections 5.4 and 10.
 
-| | |
-|---|---|
-| Tick-to-trade (simulated) | 5 cycles = 32 ns @ 156.25 MHz (v1: 10 cycles) |
-| **Vivado timing (post-route)** | **Closes at 156.25 MHz (WNS +0.496 ns) and 200 MHz (+0.088 ns). Does not close at 250 MHz (−1.036 ns) or 303 MHz (−1.429 ns).** Achieved Fmax ≈ 200 MHz. |
-| Vivado utilisation | 5,820 LUTs (2,756 logic + 3,064 LUTRAM, 14.2 %), 1,798 FF, 0 BRAM, 0 DSP |
-
-Vivado 2026.1, part `xc7k70tfbg676-2`, **out-of-context** (no MAC, no I/O
-constraints). Slack varies by about ±0.3 ns between runs of the same design.
-
-### Timing-closure log (ITCH-lite)
-
-Each row is one iteration of the same sweep (WNS in ns, post-route):
-
-| Iteration | 156.25 MHz | 200 MHz | 250 MHz | 303 MHz |
-|---|---|---|---|---|
-| Baseline | +0.592 | +0.059 | −0.702 | −1.504 |
-| Order payload registers load every `BT` cycle (only `ord_valid` gated) | +0.607 | +0.021 | −0.759 | −1.745 |
-| Execute clamp as one subtract + borrow bit (was compare → mux → subtract) | +0.496 | +0.088 | −1.036 | −1.429 |
-
-What this showed:
-
-- Neither change moved Fmax. The first removed a trigger-logic cone from a
-  40-wide clock-enable; no measurable gain. The second removed a serial
-  compare→subtract; the worst path simply moved elsewhere.
-- My early hypothesis was that the priority encode or the async-read RAMs limited
-  Fmax. The reports did not support that. At 4.0 ns the worst path was input
-  decode: message-FIFO read pointer (fan-out 137) → LUTRAM read → bypass mux →
-  32-bit price compare → drop-reason logic → `book/state` (13 logic levels).
-- Several paths sit at roughly 4.5–5 ns, so fixing one only exposes the next.
-  The ITCH 5.0 book registers the message first and decodes over D1/D2/RD, which
-  removes that particular path by construction; whether it helps is what the next
-  Vivado run will show.
-
-## Quick start
-
-```bash
-pip install cocotb pytest            # + iverilog and verilator from your package manager
-make itch-pipe            # full ITCH 5.0 pipeline cocotb regression, ~35 s
-make itch-sim             # framer-only regression
-make itch-lint            # Verilator -Wall on the ITCH design (both clock configurations)
-make ptp-sim              # clock + async FIFO unit tests, then the pipeline with one and with two clocks, ~6 min
-make itch-pipe ASYNC=1 CORE_PERIOD_PS=4000    # pipeline with a 250 MHz core clock, different phase
-make ptp-mutation         # inject bugs into clock / FIFO / timestamp path / CDC wiring
-make itch-mutation        # framer: inject 17 bugs, ~3 min
-make itch-book-mutation   # book: inject 50 bugs, ~12 min
-make itch-yosys           # open-source resource estimate
-make sim lint mutation    # the same for the older ITCH-lite design
-# software baseline (bit-exact check against the model, then benchmark)
-cd baseline && make itch-check && make itch-bench
-# with Vivado on PATH:
-make vivado PART=xc7k70tfbg676-2 PERIOD=6.4
-make sweep
-```
-
-From the Vivado Tcl console (run `build.tcl` first: the sweep reopens its
-`<top>_synth.dcp`, and a stale checkpoint gives stale numbers):
-
-```tcl
-cd C:/path/to/fpga-pipeline/syn
-source build.tcl      ;# ITCH 5.0 design (mdp_itch_top): reports in syn/out_itch
-source sweep.tcl      ;# 6.4 / 5.5 / 5.0 / 4.5 / 4.0 ns -> syn/out_itch/sweep.csv
-# the older design: set TOP mdp_top  before sourcing either script (reports in syn/out)
-```
-
-The free Vivado BASIC licence covers `xc7k70tfbg676-2`. If `get_parts` returns
-nothing, check that the selected licence is not the Alveo one.
-
-Windows: run the simulation in WSL2 (Icarus + cocotb are painless there) and keep
-Vivado native for synthesis; the Vivado Tcl scripts are plain batch Tcl.
-
-## Layout
+## Repository layout
 
 ```
 rtl/       ITCH 5.0:  mdp_itch_frame  mdp_itch_unit  mdp_itch_book  mdp_itch_top
@@ -139,61 +82,82 @@ model/     itch50.py   ITCH 5.0 / MoldUDP64 golden model, frame builders, genera
 baseline/  cpu_itch50.cpp  gen_itch_vectors.py   C++ software baseline, bit-exact check + benchmark
 tb_itch/   test_framer.py  test_pipeline.py  test_rtc.py  test_async_fifo.py  mutation_test.py  Makefile
 tb/        ITCH-lite testbench and mutation test
-syn/       build.tcl  sweep.tcl  cdc.xdc  yosys.ys  yosys_itch.ys  yosys_itch_async.ys  board_template.xdc
-docs/      ITCH50.md (current design)  PTP_CDC.md (timestamps + CDC)  SPEC.md (ITCH-lite)  INTERVIEW.md  mutation_report.txt
+syn/       build.tcl  sweep.tcl  sweep_one.tcl  run_sweep_par.bat  cdc.xdc  yosys*.ys  board_template.xdc
+           runs/<NN-name>/   raw Vivado reports for each logged run
+docs/      ITCH50.md       protocol rules and design decisions (current design)
+           PTP_CDC.md      timestamps, clock-domain crossing, what is and is not verified
+           TIMING_LOG.md   Vivado timing history, one row per RTL change
+           SPEC.md         specification of the earlier ITCH-lite design
+           DESIGN_NOTES.md rationale and trade-offs of the ITCH-lite design
+           mutation_report.txt
 ```
 
-## Next steps
+## Build and test
 
-1. **Timing.** Two iterations are done and logged (`docs/TIMING_LOG.md`). The next
-   limits at 250 MHz, in order: `mdp_lat_stats` (register the 40-bit latency before
-   comparing it with min/max; instrumentation only), the book's level add into the
-   level RAM and the 32-bit remaining-quantity subtract, then the framer's
-   byte-count control cone. Then run `report_cdc` and a two-clock Vivado build
-   before saying anything about the CDC in hardware.
-2. **Own every line.** Read the RTL against `docs/INTERVIEW.md` until you can
-   redraw each block and explain each trade-off without the files. Interviewers
-   will ask you to modify the design on a whiteboard.
-3. **Then the board (Phase 5).** Integrate a
-   10G MAC (Forencich `verilog-ethernet`), cross clocks with your Gray-coded
-   FIFO from the PTP project, and pick a board with real SFP+ and 10G-capable
-   transceivers (Artix-7 GTP transceivers cannot do 10G). Check the part is in
-   your Vivado edition's device list *before* buying. A 1G version of the same
-   architecture is a valid first hardware milestone if 10G is a stretch.
-4. **Extend it your way** (roadmap in `docs/SPEC.md` §8): the PTP timestamping
-   core for hardware latency measurement, a pipelined book, formal checks.
-   Changes you make and can explain are worth more than the repo as delivered.
+```bash
+pip install cocotb pytest            # plus iverilog and verilator from your package manager
+make itch-pipe            # full ITCH 5.0 pipeline cocotb regression, ~35 s
+make itch-sim             # framer-only regression
+make itch-lint            # Verilator -Wall on the ITCH design (both clock configurations)
+make ptp-sim              # clock + async FIFO unit tests, then the pipeline with one and two clocks, ~6 min
+make itch-pipe ASYNC=1 CORE_PERIOD_PS=4000    # pipeline with a 250 MHz core clock
+make ptp-mutation         # inject bugs into clock / FIFO / timestamp path / CDC wiring
+make itch-mutation        # framer: inject 17 bugs, ~3 min
+make itch-book-mutation   # book: inject 50 bugs, ~12 min
+make itch-yosys           # open-source resource estimate
+make sim lint mutation    # the same for the earlier ITCH-lite design
+# software baseline (bit-exact check against the model, then benchmark)
+cd baseline && make itch-check && make itch-bench
+```
 
-## What you can honestly put on the CV
+Simulation uses Icarus Verilog with cocotb 2.x; Verilator is used for lint. On Windows,
+run the simulation under WSL2 and run Vivado natively.
 
-Say *simulated* until you have hardware numbers. The ITCH design now has its own
-Vivado runs, so a timing clause is allowed: quote the number with its margin
-(222 MHz met by 0.024 ns in one run; 250 MHz fails by 0.25 ns).
+## Vivado flow
 
-> **Low-latency ITCH 5.0 market-data-to-order FPGA pipeline** (SystemVerilog,
-> cocotb, Python, C++) — Designed a 64-bit AXI-Stream pipeline that parses
-> Nasdaq ITCH 5.0 over MoldUDP64 (unaligned variable-length messages, sequence
-> gap/duplicate handling), maintains a hardware price-level order book with
-> 64-bit-tagged order lookup, cancel/replace and a symbol watchlist, and fires
-> an edge-armed price trigger into an order frame: 7–8 cycles (45–51 ns @
-> 156.25 MHz) tick-to-trade in RTL simulation.
->
-> Verified bit-exact against a Python golden model and a C++ software baseline
-> (30 M msgs/s) with constrained-random traffic and mutation testing (65 of 65
-> non-equivalent injected bugs caught across framer and book).
+From the Vivado Tcl console:
 
-Do not claim a hardware latency, "real ITCH data" (not replayed yet), or an Fmax
-above what `docs/TIMING_LOG.md` shows. The 200 MHz / +0.088 ns result belongs
-to the earlier ITCH-lite core and must be labelled as such.
+```tcl
+cd C:/path/to/fpga-pipeline/syn
+set ASYNC_CORE 0                 ;# 0 = one clock, 1 = separate core clock
+set RUN 05-short-name            ;# output goes to syn/runs/05-short-name
+source build.tcl                 ;# synthesis + place + route + reports (mdp_itch_top)
+```
 
-## Honest limitations
+then, from a command prompt, the sweep over clock targets (four runs in parallel):
 
-Fixed 64-tick price window, 4-symbol watchlist, direct-mapped 1024-entry order
-table (collisions are dropped, not chained), one message in flight in the book
-(about one Add per 5 cycles, close to the line rate for 38-byte messages), no
-matching or risk logic, no back-pressure (overflow is counted, not prevented),
-sequence gaps are detected but not recovered, only the first 36 bytes of a
-message are used. Verification is simulation against my own model of the
-specification; real Nasdaq sample data has not been replayed yet. Timing is
-out-of-context only: no MAC, no I/O timing, no board. Details in
-`docs/ITCH50.md`, `docs/SPEC.md` §5.4 and §10.
+```
+syn\run_sweep_par.bat 05-short-name
+```
+
+`build.tcl` writes an `info.txt` recording the git commit, top module and settings.
+The sweep reopens the synthesised checkpoint, so run `build.tcl` first; a stale
+checkpoint gives stale numbers. Record each run as a row in
+[docs/TIMING_LOG.md](docs/TIMING_LOG.md). The free Vivado BASIC licence covers
+`xc7k70tfbg676-2`; if `get_parts` returns nothing, check that the selected licence
+is not the Alveo one.
+
+## Earlier design: ITCH-lite
+
+The repository also keeps the first version: a fixed 16-byte message format
+(tags `v1`, `v2`, `v2.1`; `mdp_top`). Simulated tick-to-trade 5 cycles (32 ns at
+156.25 MHz), down from 10 in v1. Post-route in Vivado it met 200 MHz (+0.088 ns) and
+failed 250 MHz (-1.036 ns), using 5,820 LUTs including 3,064 LUTRAM. Specification:
+[docs/SPEC.md](docs/SPEC.md); design rationale: [docs/DESIGN_NOTES.md](docs/DESIGN_NOTES.md);
+its closure history is in [docs/TIMING_LOG.md](docs/TIMING_LOG.md).
+
+## Roadmap
+
+1. **Timing.** Next limits at 250 MHz, in order: `mdp_lat_stats` (two chained 40-bit
+   carries; register the difference before comparing), the book's level add into the
+   level RAM and the 32-bit remaining-quantity subtract, then the framer's byte-count
+   control cone. Run `report_cdc` and a two-clock Vivado build.
+2. **Hardware.** Integrate a 10G MAC (for example Forencich `verilog-ethernet`) and
+   cross clocks with the existing Gray-coded FIFOs. A board needs SFP+ and 10G-capable
+   transceivers (Artix-7 GTP cannot do 10G); check that the device is supported by the
+   Vivado edition in use. A 1G version of the same architecture is a smaller first
+   hardware milestone.
+3. **Latency measured on hardware** with the timestamp core at ingress and egress.
+4. **Pipelined book** (one message per cycle) with RAM write-to-read forwarding.
+5. **Formal checks** (SymbiYosys) on the FIFOs and on the level-quantity to
+   occupancy-bit invariant. See [docs/SPEC.md](docs/SPEC.md) section 8.

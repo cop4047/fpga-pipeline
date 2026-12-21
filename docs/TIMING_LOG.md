@@ -18,3 +18,28 @@ What limits it next, in the order they appear at 250 MHz: (1) `mdp_lat_stats` ch
 Noise reference (same two-clock design, core clock 4.0 ns, only the network target changed): worst core-clock slack -0.145, -0.215, -0.335, -0.362, -0.691 ns. Treat differences under about 0.5 ns as noise.
 
 How to add a run: `set RUN NN-short-name` and set `ASYNC_CORE` explicitly (0 for one clock, 1 for two), `source build.tcl`, then `syn\run_sweep_par.bat NN-short-name`.
+
+## ITCH-lite history (earlier design, `mdp_top`)
+
+Same sweep on the earlier fixed-format design (WNS in ns, post-route, out-of-context; slack varies by about
++/-0.3 ns between runs of the same design).
+
+| Iteration | 156.25 MHz | 200 MHz | 250 MHz | 303 MHz |
+|---|---|---|---|---|
+| Baseline | +0.592 | +0.059 | -0.702 | -1.504 |
+| Order payload registers load every `BT` cycle (only `ord_valid` gated) | +0.607 | +0.021 | -0.759 | -1.745 |
+| Execute clamp as one subtract + borrow bit (was compare, mux, subtract) | +0.496 | +0.088 | -1.036 | -1.429 |
+| v3: FIFO head register, mask-AND trigger, row copies, carry-free zero tests (`TIMING_V3.md`) | not run yet | | | |
+
+Utilisation (156.25 MHz run): 5,820 LUTs (2,756 logic + 3,064 LUTRAM, 14.2 %), 1,798 FF, 0 BRAM, 0 DSP.
+
+Findings:
+
+- Neither change moved Fmax. The first removed a trigger-logic cone from a 40-wide clock enable with no measurable
+  gain. The second removed a serial compare-to-subtract and the worst path simply moved elsewhere.
+- The initial hypothesis was that the priority encode or the async-read RAMs limited Fmax; the reports did not
+  support it. At 4.0 ns the worst path was input decode: message-FIFO read pointer (fan-out 137), LUTRAM read,
+  bypass mux, 32-bit price compare, drop-reason logic, `book/state` (13 logic levels).
+- Several paths sit at roughly 4.5 to 5 ns, so fixing one exposes the next. The ITCH 5.0 book registers the message
+  first and decodes over D1/D2/RD, which removes that particular path by construction.
+

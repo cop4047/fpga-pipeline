@@ -1,4 +1,4 @@
-# One point of the Fmax sweep, run by sweep_par.tcl in its own batch Vivado process.
+# One point of the Fmax sweep, run by run_sweep_par.bat in its own batch Vivado process.
 #   vivado -mode batch -source sweep_one.tcl -tclargs <part> <period_ns> <synth.dcp> <outdir>
 # Writes <outdir>/sweep_<period>.csv (one line) and <outdir>/worst_paths_<period>ns.rpt.
 lassign $argv part p dcp out
