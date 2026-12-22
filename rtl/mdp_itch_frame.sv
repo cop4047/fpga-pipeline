@@ -20,6 +20,11 @@
 // the next one.  The 2-byte length is read straight from the beat with an 8:1 byte
 // mux; at most one block starts per beat because blocks are >= 14 bytes with
 // their prefix.  Two mdp_itch_unit instances alternate between blocks.
+//
+// Timing (Vivado run 04, 4.5 ns: nb_q -> 18-bit compares -> 52-load select -> wleft enable):
+// the range tests on nb_q use a small registered copy (nbc_q) and two precomputed flags,
+//     nb_z_q    == (nb_q is in 0..15)        left_nz_q == (left_q != 0)
+// both derived without waiting for the nb / left adders.  Behaviour is unchanged.
 module mdp_itch_frame #(
     parameter int TS_W = 40
 ) (
@@ -67,6 +72,8 @@ module mdp_itch_frame #(
 
     // block tracker
     logic signed [17:0] nb_q;
+    (* keep = "true" *) logic [3:0] nbc_q;   // copy of nb_q[3:0] for control; nb_q itself drives the byte muxes
+    logic        nb_z_q, left_nz_q;
     logic [15:0] left_q, kcnt_q;
     logic        pend_q, infl_q, endu_q, trunc_done_q;
     logic [7:0]  hi_q;
@@ -85,12 +92,13 @@ module mdp_itch_frame #(
     wire signed [17:0] nb_eff = nb_q;
     wire [15:0] left_eff = first_b ? ((good7 && data7) ? count_n : 16'd0) : left_q;
 
-    // valid lanes in this beat
-    logic [3:0] nvl;
-    always_comb begin
-        nvl = 4'd0;
-        for (int i = 0; i < 8; i++) nvl = nvl + 4'(s_tkeep[i]);
-    end
+    wire        left_nz  = first_b ? (good7 && data7) : left_nz_q;        // left_eff != 0
+
+    // range tests on nb_eff
+    wire nb_0_6 = nb_z_q && !nbc_q[3] && (nbc_q[2:0] != 3'd7);
+    wire nb_7   = nb_z_q && (nbc_q == 4'd7);
+    wire nb_1_8 = nb_z_q && (nbc_q[3] ? (nbc_q[2:0] == 3'd0) : (nbc_q[2:0] != 3'd0));
+    wire [2:0] nb_m1 = nbc_q[2:0] - 3'd1;                                 // lane of byte nb-1 (nb in 1..8)
 
     // ---- locate a block start in this beat
     logic               learn, pend_set, dead;
@@ -100,17 +108,17 @@ module mdp_itch_frame #(
     always_comb begin
         learn = 1'b0; pend_set = 1'b0; dead = 1'b0;
         len_n = 16'd0; jstart = 18'sd0; j = nb_eff[2:0];
-        if (in_blk && left_eff != 16'd0) begin
+        if (in_blk && left_nz) begin
             if (pend_q) begin
                 if (s_tkeep[0]) begin
                     learn = 1'b1; len_n = {hi_q, lane(s_tdata, 3'd0)}; jstart = -18'sd1;
                 end
-            end else if (nb_eff >= 18'sd0 && nb_eff <= 18'sd6) begin
+            end else if (nb_0_6) begin
                 if (s_tkeep[j] && s_tkeep[j + 3'd1]) begin
                     learn = 1'b1; len_n = {lane(s_tdata, j), lane(s_tdata, j + 3'd1)};
                     jstart = nb_eff;
                 end
-            end else if (nb_eff == 18'sd7) begin
+            end else if (nb_7) begin
                 if (s_tkeep[7]) pend_set = 1'b1;
             end
         end
@@ -126,11 +134,19 @@ module mdp_itch_frame #(
         else               nb_n = nb_eff - 18'sd8;
     end
 
+    // nb_n in 0..15, without the adder.  Learning: nb_n = len - k with k = 6 - jstart (0..7), and len >= 12
+    // makes it non-negative, so only len < 16 + k matters.  Otherwise nb_n = nb - 8: nb must be in 8..23.
+    wire [2:0] lk      = pend_q ? 3'd7 : (3'd6 - nbc_q[2:0]);
+    wire nb_z_learn    = (len_n[15:5] == '0) && (!len_n[4] || (len_n[3:0] < {1'b0, lk}));
+    wire nb_z_step     = (nb_q[17:5] == '0) && (nb_q[4] ^ nb_q[3]);
+    wire nb_z_n        = !dead && (learn ? nb_z_learn : nb_z_step);
+
     // ---- a block's last byte is in this beat (and it is a valid lane)
-    wire end_ev = in_blk && infl_q && (nb_eff >= 18'sd1) && (nb_eff <= 18'sd8) &&
-                  (nb_eff <= $signed({14'd0, nvl}));
+    // (s_tkeep is contiguous from lane 0, so "nb <= number of valid lanes" is "lane nb-1 is valid")
+    wire end_ev = in_blk && infl_q && nb_1_8 && s_tkeep[nb_m1];
     wire infl_n = learn_ok || (infl_q && !end_ev);
     wire [15:0] left_n = dead ? 16'd0 : (learn_ok ? left_eff - 16'd1 : left_eff);
+    wire        left_nz_n = !dead && (learn ? (left_eff != 16'd1) : left_nz);         // left_n != 0
 
     // block -> unit parameters
     wire [2:0] bl = (jstart == -18'sd1) ? 3'd1 : (jstart[2:0] + 3'd2);
@@ -146,13 +162,13 @@ module mdp_itch_frame #(
 
     mdp_itch_unit #(.TS_W(TS_W)) u0 (
         .clk(clk), .rst(rst), .tick(tick), .prv(prv), .cur(s_tdata),
-        .load(learn_ok && !kcnt_q[0]), .ld_r(bl), .ld_skip1(sk), .ld_len(len_n), .ld_blk(kcnt_q),
+        .load(learn_ok && !kcnt_q[0]), .ld_en(learn && !kcnt_q[0]), .ld_r(bl), .ld_skip1(sk), .ld_len(len_n), .ld_blk(kcnt_q),
         .end_ev(end_ev && !endu_q), .ts_in(ts_now), .clear(flush_q), .skip(skip_q),
         .done_msg(d0_msg), .done_dup(d0_dup), .o_len(l0), .o_ts(ts0), .msg(msg0)
     );
     mdp_itch_unit #(.TS_W(TS_W)) u1 (
         .clk(clk), .rst(rst), .tick(tick), .prv(prv), .cur(s_tdata),
-        .load(learn_ok && kcnt_q[0]), .ld_r(bl), .ld_skip1(sk), .ld_len(len_n), .ld_blk(kcnt_q),
+        .load(learn_ok && kcnt_q[0]), .ld_en(learn && kcnt_q[0]), .ld_r(bl), .ld_skip1(sk), .ld_len(len_n), .ld_blk(kcnt_q),
         .end_ev(end_ev && endu_q), .ts_in(ts_now), .clear(flush_q), .skip(skip_q),
         .done_msg(d1_msg), .done_dup(d1_dup), .o_len(l1), .o_ts(ts1), .msg(msg1)
     );
@@ -212,6 +228,7 @@ module mdp_itch_frame #(
             bidx <= 4'd0; prv <= 64'd0; ok_q <= 1'b1; seq_hi_q <= 32'd0; seq_q <= 64'd0;
             good_q <= 1'b0; hb_q <= 1'b0; eos_q <= 1'b0;
             nb_q <= 18'sd6; left_q <= 16'd0; kcnt_q <= 16'd0; pend_q <= 1'b0; infl_q <= 1'b0;
+            nbc_q <= 4'd6; nb_z_q <= 1'b1; left_nz_q <= 1'b0;
             endu_q <= 1'b0; trunc_done_q <= 1'b0; hi_q <= 8'd0;
         end else if (s_tvalid) begin
             prv <= s_tdata;
@@ -241,6 +258,9 @@ module mdp_itch_frame #(
             if (in_blk) begin
                 left_q  <= left_n;
                 nb_q    <= nb_n;
+                nbc_q   <= nb_n[3:0];
+                nb_z_q  <= nb_z_n;
+                left_nz_q <= left_nz_n;
                 pend_q  <= pend_set;
                 if (pend_set) hi_q <= lane(s_tdata, 3'd7);
                 infl_q  <= infl_n;
@@ -256,11 +276,22 @@ module mdp_itch_frame #(
                 ev_good <= (bidx >= 4'd7) && good_eff;
                 ev_bad  <= !((bidx >= 4'd7) && good_eff);
                 if (in_blk && !trunc_done_q && !dead &&
-                    (left_n != 16'd0 || pend_set || infl_n))
+                    (left_nz_n || pend_set || infl_n))
                     ev_trunc <= 1'b1;
                 bidx <= 4'd0; ok_q <= 1'b1; nb_q <= 18'sd6; left_q <= 16'd0; kcnt_q <= 16'd0;
                 pend_q <= 1'b0; infl_q <= 1'b0; endu_q <= 1'b0; trunc_done_q <= 1'b0; good_q <= 1'b0;
+                nbc_q <= 4'd6; nb_z_q <= 1'b1; left_nz_q <= 1'b0;
             end
         end
     end
+
+`ifndef SYNTHESIS
+    // the precomputed copies must always equal what they stand for
+    always_ff @(posedge clk) begin
+        if (!rst && !$isunknown(nb_q)) begin
+            if (nbc_q != nb_q[3:0] || nb_z_q != (nb_q[17:4] == '0) || left_nz_q != (left_q != 16'd0))
+                $fatal(1, "mdp_itch_frame: precomputed tracker flags disagree with nb_q / left_q");
+        end
+    end
+`endif
 endmodule

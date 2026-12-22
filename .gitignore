@@ -18,3 +18,11 @@ clockInfo.txt
 .Xil/
 **/.Xil/
 tb/results.json
+
+# JVM crash dumps and synthesis/build logs
+hs_err_pid*.log
+syn/hs_err_pid*.log
+syn/**/*.log
+tb/**/*.log
+tb_itch/**/*.log
+baseline/**/*.log

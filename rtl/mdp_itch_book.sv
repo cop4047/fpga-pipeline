@@ -215,7 +215,7 @@ module mdp_itch_book #(
     wire        exe_all   = t_del || rem_diff[32];
     wire [31:0] exe_delta = exe_all ? oq_rem : n_shs;
     wire [31:0] new_rem   = exe_all ? 32'd0 : rem_diff[31:0];
-    wire        new_nz    = !exe_all && (rem_diff[31:0] != 32'd0);
+    wire        new_nz    = !exe_all && (oq_rem != n_shs);    // same as rem_diff != 0, without its carry chain
 
     // work registers
     logic [SYM_W-1:0] w_sym;
@@ -266,11 +266,13 @@ module mdp_itch_book #(
 
     // "Is the level empty after this update?"  Only needs equality, not the 32-bit sum, so the occupancy
     // mask no longer waits for the carry chain (run 03: block RAM -> 8 CARRY4 -> mask was the worst path).
-    //   subtract:  lvl_rd - d == 0  <=>  lvl_rd == d
-    //   add:       lvl_rd + d == 0 (mod 2^32)  <=>  lvl_rd == -d
-    // -d comes from the w_delta register, so it is ready well before the block RAM output.
-    wire [31:0] lvl_zero_cmp = w_sub ? w_delta : (32'd0 - w_delta);
-    wire        lvl_nz       = (lvl_rd != lvl_zero_cmp);
+    //   subtract:  a - d == 0  <=>  a == d
+    //   add:       a + d == 0 (mod 2^32)  <=>  (a ^ d) == ((a | d) << 1)
+    // The add form (from mdp_book v3; proved for all inputs by formal/eq_book_arith) has no adder at all:
+    // sum bit i is 0 iff a_i ^ d_i equals the carry into bit i, and that carry must then be a_{i-1} | d_{i-1}.
+    wire        add_nz = ((lvl_rd ^ w_delta) != {lvl_rd[30:0] | w_delta[30:0], 1'b0});
+    wire        sub_nz = (lvl_rd != w_delta);
+    wire        lvl_nz = w_sub ? sub_nz : add_nz;
 
     always_comb begin
         ord_we    = 1'b0;

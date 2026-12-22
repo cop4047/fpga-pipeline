@@ -21,6 +21,7 @@ module mdp_itch_unit #(
     input  logic [63:0]  prv,
     input  logic [63:0]  cur,
     input  logic         load,        // start a block (tick-aligned, unit must be idle)
+    input  logic         ld_en,       // capture ld_* (load, or a length that turns out to be illegal)
     input  logic [2:0]   ld_r,        // lane where the body starts
     input  logic         ld_skip1,    // body starts in the NEXT beat: the first tick is a skip
     input  logic [15:0]  ld_len,      // body length in bytes
@@ -84,8 +85,10 @@ module mdp_itch_unit #(
                     end
                 end
             end
-            if (load) begin
-                active   <= 1'b1;
+            if (load) active <= 1'b1;
+            // Wide registers load on `ld_en`, which does not wait for the minimum-length check: the unit is
+            // idle whenever a length is read, so capturing a rejected one is harmless (active stays 0).
+            if (ld_en) begin
                 skip1    <= ld_skip1;
                 end_seen <= 1'b0;
                 r        <= ld_r;

@@ -27,12 +27,12 @@ TB = os.path.join(ROOT, "tb_itch")
 
 # (rtl file, text to replace, replacement, label)
 FRAMER_MUTANTS = [
-    ("mdp_itch_frame.sv", "nb_eff <= 18'sd6) begin", "nb_eff <= 18'sd5) begin", "block start at lane 6 missed"),
+    ("mdp_itch_frame.sv", "(nbc_q[2:0] != 3'd7);", "(nbc_q[2:0] < 3'd6);", "block start at lane 6 missed"),
     ("mdp_itch_frame.sv", "(jstart[2:0] + 3'd2)", "(jstart[2:0] + 3'd1)", "body start lane off by one"),
     ("mdp_itch_frame.sv", "wire       sk = (jstart == 18'sd6);", "wire       sk = (jstart == 18'sd5);", "skip-tick case wrong"),
     ("mdp_itch_frame.sv", "len_n < 16'(MIN_BLOCK)", "len_n < 16'(MIN_BLOCK + 1)", "minimum block length 13"),
-    ("mdp_itch_frame.sv", "(nb_eff <= $signed({14'd0, nvl}));", "(nb_eff <= 18'sd8);", "end ignores valid lanes"),
-    ("mdp_itch_frame.sv", "(left_n != 16'd0 || pend_set || infl_n)", "(left_n != 16'd0 || pend_set)", "unfinished last block not counted"),
+    ("mdp_itch_frame.sv", "nb_1_8 && s_tkeep[nb_m1];", "nb_1_8;", "end ignores valid lanes"),
+    ("mdp_itch_frame.sv", "(left_nz_n || pend_set || infl_n)", "(left_nz_n || pend_set)", "unfinished last block not counted"),
     ("mdp_itch_frame.sv", "end else if (lt_q) begin", "end else if (1'b0) begin", "duplicates not skipped"),
     ("mdp_itch_frame.sv", "ev_gap <= 1'b1; exp_q <= seq_q;", "ev_gap <= 1'b1;", "gap does not resync"),
     ("mdp_itch_frame.sv", "ok_q && ({s_tdata[39:32], s_tdata[47:40]} == cfg_dport)", "ok_q", "UDP port check removed"),
@@ -90,15 +90,15 @@ BOOK_MUTANTS = [
     (BOOK, "if (!hit_old)       begin dec_drop = 1'b1; dec_reason = R_UNK_REF;     end\n            end else begin", "if (1'b0)       begin dec_drop = 1'b1; dec_reason = R_UNK_REF;     end\n            end else begin", "delete of unknown ref accepted"),
     # --- reduce / delete arithmetic
     (BOOK, "wire        exe_all   = t_del || rem_diff[32];", "wire        exe_all   = t_del;", "over-execution not clamped"),
-    (BOOK, "wire        new_nz    = !exe_all && (rem_diff[31:0] != 32'd0);", "wire        new_nz    = !exe_all;", "fully executed order stays valid"),
+    (BOOK, "wire        new_nz    = !exe_all && (oq_rem != n_shs);", "wire        new_nz    = !exe_all;", "fully executed order stays valid"),
     (BOOK, "w_nrem  <= n_shs;\n                        w_nz    <= 1'b1;\n                    end else if", "w_nrem  <= 32'd0;\n                        w_nz    <= 1'b1;\n                    end else if", "added order stores zero remaining"),
     # --- level RAM / occupancy
     (BOOK, "wire [31:0] new_q = w_sub ? (lvl_rd - w_delta) : (lvl_rd + w_delta);", "wire [31:0] new_q = w_sub ? (lvl_rd + w_delta) : (lvl_rd - w_delta);", "add/subtract swapped"),
     # (Used to be equivalent: negated quantities keep zero / non-zero.  Since the empty test compares lvl_rd with
     # +/-delta directly, stored values must be the true ones, so this is now caught.)
-    (BOOK, "wire        lvl_nz       = (lvl_rd != lvl_zero_cmp);", "wire        lvl_nz       = (lvl_rd[15:0] != lvl_zero_cmp[15:0]);", "occupancy bit from low half"),
-    (BOOK, "wire [31:0] lvl_zero_cmp = w_sub ? w_delta : (32'd0 - w_delta);", "wire [31:0] lvl_zero_cmp = w_sub ? w_delta : w_delta;", "empty test for add uses +d instead of -d"),
-    (BOOK, "wire [31:0] lvl_zero_cmp = w_sub ? w_delta : (32'd0 - w_delta);", "wire [31:0] lvl_zero_cmp = w_sub ? (32'd0 - w_delta) : w_delta;", "empty test sign swapped"),
+    (BOOK, "wire        sub_nz = (lvl_rd != w_delta);", "wire        sub_nz = (lvl_rd[15:0] != w_delta[15:0]);", "occupancy bit from low half"),
+    (BOOK, "wire        lvl_nz = w_sub ? sub_nz : add_nz;", "wire        lvl_nz = sub_nz;", "empty test for add uses the subtract form"),
+    (BOOK, "wire        lvl_nz = w_sub ? sub_nz : add_nz;", "wire        lvl_nz = w_sub ? add_nz : sub_nz;", "empty test sign swapped"),
     (BOOK, "wire              lvl_wr_en   = init_busy | lvl_we;", "wire              lvl_wr_en   = lvl_we;", "level RAM not cleared after reset"),
     (BOOK, "wire              ord_wr_en   = init_busy | ord_we;", "wire              ord_wr_en   = ord_we;", "order table not cleared after reset"),
     # --- replace sequencing
@@ -173,13 +173,13 @@ TS_PIPE_MUTANTS = [
     (TOP, "wire [TS_W-1:0] ts_now = ptp_time[63 -: TS_W];", "wire [TS_W-1:0] ts_now = ptp_time[55 -: TS_W];", "timestamp from the wrong clock bits"),
     (TOP, "wire [OWD-1:0]  ord_word = {ord_ts, ord_sym, ord_px, ord_qty};", "wire [OWD-1:0]  ord_word = {ts_now, ord_sym, ord_px, ord_qty};", "order stamped at issue time, not ingress time"),
     (TOP, "assign f_word = {f_ts, f_len, f_data[319:32]};", "assign f_word = {f_ts[TS_W-1:1], 1'b0, f_len, f_data[319:32]};", "message FIFO drops the stamp LSB"),
-    (STATS, "if (lat < s_min) s_min <= lat;", "if (lat > s_min) s_min <= lat;", "minimum inverted"),
-    (STATS, "if (lat > s_max) s_max <= lat;", "if (lat < s_max) s_max <= lat;", "maximum inverted"),
+    (STATS, "if (o_lat < s_min) s_min <= o_lat;", "if (o_lat > s_min) s_min <= o_lat;", "minimum inverted"),
+    (STATS, "if (o_lat > s_max) s_max <= o_lat;", "if (o_lat < s_max) s_max <= o_lat;", "maximum inverted"),
     # Equivalent for reachable latencies: lat is 40 bits in 0.125 ns units, and a latency above 2^32 units (0.5 s)
     # never occurs, so the upper 8 bits of lat are always zero.
-    (STATS, "s_sum   <= s_sum + 64'(lat);", "s_sum   <= s_sum + 64'(lat[31:0]);", "sum drops the high bits (equivalent)"),
-    (STATS, "s_cnt   <= s_cnt + 32'd1;", "s_cnt   <= s_cnt + 32'd2;", "count wrong"),
-    (STATS, "            s_last  <= lat;\n", "", "last value not kept"),
+    (STATS, "s_sum  <= s_sum + 64'(o_lat);", "s_sum  <= s_sum + 64'(o_lat[31:0]);", "sum drops the high bits (equivalent)"),
+    (STATS, "s_cnt  <= s_cnt + 32'd1;", "s_cnt  <= s_cnt + 32'd2;", "count wrong"),
+    (STATS, "                s_last <= o_lat;\n", "", "last value not kept"),
     (TOP, ".set_en(ptp_set_en), .set_time(ptp_set_time), .time_q(ptp_time)", ".set_en(1'b0), .set_time(ptp_set_time), .time_q(ptp_time)", "clock step not wired"),
 ]
 
