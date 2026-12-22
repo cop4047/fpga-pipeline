@@ -41,6 +41,7 @@ constexpr int ORD_AW = 10, N_ORD = 1 << ORD_AW;
 constexpr uint32_t TICK = 100;  // $0.01 in Price(4); the loader refuses other values
 constexpr size_t BLOCKS_OFF = 62, ORDER_FRAME_LEN = 60, MIN_BLOCK = 12;
 constexpr uint16_t EOS_COUNT = 0xFFFF;
+constexpr int SIG_MAX_SPREAD = 31, SIG_QW = 24;
 constexpr uint8_t SIDE_B = 0x42, SIDE_S = 0x53;
 enum : uint8_t {
     R_BAD_LEN = 1, R_BAD_SIDE, R_NOT_WATCHED, R_BAD_PRICE, R_BAD_QTY, R_COLLISION, R_DUP_REF, R_UNK_REF
@@ -49,6 +50,9 @@ enum : uint8_t {
 struct Cfg {
     uint32_t base_px = 1500000, buy_px = 1502500, qty = 100, tick = 100;
     bool en = true;
+    // microprice signal and pre-trade risk limits, see model/itch50.py
+    bool sig_en = false, kill = false;
+    uint32_t sig_edge = 8, max_qty = 0xFFFFFFFF, max_exp = 0xFFFFFFFF, col_lo = 0, col_hi = 0xFFFFFFFF;
     uint16_t md_dport = 26400, sport = 40000, o_dport = 9000;
     uint64_t dst_mac = 0x020000000002ULL, src_mac = 0x020000000001ULL;
     uint32_t src_ip = 0x0A000001, dst_ip = 0x0A000002;
@@ -81,7 +85,7 @@ struct Slot {
 
 struct Counters {
     uint32_t frm_good = 0, frm_bad = 0, msgs = 0, ignored = 0, gaps = 0, dups = 0, heartbeats = 0,
-             eos = 0, trunc = 0, drops = 0, orders = 0;
+             eos = 0, trunc = 0, drops = 0, orders = 0, rejects = 0;
 };
 
 template <class Sink>
@@ -92,6 +96,7 @@ public:
         std::memset(lvl_, 0, sizeof lvl_);
         std::memset(mask_, 0, sizeof mask_);
         std::memset(fired_, 0, sizeof fired_);
+        std::memset(exposure_, 0, sizeof exposure_);
         uint8_t* f = tmpl_;
         std::memset(f, 0, ORDER_FRAME_LEN);
         for (int i = 0; i < 6; i++) f[i] = (c_.dst_mac >> (8 * (5 - i))) & 0xFF;
@@ -228,21 +233,36 @@ private:
         post_update(o.sym, s);
     }
 
+    // ask - microprice <= sig_edge/16 tick, cross-multiplied (exact)
+    bool signal(uint8_t sym, uint64_t bm, uint64_t am) const {
+        const int bl = 63 - __builtin_clzll(bm), al = __builtin_ctzll(am), sp = al - bl;
+        const uint64_t b = lvl_[sym][0][bl], a = lvl_[sym][1][al];
+        if (sp < 1 || sp > SIG_MAX_SPREAD || ((a + b) >> SIG_QW) || c_.sig_edge == 0) return false;
+        return 16 * uint64_t(sp) * a <= uint64_t(c_.sig_edge) * (a + b);
+    }
+
+    uint8_t risk(uint8_t sym, uint32_t px) const {
+        return uint8_t((c_.qty == 0 || c_.qty > c_.max_qty ? 1 : 0) | (px < c_.col_lo || px > c_.col_hi ? 2 : 0) |
+                       (uint64_t(exposure_[sym]) + c_.qty > c_.max_exp ? 4 : 0) | (c_.kill ? 8 : 0));
+    }
+
     void post_update(uint8_t sym, Sink& s) {
         const uint64_t bm = mask_[sym][0], am = mask_[sym][1];
         const bool bv = bm != 0, av = am != 0;
         const uint32_t bp = bv ? c_.base_px + (63 - __builtin_clzll(bm)) * TICK : 0;
         const uint32_t ap = av ? c_.base_px + __builtin_ctzll(am) * TICK : 0;
         s.on_tob(sym, bv, bp, av, ap);
-        const bool cond = c_.en && av && ap <= c_.buy_px;
+        const bool cond = c_.en && av && ap <= c_.buy_px && (!c_.sig_en || (bv && signal(sym, bm, am)));
         if (cond && !fired_[sym]) {
+            fired_[sym] = true;  // a refused order uses up the trigger as well
+            if (const uint8_t why = risk(sym, ap)) { k.rejects++; s.on_reject(sym, why); return; }
+            exposure_[sym] += c_.qty;
             uint8_t out[ORDER_FRAME_LEN];
             std::memcpy(out, tmpl_, ORDER_FRAME_LEN);
             put16(out + 44, sym);
             put32(out + 46, cid_++);
             put32(out + 50, ap);
             put32(out + 54, c_.qty);
-            fired_[sym] = true;
             k.orders++;
             s.on_order(out);
         } else if (!cond) {
@@ -252,7 +272,8 @@ private:
 
     Cfg c_;
     Slot tbl_[N_ORD];
-    uint32_t lvl_[N_SYM][2][N_LVL];
+    uint64_t lvl_[N_SYM][2][N_LVL];  // 64-bit: a level total never wraps
+    uint32_t exposure_[N_SYM];
     uint64_t mask_[N_SYM][2];
     bool fired_[N_SYM];
     uint32_t cid_ = 1;
@@ -263,7 +284,8 @@ private:
 
 // ---------------------------------------------------------------- sinks
 struct CheckSink {
-    std::vector<std::string> tob, drop, ord;
+    std::vector<std::string> tob, drop, ord, rej;
+    void on_reject(unsigned sym, unsigned why) { rej.emplace_back("REJ " + std::to_string(sym) + " " + std::to_string(why)); }
     void on_tob(unsigned sym, bool bv, uint32_t bp, bool av, uint32_t ap) {
         char b[96];
         std::snprintf(b, sizeof b, "TOB %u %d %u %d %u", sym, bv, bp, av, ap);
@@ -282,6 +304,7 @@ struct BenchSink {
     uint64_t sum = 0;
     inline void on_tob(unsigned sym, bool bv, uint32_t bp, bool av, uint32_t ap) { sum += sym + bv + bp + av + ap; }
     inline void on_drop(unsigned r) { sum += r; }
+    inline void on_reject(unsigned sym, unsigned why) { sum += sym + why; }
     inline void on_order(const uint8_t* f) {
         uint64_t x; std::memcpy(&x, f + 44, 8); sum ^= x;
         std::memcpy(&x, f + 52, 8); sum ^= x;
@@ -293,7 +316,7 @@ struct Vectors {
     Cfg cfg;
     std::vector<uint8_t> arena;
     std::vector<std::pair<size_t, size_t>> fr;  // (offset, true length)
-    std::vector<std::string> tob, drop, ord;
+    std::vector<std::string> tob, drop, ord, rej;
     Counters want;
 };
 
@@ -328,6 +351,13 @@ bool load(const std::string& dir, Vectors& v) {
             else if (k == "qty") v.cfg.qty = num();
             else if (k == "tick") v.cfg.tick = num();
             else if (k == "en") v.cfg.en = num();
+            else if (k == "sig_en") v.cfg.sig_en = num();
+            else if (k == "sig_edge") v.cfg.sig_edge = num();
+            else if (k == "max_qty") v.cfg.max_qty = num();
+            else if (k == "max_exp") v.cfg.max_exp = num();
+            else if (k == "col_lo") v.cfg.col_lo = num();
+            else if (k == "col_hi") v.cfg.col_hi = num();
+            else if (k == "kill") v.cfg.kill = num();
             else if (k == "md_dport") v.cfg.md_dport = num();
             else if (k == "dst_mac") v.cfg.dst_mac = num();
             else if (k == "src_mac") v.cfg.src_mac = num();
@@ -345,6 +375,7 @@ bool load(const std::string& dir, Vectors& v) {
         } else if (tag == "TOB") v.tob.push_back(line);
         else if (tag == "DROP") v.drop.push_back(line);
         else if (tag == "ORD") v.ord.push_back(line);
+        else if (tag == "REJ") v.rej.push_back(line);
         else if (tag == "COUNTS") {
             Counters& w = v.want;
             is >> w.frm_good >> w.frm_bad >> w.msgs >> w.ignored >> w.gaps >> w.dups >> w.heartbeats >>
@@ -377,6 +408,7 @@ int check(const Vectors& v) {
     cmp("TOB", s.tob, v.tob);
     cmp("DROP", s.drop, v.drop);
     cmp("ORD", s.ord, v.ord);
+    cmp("REJ", s.rej, v.rej);
     const Counters &a = p.k, &w = v.want;
     if (a.frm_good != w.frm_good || a.frm_bad != w.frm_bad || a.msgs != w.msgs || a.ignored != w.ignored ||
         a.gaps != w.gaps || a.dups != w.dups || a.heartbeats != w.heartbeats || a.eos != w.eos ||

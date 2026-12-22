@@ -43,6 +43,12 @@ R_BAD_QTY, R_COLLISION, R_DUP_REF, R_UNK_REF = 5, 6, 7, 8
 REASON_NAMES = {1: "BAD_LEN", 2: "BAD_SIDE", 3: "NOT_WATCHED", 4: "BAD_PRICE",
                 5: "BAD_QTY", 6: "COLLISION", 7: "DUP_REF", 8: "UNK_REF"}
 
+# risk-reject reasons (bit mask on the RTL reject port; several can be set at once)
+RJ_QTY, RJ_COLLAR, RJ_EXPOSURE, RJ_KILL = 1, 2, 4, 8
+
+SIG_MAX_SPREAD = 31            # ticks; a wider (or locked / crossed) book gives no microprice signal
+SIG_QW = 24                    # best bid + best ask size must be below 2^SIG_QW shares, else no signal
+
 STOCKS = [b"AAPL    ", b"MSFT    ", b"NVDA    ", b"TSLA    "]
 OTHER_STOCKS = [b"IBM     ", b"ORCL    ", b"AMD     ", b"INTC    ", b"F       "]
 
@@ -59,6 +65,15 @@ class Cfg(L.Cfg):
     tick: int = 100                    # $0.01
     session: bytes = b"MDPIPE0001"
     watch: List[bytes] = field(default_factory=lambda: list(STOCKS))
+    # microprice signal: with sig_en, also require  best ask - microprice <= sig_edge / 16 tick
+    sig_en: int = 0
+    sig_edge: int = 8                  # 0..15 sixteenths of a tick; 0 never fires
+    # pre-trade risk limits (defaults: wide open)
+    max_qty: int = 0xFFFFFFFF          # largest order; an order of 0 shares is always refused
+    max_exp: int = 0xFFFFFFFF          # largest sum of order shares sent per symbol since the last clear
+    col_lo: int = 0                    # price collar, inclusive
+    col_hi: int = 0xFFFFFFFF
+    kill: int = 0
 
 
 # ------------------------------------------------------------ message packers
@@ -124,6 +139,9 @@ class Model:
         self.tbl: Dict[int, list] = {}              # slot -> [ref, sym, side(0=B,1=S), lvl, rem]
         self.lvl: Dict[Tuple[int, int, int], int] = {}
         self.fired = [False] * N_SYM
+        self.exposure = [0] * N_SYM
+        self.rejects: List[Tuple[int, int]] = []    # (symbol, reason mask) of every order the risk gate refused
+        self.sig_stats = {"true": 0, "false": 0, "no_signal": 0}   # evaluations with the price condition true
         self.cid = 1
         self.expected: Optional[int] = None
         self.emitted: List[bytes] = []              # messages handed to the book, in order
@@ -229,7 +247,7 @@ class Model:
             sym, sd = self.cfg.watch.index(stock), (1 if side == SIDE_S else 0)
             self.tbl[ref & (N_ORD - 1)] = [ref, sym, sd, lv, shs]
             k = (sym, sd, lv)
-            self.lvl[k] = (self.lvl.get(k, 0) + shs) & 0xFFFFFFFF
+            self.lvl[k] = self.lvl.get(k, 0) + shs
             return self._post_update(sym)
         if ch in "EC" or ch == "X":
             ref, shs = be(m[11:19]), be(m[19:23])
@@ -254,11 +272,11 @@ class Model:
             return self._drop(R_DUP_REF if occ[0] == new else R_COLLISION)
         _, sym, sd, olv, rem = e
         ok = (sym, sd, olv)
-        self.lvl[ok] = (self.lvl[ok] - rem) & 0xFFFFFFFF
+        self.lvl[ok] = self.lvl[ok] - rem
         del self.tbl[so]
         self.tbl[sn] = [new, sym, sd, lv, shs]
         nk = (sym, sd, lv)
-        self.lvl[nk] = (self.lvl.get(nk, 0) + shs) & 0xFFFFFFFF
+        self.lvl[nk] = self.lvl.get(nk, 0) + shs
         self._post_update(sym)
 
     def _reduce(self, ref: int, shs: Optional[int]) -> None:
@@ -268,7 +286,7 @@ class Model:
         _, sym, sd, lv, rem = e
         delta = rem if (shs is None or shs >= rem) else shs
         k = (sym, sd, lv)
-        self.lvl[k] = (self.lvl[k] - delta) & 0xFFFFFFFF
+        self.lvl[k] = self.lvl[k] - delta
         if rem - delta == 0:
             del self.tbl[ref & (N_ORD - 1)]
         else:
@@ -283,15 +301,51 @@ class Model:
         ask = (1, c.base_px + min(asks) * c.tick) if asks else (0, 0)
         return bid, ask
 
+    def signal(self, sym: int, bp: int, ap: int) -> Optional[bool]:
+        """Size-weighted microprice test, exact, no division.  None: the book gives no signal.
+
+        micro = (bid_px * ask_sz + ask_px * bid_sz) / (bid_sz + ask_sz), therefore
+        ask_px - micro = spread * ask_sz / (bid_sz + ask_sz), and with the spread S in ticks
+        ask_px - micro <= sig_edge/16 tick   <=>   16 * S * ask_sz <= sig_edge * (bid_sz + ask_sz).
+        For S = 1 this is a pure order-book-imbalance threshold.
+        """
+        c = self.cfg
+        s = (ap - bp) // c.tick
+        b = self.lvl[(sym, 0, (bp - c.base_px) // c.tick)]
+        a = self.lvl[(sym, 1, (ap - c.base_px) // c.tick)]
+        if not 1 <= s <= SIG_MAX_SPREAD or a + b >= 1 << SIG_QW or c.sig_edge == 0:
+            return None
+        return 16 * s * a <= c.sig_edge * (a + b)
+
+    def risk(self, sym: int, px: int) -> int:
+        """Pre-trade checks; 0 = send, otherwise the mask of every limit the order breaks."""
+        c = self.cfg
+        return ((RJ_QTY if c.qty == 0 or c.qty > c.max_qty else 0)
+                | (RJ_COLLAR if not c.col_lo <= px <= c.col_hi else 0)
+                | (RJ_EXPOSURE if self.exposure[sym] + c.qty > c.max_exp else 0)
+                | (RJ_KILL if c.kill else 0))
+
+    def clear_exposure(self, sym: int) -> None:
+        self.exposure[sym] = 0
+
     def _post_update(self, sym: int) -> None:
         (bv, bp), (av, ap) = self._best(sym)
         self.tobs.append(L.Tob(sym, bv, bp, av, ap))
         cond = bool(self.cfg.en and av and ap <= self.cfg.buy_px)
+        if cond and self.cfg.sig_en:
+            sig = self.signal(sym, bp, ap) if bv else None
+            self.sig_stats["no_signal" if sig is None else "true" if sig else "false"] += 1
+            cond = bool(sig)
         if cond and not self.fired[sym]:
+            self.fired[sym] = True              # a refused order uses up the trigger: it must not fire later
+            why = self.risk(sym, ap)
+            if why:
+                self.rejects.append((sym, why))
+                return
+            self.exposure[sym] += self.cfg.qty
             self.orders_tx.append(L.build_order_frame(self.cfg, sym, ap, self.cfg.qty, self.cid))
             self.order_msg.append(len(self.emitted) - 1)
             self.cid += 1
-            self.fired[sym] = True
         elif not cond:
             self.fired[sym] = False
 
@@ -476,4 +530,53 @@ def gen_traffic(rng: random.Random, cfg: Cfg, nframes: int, max_msgs: int = 10) 
                 st["seq"] = max(st["seq"], seq + be(f[60:62]))
         gm.process_frame(f)
         frames.append(f)
+    return frames
+
+
+def gen_quotes(rng: random.Random, cfg: Cfg, nframes: int, max_msgs: int = 10) -> List[bytes]:
+    """Valid traffic around an uncrossed, moving inside market, for the microprice signal.
+
+    gen_traffic mostly produces crossed books, where the signal is undefined.  Here every add and replace keeps
+    bid < ask, spreads are mostly 1 to 3 ticks, sizes differ by orders of magnitude between the sides, and the
+    best orders are the ones that get executed, cancelled and deleted.
+    """
+    gm = Model(cfg)
+    ref, seq, frames = 10**6, 1, []
+    for _ in range(nframes):
+        msgs: List[bytes] = []
+        for _k in range(rng.randint(1, max_msgs)):
+            sym = rng.randrange(N_SYM)
+            own = [e for e in gm.tbl.values() if e[1] == sym]
+            bids, asks = [e for e in own if e[2] == 0], [e for e in own if e[2] == 1]
+            bb = max((e[3] for e in bids), default=None)
+            ba = min((e[3] for e in asks), default=None)
+            side = rng.randrange(2)
+            mine = asks if side else bids
+            r = rng.random()
+            if side:
+                lo = bb + 1 if bb is not None else rng.randint(5, 30)
+                lvl = min(lo + rng.choice((0, 0, 0, 1, 2, rng.randint(0, 40))), N_LVL - 1)
+            else:
+                hi = ba - 1 if ba is not None else rng.randint(5, 30)
+                lvl = max(hi - rng.choice((0, 0, 0, 1, 2, rng.randint(0, 40))), 0)
+            fits = (bb is None or lvl > bb) if side else (ba is None or lvl < ba)
+            shs = rng.randint(1, 10 ** rng.randint(1, 5))
+            best = [e for e in mine if e[3] == (ba if side else bb)]
+            if fits and (len(mine) < 2 or (r < 0.45 and len(mine) < 12)):
+                ref += 1
+                m = pack_add(ref, SIDE_S if side else SIDE_B, shs, cfg.watch[sym], cfg.base_px + lvl * cfg.tick)
+            elif best:
+                e = rng.choice(best if r < 0.9 else mine)
+                q = rng.choice((1, max(e[4] // 2, 1), e[4]))
+                if fits and r > 0.75:
+                    ref += 1
+                    m = pack_replace(e[0], ref, shs, cfg.base_px + lvl * cfg.tick)
+                else:
+                    m = rng.choice((pack_delete(e[0]), pack_exec(e[0], q), pack_cancel(e[0], q)))
+            else:
+                m = pack_other(ord("S"))
+            gm._message(m)
+            msgs.append(m)
+        frames.append(build_frame(msgs, cfg, seq))
+        seq += len(msgs)
     return frames

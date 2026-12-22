@@ -133,15 +133,15 @@ Book pipeline (cycle 0 = the cycle the message is accepted):
 |---|---|---|
 | accept (IDLE) | 0 | capture 36 bytes + length; read the order-table slot for `ref[9:0]` |
 | DX | 1 | decode type and length; side; 4-way 64-bit watchlist compare; price -> level (equality with the level-price table); order-table valid and 54-bit tag compare; remaining - shares for execute and cancel; read the slot of a replace's new reference |
-| RD | 2 | the single accept/drop decision, in the model's priority order (unknown types and wrong lengths leave here too); issue the level-RAM read; clamp an execute / cancel that exceeds the remaining shares; best bid / ask and trigger as if the touched level were empty |
-| WR | 3 | level RAM update, occupancy bit, order-table write; the empty test selects the prepared best bid / ask and trigger -> order request and top-of-book tap (a replace runs RD/WR twice: remove old, add new) |
+| RD | 2 | the single accept/drop decision, in the model's priority order (unknown types and wrong lengths leave here too); issue the level-RAM read; clamp an execute / cancel that exceeds the remaining shares; new best bid / ask, their sizes and the spread, from the cached best and second-best levels |
+| WR | 3 | level RAM update, occupancy bit, order-table write, cached best; price threshold, microprice test and risk gate -> order request (or risk reject) and top-of-book tap (a replace runs RD/WR twice: remove old, add new) |
 
 Decisions made while building it:
 
 - The order table stores `ref[63:10]` as a tag, so a lookup is exact on all 64 bits. Occupied slot with the same
   reference is `DUP_REF`, with a different one `COLLISION`; a failed lookup is `UNK_REF`.
-- Level aggregate quantity is only ever observed as "empty or not" (occupancy bit), because no port exposes sizes.
-  One consequence: swapping `+` and `-` in the level update (it stores the negated quantity) is an *equivalent* mutant.
+- Level totals are 42 bits wide (1,024 orders of 2^32 - 1 shares), so they never wrap. Until 2026-12-22 they were 32 bits
+  and an Add could make a level look empty by wrapping its total to 0 (model, C++ and RTL agreed on that).
 - The trigger threshold in levels, `floor((buy_px - base) / TICK)`, comes from a 6-step binary search on registers
   instead of a divider. Configuration is static; it settles a few cycles after a change.
 - `TICK` is a synthesis parameter (100 here). The price-to-level step compares the price with a registered table of the
@@ -156,12 +156,12 @@ Results (simulation, Icarus + cocotb, bit-exact against `model/itch50.py`):
 
 | Check | Result |
 |---|---|
-| Full-pipeline tests | 16 tests (three of them apply to one clock configuration only): directed trigger / drops / replace / width and boundary cases / base near 2^32 / duplicate watchlist names / threshold sweep / base-price sweep / book cycle counts / latency / burst and overload, plus constrained-random (3 seeds x 1,500 frames, about 24 k messages, 8 drop reasons all exercised) |
+| Full-pipeline tests | 22 tests (three of them apply to one clock configuration only): directed trigger / drops / replace / width and boundary cases / base near 2^32 / duplicate watchlist names / threshold sweep / base-price sweep / book cycle counts / latency / burst and overload / microprice boundary / risk limits / live kill switch, plus constrained-random (3 seeds x 1,500 frames, about 24 k messages, 8 drop reasons all exercised) |
 | Scoreboards | top-of-book events, drop reasons in order, exact bytes of every order frame, 12 counters |
-| Mutation testing, book | 76 injected bugs: 76 killed |
+| Mutation testing, book and risk gate | 120 injected bugs: 120 killed |
 | Mutation testing, framer | 23 bugs: 22 killed, 1 equivalent |
 | Verilator `-Wall` | clean |
-| Yosys xc7 estimate (whole ITCH design) | about 4,300 LUT, 3,000 FF, 3 x RAMB36 + 1 x RAMB18, 116 distributed-RAM cells (estimate only) |
+| Yosys xc7 estimate (whole ITCH design, before the 5-cycle book and the signal) | about 4,300 LUT, 3,000 FF, 3 x RAMB36 + 1 x RAMB18, 116 distributed-RAM cells (estimate only) |
 | **Tick-to-trade, idle pipeline (simulated)** | **5 cycles = 32.0 ns at 156.25 MHz**, for every byte lane where the Add message can start. An order fired by a replace takes 7 (the book runs RD/WR twice) |
 
 Where the cycles go: the framer presents the message in the cycle after the last byte is captured, the book takes 4 cycles from accept (accept, DX, RD, WR) to the order request, and the transmitter launches the first
@@ -170,6 +170,43 @@ with tag compare and an exact price-to-level conversion. The book had two more s
 were removed, and what it did to timing, is in [BREAKTHROUGH_LOG.md](BREAKTHROUGH_LOG.md).
 
 Not yet done: Vivado timing of the two-clock build, step 5 (real Nasdaq sample data).
+
+## Microprice signal and pre-trade risk gate
+
+All of this happens in the existing RD and WR cycles, so tick-to-trade is still 5 cycles.
+
+**Signal** (`cfg_sig_en`, `cfg_sig_edge` = E, 0 to 15 sixteenths of a tick). In addition to `best ask <= cfg_buy_px`,
+the best ask must be within E/16 tick of the size-weighted microprice:
+
+```
+micro = (bid_px*ask_sz + ask_px*bid_sz) / (bid_sz + ask_sz)
+ask_px - micro <= E/16 tick   <=>   16 * S * ask_sz <= E * (bid_sz + ask_sz)        S = spread in ticks
+```
+
+The right-hand form is exact and has no divider. At S = 1 it is an order-book-imbalance threshold: the bid must hold at
+least (16 - E)/16 of the shares at the touch. The microprice itself is not computed or output, only the decision.
+There is **no signal** (no order) if a side is empty, the book is locked or crossed, the spread is over 31 ticks,
+the two best sizes add up to 2^24 shares or more, or E = 0. With `cfg_sig_en = 0` only the price threshold applies.
+
+**Risk gate.** A trigger is sent only if every check passes; otherwise it is reported on `tap_rej_*` and counted in `cnt_rej`.
+
+| Reason bit | Check | Setting |
+|---|---|---|
+| 0 | order size is not 0 and not above the limit | `cfg_max_qty` |
+| 1 | order price inside the collar (inclusive) | `cfg_col_lo`, `cfg_col_hi` |
+| 2 | shares sent for this symbol since the last clear, plus this order, not above the limit | `cfg_max_exp`, cleared by a rising edge on `risk_exp_clr[symbol]` |
+| 3 | kill switch off | `risk_kill` (may change at any time) |
+
+- **A refused trigger is used up.** It does not fire later when the limit is lifted or the kill switch is released;
+  the condition has to go false and true again.
+- **The kill switch acts twice**, in the book and at the order transmitter. Orders already waiting in the order FIFO are
+  discarded and counted in `cnt_kill`. A frame already on the wire is finished, never cut.
+- Exposure is **gross shares sent**. There is no inbound path for fills, cancels or rejects, so it only goes down when the
+  host clears it, and orders discarded by the kill switch stay counted.
+- The collar is a fixed pair of prices shared by all symbols, not a band around the last trade.
+- With a separate core clock, `risk_kill` reaches the book through a two-flop synchroniser; the transmitter sees it one
+  network clock after it is raised. Hold it until traffic has drained (at least about 20 network clocks): a pulse shorter
+  than that could end before an order that is still inside the clock crossing reaches the transmitter.
 
 ## Hardware timestamps and clock crossing (step 4)
 

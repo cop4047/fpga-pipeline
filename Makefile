@@ -11,7 +11,7 @@
 #   make itch-pipe      full ITCH 5.0 pipeline cocotb regression         ~40 s
 #   make itch-lint      Verilator -Wall lint of the whole ITCH design
 #   make itch-mutation  inject bugs into the framer, check the TB catches them  ~3 min
-#   make itch-book-mutation  same for the book (whole-pipeline tests), 16 at a time  ~5 min
+#   make itch-book-mutation  same for the book (whole-pipeline tests), 16 at a time  ~10 min
 #   syn/sweep_par.tcl   all clock targets at once (separate Vivado processes)
 #   make itch-yosys     open-source resource ESTIMATE of the ITCH design
 #   make ptp-sim        hardware clock + async FIFO unit tests, then the whole pipeline with one clock

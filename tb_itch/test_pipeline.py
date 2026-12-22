@@ -1,9 +1,10 @@
 """cocotb testbench for mdp_itch_top (framer + ITCH 5.0 book + order transmitter).
 
-The Python model (model/itch50.py) consumes exactly the frames the RTL sees.  Five
+The Python model (model/itch50.py) consumes exactly the frames the RTL sees.  Six
 RTL observation points are scoreboarded against it:
   * top-of-book tap  -> after every message the book applies
   * drop tap         -> every rejected message with its 4-bit reason
+  * risk-reject tap  -> every order the pre-trade gate refused, with its reason mask
   * order AXI-Stream -> the exact bytes of every transmitted order frame
   * statistics counters (frames, heartbeats, gaps, duplicates, messages, ignored, ...)
   * hardware timestamps: the latency the RTL measures for every order must equal what the
@@ -57,7 +58,7 @@ class Env:
         self.dut = dut
         self.cfg = I.Cfg()
         self.model = I.Model(self.cfg)
-        self.tobs, self.drops, self.orders = [], [], []
+        self.tobs, self.drops, self.orders, self.rejects = [], [], [], []
         self.order_first_t = []
         self.lats = []                       # per-order hardware latency pulses (RTC units)
         self.frame_beats = []                # per frame: capture-edge time (ps) of each beat
@@ -81,6 +82,8 @@ class Env:
         d.cfg_buy_px.value = c.buy_px
         d.cfg_qty.value = c.qty
         d.cfg_en.value = c.en
+        d.risk_exp_clr.value = 0
+        self.apply_risk()
         d.cfg_dst_mac.value = c.dst_mac
         d.cfg_src_mac.value = c.src_mac
         d.cfg_src_ip.value = c.src_ip
@@ -93,6 +96,35 @@ class Env:
         d.ptp_set_en.value = 0
         d.ptp_set_time.value = 0
         d.stat_clear.value = 0
+
+    def apply_risk(self):
+        """Signal and risk settings: static ones may only change while the pipeline is idle."""
+        d, c = self.dut, self.cfg
+        d.cfg_en.value = c.en
+        d.cfg_sig_en.value = c.sig_en
+        d.cfg_sig_edge.value = c.sig_edge
+        d.cfg_max_qty.value = c.max_qty
+        d.cfg_max_exp.value = c.max_exp
+        d.cfg_col_lo.value = c.col_lo
+        d.cfg_col_hi.value = c.col_hi
+        d.cfg_qty.value = c.qty
+        d.risk_kill.value = c.kill
+
+    async def change(self, clear=(), **kw):
+        """Drain, change settings (Cfg field names), clear the exposure of the given symbols, let it settle."""
+        await self.drain()
+        for k, v in kw.items():
+            assert hasattr(self.cfg, k), k
+            setattr(self.cfg, k, v)
+        self.apply_risk()
+        self.dut.risk_exp_clr.value = sum(1 << s for s in clear)
+        for s in clear:
+            self.model.clear_exposure(s)
+        for _ in range(300):                         # the collar table walks 64 levels, in the core clock domain
+            await RisingEdge(self.dut.clk)
+        self.dut.risk_exp_clr.value = 0
+        for _ in range(10):
+            await RisingEdge(self.dut.clk)
 
     def rtc_time(self, t_cycle_ps):
         """64-bit RTC value during the network-clock cycle that starts at edge time t_cycle_ps."""
@@ -141,7 +173,7 @@ class Env:
         if cfg is not None:
             self.cfg = cfg
         self.model = I.Model(self.cfg)
-        self.tobs.clear(); self.drops.clear(); self.orders.clear()
+        self.tobs.clear(); self.drops.clear(); self.orders.clear(); self.rejects.clear()
         self.order_first_t.clear(); self.probe_first.clear()
         self.lats.clear(); self.frame_beats.clear()
         self.probes = probes or {}
@@ -204,6 +236,8 @@ class Env:
                                   int(d.tap_tob_ask_px.value)))
             if int(d.tap_drop_valid.value):
                 self.drops.append(int(d.tap_drop_reason.value))
+            if int(d.tap_rej_valid.value):
+                self.rejects.append((int(d.tap_rej_sym.value), int(d.tap_rej_reason.value)))
             for name, sig in self.probes.items():
                 if int(sig.value):
                     self.probe_first[name] = t          # last time seen (the Add is a frame's last message)
@@ -284,8 +318,9 @@ class Env:
         assert len(self.orders) == len(m.orders_tx), f"order count: rtl={len(self.orders)} model={len(m.orders_tx)}"
         for i, (a, b) in enumerate(zip(self.orders, m.orders_tx)):
             assert a == b, f"order #{i} bytes differ:\n rtl  ={a.hex()}\n model={b.hex()}"
+        assert self.rejects == m.rejects, f"risk rejects (sym, mask): rtl={self.rejects} model={m.rejects}"
         s = m.st
-        want = dict(cnt_frm_good=s["frm_good"], cnt_frm_bad=s["frm_bad"], cnt_hb=s["heartbeats"],
+        want = dict(cnt_rej=len(m.rejects), cnt_kill=0, cnt_frm_good=s["frm_good"], cnt_frm_bad=s["frm_bad"], cnt_hb=s["heartbeats"],
                     cnt_eos=s["eos"], cnt_gap=s["gaps"], cnt_dup=s["dups"], cnt_trunc=s["trunc"],
                     cnt_msg=s["msgs"], cnt_ign=s["ignored"], cnt_drop=len(m.drops),
                     cnt_ord=len(m.orders_tx))
@@ -673,6 +708,272 @@ async def test_random(dut):
         dut._log.info(f"seed {seed}: {len(frames)} frames, {s['msgs']} messages, {len(env.tobs)} book updates, "
                       f"{len(env.drops)} drops, {len(env.orders)} orders, {s}")
         assert set(env.drops) == set(range(1, 9)) or nframes < 400, f"drop reasons seen: {sorted(set(env.drops))}"
+
+
+@cocotb.test()
+async def test_microprice_boundary(dut):
+    """The microprice test is exact: for every edge setting and many spreads and sizes, the smallest bid size that
+    satisfies 16*S*ask <= E*(bid+ask) fires and one share less does not.  Also the no-signal rules: spread 0,
+    negative and above 31 ticks, bid + ask at and just below 2^24, edge 0, no bid."""
+    env = Env(dut)
+    cfg = I.Cfg(sig_en=1)
+    cfg.buy_px = cfg.base_px + 63 * cfg.tick            # the price condition always holds
+    await env.start(cfg)
+    rng = random.Random(42)
+    lim = 1 << I.SIG_QW
+    seq, ref, fired_at, quiet_at = 1, 1, 0, 0
+    for edge in range(16):
+        await env.change(sig_edge=edge)
+        vec = []                                        # (spread, ask size, bid size)
+        for k in range(120):
+            sp = rng.choice((1, 1, 2, 3, rng.randint(1, 31), 31))
+            a = rng.choice((1, rng.randint(1, 50), rng.randint(1, 5000), rng.randint(1, 1 << rng.randint(1, 23))))
+            if edge:
+                need = max(1, -(-(16 * sp * a - edge * a) // edge))      # smallest bid size that satisfies it
+                if need + a >= lim:
+                    a = max(1, a >> 12)
+                    need = max(1, -(-(16 * sp * a - edge * a) // edge))
+                b = max(1, need + rng.choice((-1, 0, 0, -1, 1)))
+            else:
+                b = rng.randint(1, 10**6)
+            vec.append((sp, a, b))
+        big = lim - 1 - 5
+        vec += [(1, 5, big), (1, 5, big + 1), (1, 5, big - 1), (1, 5, 1 << 31), (1, 5, 1 << 24), (1, 1 << 24, 5),
+                (32, 1, 4000), (33, 1, 4000), (48, 1, 100000), (62, 1, 100000), (31, 1, 4000),
+                (0, 1, 4000), (-1, 1, 4000), (-31, 1, 4000), (-32, 1, 4000), (-33, 1, 4000), (-62, 1, 4000), (1, 3, 0)]
+        msgs = []
+        for sp, a, b in vec:
+            bl = rng.randint(max(0, -sp), min(63, 63 - sp))
+            sym = rng.randrange(4)
+            adds = [add(ref, I.SIDE_S, a, sym, bl + sp, cfg)] + ([add(ref + 1, I.SIDE_B, b, sym, bl, cfg)] if b else [])
+            dels = [I.pack_delete(ref)] + ([I.pack_delete(ref + 1)] if b else [])
+            rng.shuffle(adds)
+            rng.shuffle(dels)
+            msgs += adds + dels
+            ref += 2
+        n0 = len(env.model.orders_tx)
+        for i in range(0, len(msgs), 24):
+            ms = msgs[i:i + 24]
+            await env.send_frame(I.build_frame(ms, cfg, seq))
+            seq += len(ms)
+        n = len(env.model.orders_tx) - n0
+        fired_at, quiet_at = fired_at + n, quiet_at + len(vec) - n
+        assert (n == 0) == (edge == 0), f"edge {edge}: {n} orders"
+    await env.drain()
+    env.check()
+    dut._log.info(f"microprice boundary: {fired_at} vectors fired, {quiet_at} did not")
+    assert fired_at > 500 and quiet_at > 500
+
+
+@cocotb.test()
+async def test_microprice_book_moves(dut):
+    """The sizes behind the signal follow every way the top of book can change: size added, partly executed, best level
+    emptied (next level takes over, on either side), improved, replaced; and the same with the levels far apart."""
+    env = Env(dut)
+    cfg = I.Cfg(sig_en=1, sig_edge=8)                   # spread 1: fire while bid size >= ask size
+    await env.start(cfg)
+    S, B = I.SIDE_S, I.SIDE_B
+    steps = [add(1, B, 100, 0, 10, cfg), add(2, S, 300, 0, 11, cfg),            # 100 against 300: no
+             add(3, B, 199, 0, 10, cfg), add(4, B, 1, 0, 10, cfg),              # 299: no, 300: FIRE
+             I.pack_exec(4, 1), I.pack_exec(2, 1),                              # off, 299 / 299: FIRE
+             add(5, B, 1000, 0, 9, cfg), I.pack_delete(3), I.pack_delete(1),    # bid falls to level 9: spread 2 -> 1000:299 FIRE
+             I.pack_replace(5, 6, 1000, px(cfg, 8)),                            # spread 3: off
+             I.pack_replace(6, 7, 1000, px(cfg, 10)),                           # spread 1: FIRE
+             add(8, S, 5000, 0, 13, cfg), I.pack_exec(2, 299),                  # ask emptied, next is 5000 at 13: off
+             add(9, S, 1, 0, 12, cfg),                                          # better ask, 1 share: FIRE
+             I.pack_replace(9, 10, 1001, px(cfg, 11)),                          # 1000 : 1001: off
+             I.pack_cancel(10, 1)]                                              # FIRE
+    for i, m in enumerate(steps):
+        await env.send_frame(I.build_frame([m], cfg, 1 + i), gap=3)
+    await env.drain()
+    env.check()
+    assert len(env.orders) == 6, len(env.orders)
+    # back to back, so that the second-best cache is needed as early as it can be
+    await env.start(cfg)
+    rng = random.Random(3)
+    msgs, ref = [], 1
+    for _ in range(12):
+        n = rng.randint(2, 6)
+        lv = [rng.randint(0, 30) for _ in range(n)]
+        side = rng.choice((S, B))
+        msgs += [add(ref + 100, B + S - side, 50, 1, 31 if side == B else 0, cfg)]
+        msgs += [add(ref + i, side, rng.randint(1, 99), 1, l, cfg) for i, l in enumerate(lv)]
+        order = sorted(range(n), key=lambda i: lv[i], reverse=(side == B))       # always remove the best one
+        msgs += [rng.choice((I.pack_delete(ref + i), I.pack_exec(ref + i, 99))) for i in order]
+        msgs += [I.pack_delete(ref + 100)]
+        ref += 200
+    for i in range(0, len(msgs), 30):
+        await env.send_frame(I.build_frame(msgs[i:i + 30], cfg, 1 + i))
+    await env.drain()
+    env.check()
+
+
+@cocotb.test()
+async def test_risk_gate(dut):
+    """Every limit alone, at its exact boundary, and combined; a refused trigger is used up and does not fire when
+    the limit is lifted; exposure is per symbol and only counts orders that were sent."""
+    env = Env(dut)
+    cfg = I.Cfg(qty=100, max_qty=100)
+    await env.start(cfg)
+    st = {"ref": 1, "seq": 1}
+
+    async def send(m):
+        await env.send_frame(I.build_frame([m], cfg, st["seq"]), gap=3)
+        st["seq"] += 1
+
+    async def trigger(sym=0, lvl=10, rearm=True):
+        r = st["ref"]
+        st["ref"] += 1
+        n = (len(env.model.orders_tx), len(env.model.rejects))
+        await send(add(r, I.SIDE_S, 5, sym, lvl, cfg))
+        if rearm:
+            await send(I.pack_delete(r))
+        sent, refused = len(env.model.orders_tx) - n[0], env.model.rejects[n[1]:]
+        assert sent + len(refused) == 1
+        return refused[0][1] if refused else 0
+    assert await trigger() == 0                                       # size at the limit
+    await env.change(max_qty=99)
+    assert await trigger() == I.RJ_QTY
+    await env.change(max_qty=0xFFFFFFFF, qty=0)
+    assert await trigger() == I.RJ_QTY                                # 0 shares
+    await env.change(qty=100, col_lo=px(cfg, 5), col_hi=px(cfg, 12))
+    for lvl, want in ((4, I.RJ_COLLAR), (5, 0), (12, 0), (13, I.RJ_COLLAR)):
+        assert await trigger(lvl=lvl) == want
+    await env.change(col_lo=px(cfg, 5) + 1, col_hi=px(cfg, 12) - 1)    # off-tick limits
+    for lvl, want in ((5, I.RJ_COLLAR), (6, 0), (11, 0), (12, I.RJ_COLLAR)):
+        assert await trigger(lvl=lvl) == want
+    await env.change(clear=range(4), col_lo=0, col_hi=0xFFFFFFFF, max_exp=300)
+    assert [await trigger(1) for _ in range(5)] == [0, 0, 0, I.RJ_EXPOSURE, I.RJ_EXPOSURE]
+    assert await trigger(2) == 0                                      # another symbol has its own budget
+    await env.change(clear=[1])
+    assert [await trigger(1) for _ in range(4)] == [0, 0, 0, I.RJ_EXPOSURE]
+    assert [await trigger(2) for _ in range(3)] == [0, 0, I.RJ_EXPOSURE]
+    await env.change(clear=range(4), max_exp=299)                      # one share short of the third order
+    assert [await trigger(3) for _ in range(3)] == [0, 0, I.RJ_EXPOSURE]
+    await env.change(kill=1)
+    assert await trigger(0, rearm=False) == I.RJ_KILL
+    await env.change(kill=0)
+    n = len(env.model.orders_tx)
+    await send(add(5000, I.SIDE_S, 5, 0, 9, cfg))                     # still triggered: must stay quiet
+    assert len(env.model.orders_tx) == n
+    await env.change(kill=1, max_qty=1, max_exp=1, col_lo=0xFFFFFFFF)
+    assert await trigger(1) == I.RJ_KILL | I.RJ_QTY | I.RJ_EXPOSURE | I.RJ_COLLAR
+    # strategy switched off: neither an order nor a reject, and switching it on re-evaluates at the next update
+    await env.change(clear=range(4), kill=0, col_lo=0, max_qty=0xFFFFFFFF, max_exp=0xFFFFFFFF, en=0)
+    n = (len(env.model.orders_tx), len(env.model.rejects))
+    await send(add(6000, I.SIDE_S, 5, 2, 9, cfg))
+    assert n == (len(env.model.orders_tx), len(env.model.rejects))
+    await env.change(en=1)
+    await send(add(6001, I.SIDE_S, 5, 2, 9, cfg))
+    assert len(env.model.orders_tx) == n[0] + 1
+    # a sum past 2^32 must not wrap under the limit
+    await env.change(clear=range(4), kill=0, col_lo=0, qty=0xC0000000, max_qty=0xFFFFFFFF, max_exp=0xFFFFFFFF)
+    assert [await trigger(3) for _ in range(2)] == [0, I.RJ_EXPOSURE]
+    await env.drain()
+    env.check()
+
+
+@cocotb.test()
+async def test_kill_switch_live(dut):
+    """Kill raised while orders are queued behind a frame on the wire: that frame completes, the queued ones are
+    discarded and counted, nothing new starts, and after release only new triggers fire."""
+    env = Env(dut)
+    await env.start()
+    cfg = env.cfg
+    discarded = 0
+    for wait in range(1, 26, 2):                          # raise it at different points of the burst
+        await env.start(cfg)
+        cfg.kill = 0
+        t_kill = None
+        await env.send_frame(I.build_frame([add(i + 1, I.SIDE_S, 10, i, 5, cfg) for i in range(4)], cfg, 1))
+        for _ in range(wait):
+            await RisingEdge(dut.clk)
+        dut.risk_kill.value = 1
+        await RisingEdge(dut.clk)
+        t_kill = now_ps()                                 # this edge registers it
+        for _ in range(120):
+            await RisingEdge(dut.clk)
+        sent, rej, disc = len(env.orders), int(dut.cnt_rej.value), int(dut.cnt_kill.value)
+        assert sent + rej + disc == 4, (sent, rej, disc)
+        assert all(r[1] == I.RJ_KILL for r in env.rejects) and rej == len(env.rejects)
+        assert all(len(o) == 60 for o in env.orders), "a frame was cut"
+        assert env.orders == env.model.orders_tx[:sent]
+        # beat 0 launched at the edge that registers the kill is the last one allowed (seen one edge later)
+        assert all(t <= t_kill + PERIOD_PS for t in env.order_first_t), "an order started after the kill"
+        assert int(dut.lat_cnt.value) == sent
+        discarded += disc
+        dut.risk_kill.value = 0
+        for _ in range(60):
+            await RisingEdge(dut.clk)
+        assert len(env.orders) == sent, "a stale order left when the kill switch was released"
+        await env.send_frame(I.build_frame([I.pack_delete(1), add(9, I.SIDE_S, 10, 0, 5, cfg)], cfg, 5))
+        for _ in range(120):
+            await RisingEdge(dut.clk)
+        assert len(env.orders) == sent + 1, "a new trigger must fire after release"
+    assert discarded > 0, "no order was ever queued when the switch was raised"
+
+
+@cocotb.test()
+async def test_random_signal(dut):
+    """Random traffic with the microprice signal on and the signal and risk settings changing between segments:
+    first a realistic uncrossed market, then the general (mostly crossed, full of anomalies) traffic."""
+    env = Env(dut)
+    seeds = [int(s) for s in os.environ.get("ITCH_SEEDS", "1,2,3").split(",")]
+    nframes = int(os.environ.get("ITCH_FRAMES", "1500"))
+    for seed in seeds:
+        orders, seen, st = 0, 0, {}
+        for gen, n in ((I.gen_quotes, nframes * 2 // 3), (I.gen_traffic, nframes // 4)):
+            rng = random.Random(1000 + seed)
+            cfg = I.Cfg(sig_en=1, sig_edge=rng.randint(6, 15), buy_px=1_500_000 + 40 * 100)
+            await env.start(cfg)
+            for k, f in enumerate(gen(random.Random(1000 + seed), cfg, n)):
+                if k and k % 50 == 0:
+                    lo, hi = sorted((rng.randint(0, 40), rng.randint(0, 40)))
+                    await env.change(clear=[s for s in range(4) if rng.random() < 0.5],
+                                     sig_edge=rng.randint(1, 15), qty=rng.randint(1, 500),
+                                     max_qty=rng.choice((400, 10**6)),
+                                     max_exp=rng.choice((1500, 0xFFFFFFFF)), kill=int(rng.random() < 0.1),
+                                     col_lo=px(cfg, lo) if rng.random() < 0.3 else 0,
+                                     col_hi=px(cfg, hi) if rng.random() < 0.3 else 0xFFFFFFFF)
+                await env.send_frame(f, rng, idle_in_frame=0.03, gap=rng.choice((0, 0, 1, 3, 10)))
+            await env.drain()
+            env.check()
+            orders += len(env.orders)
+            for _, why in env.rejects:
+                seen |= why
+            for k, v in env.model.sig_stats.items():
+                st[k] = st.get(k, 0) + v
+        dut._log.info(f"seed {seed}: {orders} orders, risk reject reasons seen {seen:04b}, signal {st}")
+        assert nframes < 1500 or (min(st.values()) > 200 and orders > 100 and seen == 15)
+
+
+@cocotb.test()
+async def test_latency_signal(dut):
+    """Tick-to-trade is still 5 cycles in every start lane with the microprice signal and all risk limits active,
+    whether the update that fires is an ask Add, a bid Add or an Execute of the ask."""
+    if ASYNC:
+        return
+    env = Env(dut)
+    cfg = I.Cfg(sig_en=1, sig_edge=8, max_qty=100, max_exp=100, col_lo=1_500_000, col_hi=1_506_300)
+    S, B = I.SIDE_S, I.SIDE_B
+    kinds = {"ask add": ([add(1, B, 100, 0, 9, cfg)], add(2, S, 100, 0, 10, cfg)),
+             "bid add": ([add(1, S, 100, 0, 10, cfg)], add(2, B, 100, 0, 9, cfg)),
+             "ask execute": ([add(1, S, 101, 0, 10, cfg), add(2, B, 100, 0, 9, cfg)], I.pack_exec(1, 1))}
+    res = {}
+    for name, (pre, m) in kinds.items():
+        for padlen in range(12, 20):
+            await env.start(cfg)
+            await env.send_frame(I.build_frame(pre, cfg, 1))
+            await env.drain()
+            assert not env.orders
+            t = await env.send_frame(I.build_frame([I.pack_other(ord("S"), padlen), m], cfg, 1 + len(pre)))
+            await env.drain()
+            env.check()
+            assert len(env.orders) == 1
+            res.setdefault(name, {})[(64 + padlen) % 8] = round((env.order_first_t[0] - t) / PERIOD_PS) - 1
+    dut._log.info(f"tick-to-trade with signal and risk gate (simulated), by start lane: {res}")
+    assert all(len(v) == 8 and set(v.values()) == {5} for v in res.values()), res
+    _save("latency_signal", {k: {str(l): c for l, c in sorted(v.items())} for k, v in res.items()})
 
 
 @cocotb.test()

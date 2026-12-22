@@ -43,6 +43,15 @@ module mdp_itch_top #(
     input  logic [31:0] cfg_buy_px,
     input  logic [31:0] cfg_qty,
     input  logic        cfg_en,
+    input  logic        cfg_sig_en,     // microprice signal and risk limits: see mdp_itch_book
+    input  logic [3:0]  cfg_sig_edge,
+    input  logic [31:0] cfg_max_qty,
+    input  logic [31:0] cfg_max_exp,
+    input  logic [31:0] cfg_col_lo,
+    input  logic [31:0] cfg_col_hi,
+    // live risk controls (network domain, may change while running)
+    input  logic        risk_kill,      // while high: no new order is decided, queued ones are discarded
+    input  logic [(1<<SYM_W)-1:0] risk_exp_clr,   // rising edge: clear the open exposure of symbol i
     input  logic [47:0] cfg_dst_mac,
     input  logic [47:0] cfg_src_mac,
     input  logic [31:0] cfg_src_ip,
@@ -76,6 +85,9 @@ module mdp_itch_top #(
     output logic [31:0] tap_tob_ask_px,
     output logic        tap_drop_valid,
     output logic [3:0]  tap_drop_reason,
+    output logic        tap_rej_valid,  // order refused by the risk gate
+    output logic [15:0] tap_rej_sym,
+    output logic [3:0]  tap_rej_reason, // bit 0 size, 1 collar, 2 exposure, 3 kill
     // hardware latency measurement (network domain; units of 2^-(TS_W-32) ns)
     output logic        lat_valid,      // one pulse per order
     output logic [TS_W-1:0] lat_value,
@@ -97,6 +109,8 @@ module mdp_itch_top #(
     output logic [31:0] cnt_drop,
     output logic [31:0] cnt_ord,
     output logic [31:0] cnt_ovf,
+    output logic [31:0] cnt_rej,         // orders refused by the risk gate in the book
+    output logic [31:0] cnt_kill,        // orders already queued when the kill switch discarded them
     output logic        o_ready,         // RAM init sweep done; safe to send traffic
     output logic [MSGQ_AW:0] dbg_msgq_count,
     output logic [ORDQ_AW:0] dbg_ordq_count
@@ -110,6 +124,22 @@ module mdp_itch_top #(
     end else begin : g_rst
         assign rst_n = rst;
         assign rst_c = rst;
+    end
+
+    // ---- live risk controls -----------------------------------------------------
+    // Registered in the network domain, then through two flops into the core domain when that is a separate clock.
+    // The bits are independent of each other, so they may arrive in different cycles.
+    localparam int N_SYM = 1 << SYM_W;
+    logic             kill_n, kill_c;
+    logic [N_SYM-1:0] clr_n, clr_c;
+    always_ff @(posedge clk) begin
+        kill_n <= risk_kill;
+        clr_n  <= risk_exp_clr;
+    end
+    if (ASYNC_CORE != 0) begin : g_risk
+        mdp_sync2 #(.W(1 + N_SYM)) u_risk (.clk(clk_core), .d({kill_n, clr_n}), .q({kill_c, clr_c}));
+    end else begin : g_risk
+        assign {kill_c, clr_c} = {kill_n, clr_n};
     end
 
     // ---- hardware clock ---------------------------------------------------------
@@ -185,6 +215,10 @@ module mdp_itch_top #(
         .in_ready(book_in_ready), .ready(o_ready),
         .cfg_base_px(cfg_base_px), .cfg_buy_px(cfg_buy_px),
         .cfg_qty(cfg_qty), .cfg_en(cfg_en), .cfg_watch(cfg_watch),
+        .cfg_sig_en(cfg_sig_en), .cfg_sig_edge(cfg_sig_edge),
+        .cfg_max_qty(cfg_max_qty), .cfg_max_exp(cfg_max_exp), .cfg_col_lo(cfg_col_lo), .cfg_col_hi(cfg_col_hi),
+        .kill(kill_c), .exp_clr(clr_c),
+        .rej_valid(tap_rej_valid), .rej_sym(tap_rej_sym), .rej_reason(tap_rej_reason),
         .ord_valid(ord_valid), .ord_sym(ord_sym), .ord_lvl(ord_lvl), .ord_qty(ord_qty), .ord_ts(ord_ts),
         .drop_valid(tap_drop_valid), .drop_reason(tap_drop_reason), .ign_valid(ign_valid),
         .tob_valid(tap_tob_valid), .tob_sym(tap_tob_sym),
@@ -200,6 +234,9 @@ module mdp_itch_top #(
     logic           oq_empty, oq_rd, oq_ovf;
     logic [OWD-1:0] oq_data;
     logic           tx_req_valid, tx_req_ready;
+    // The kill switch also acts here, at the last point before the wire: a waiting order is taken and discarded.
+    // A frame that has already started is finished, never cut.
+    wire            tx_take = tx_req_ready || kill_n;
     logic [OWD-1:0] tx_req_word;
 
     /* verilator lint_off PINCONNECTEMPTY */
@@ -213,13 +250,13 @@ module mdp_itch_top #(
         );
         assign tx_req_valid = !oq_empty;
         assign tx_req_word  = oq_data;
-        assign oq_rd        = !oq_empty && tx_req_ready;
+        assign oq_rd        = !oq_empty && tx_take;
     end else begin : g_oq
         logic oq_wr;
         assign tx_req_valid = !oq_empty || ord_valid;
         assign tx_req_word  = oq_empty ? ord_word : oq_data;
-        assign oq_rd        = !oq_empty && tx_req_ready;
-        assign oq_wr        = ord_valid && !(oq_empty && tx_req_ready);
+        assign oq_rd        = !oq_empty && tx_take;
+        assign oq_wr        = ord_valid && !(oq_empty && tx_take);
         mdp_fifo #(.W(OWD), .AW(ORDQ_AW)) u_ord_fifo (
             .clk(clk), .rst(rst_n),
             .wr_en(oq_wr), .wr_data(ord_word),
@@ -233,7 +270,7 @@ module mdp_itch_top #(
     // ---- order transmitter (network domain) -----------------------------------------
     mdp_order_tx u_tx (
         .clk(clk), .rst(rst_n),
-        .req_valid(tx_req_valid), .req_data(tx_req_word[79:0]), .req_ready(tx_req_ready),
+        .req_valid(tx_req_valid && !kill_n), .req_data(tx_req_word[79:0]), .req_ready(tx_req_ready),
         .cfg_dst_mac(cfg_dst_mac), .cfg_src_mac(cfg_src_mac),
         .cfg_src_ip(cfg_src_ip), .cfg_dst_ip(cfg_dst_ip),
         .cfg_sport(cfg_sport), .cfg_odport(cfg_odport), .cfg_ip_csum(cfg_ip_csum),
@@ -245,7 +282,7 @@ module mdp_itch_top #(
     // launches beat 0).  Ingress is stamped in the cycle the message's last byte is presented
     // (the edge that follows captures it), so the difference is exactly "capture edge of the
     // last input byte -> launch edge of the first output beat".
-    wire tx_start = tx_req_valid && tx_req_ready;
+    wire tx_start = tx_req_valid && tx_req_ready && !kill_n;
     mdp_lat_stats #(.W(TS_W)) u_lat (
         .clk(clk), .rst(rst_n), .clear(stat_clear),
         .valid(tx_start), .lat(ts_now - tx_req_word[OWD-1:80]),
@@ -259,7 +296,7 @@ module mdp_itch_top #(
         if (rst_n) begin
             cnt_frm_good <= '0; cnt_frm_bad <= '0; cnt_hb   <= '0; cnt_eos  <= '0;
             cnt_gap      <= '0; cnt_dup     <= '0; cnt_trunc <= '0; cnt_msg <= '0;
-            cnt_ovf_n    <= '0;
+            cnt_ovf_n    <= '0; cnt_kill    <= '0;
         end else begin
             if (ev_good)        cnt_frm_good <= cnt_frm_good + 32'd1;
             if (ev_bad)         cnt_frm_bad  <= cnt_frm_bad  + 32'd1;
@@ -269,6 +306,7 @@ module mdp_itch_top #(
             if (ev_dup)         cnt_dup      <= cnt_dup      + 32'd1;
             if (ev_trunc)       cnt_trunc    <= cnt_trunc    + 32'd1;
             if (f_valid)        cnt_msg      <= cnt_msg      + 32'd1;
+            if (tx_req_valid && kill_n) cnt_kill <= cnt_kill + 32'd1;
             if (mq_ovf)         cnt_ovf_n    <= cnt_ovf_n    + 32'd1;
         end
     end
@@ -276,11 +314,12 @@ module mdp_itch_top #(
     wire clk_oq = (ASYNC_CORE != 0) ? clk_core : clk;
     always_ff @(posedge clk_oq) begin
         if (rst_c) begin
-            cnt_ign <= '0; cnt_drop <= '0; cnt_ord <= '0; cnt_ovf_c <= '0;
+            cnt_ign <= '0; cnt_drop <= '0; cnt_ord <= '0; cnt_ovf_c <= '0; cnt_rej <= '0;
         end else begin
             if (ign_valid)      cnt_ign      <= cnt_ign      + 32'd1;
             if (tap_drop_valid) cnt_drop     <= cnt_drop     + 32'd1;
             if (ord_valid)      cnt_ord      <= cnt_ord      + 32'd1;
+            if (tap_rej_valid)  cnt_rej      <= cnt_rej      + 32'd1;
             if (oq_ovf)         cnt_ovf_c    <= cnt_ovf_c    + 32'd1;
         end
     end

@@ -11,6 +11,7 @@ mutation -- inspect it).
     python3 tb_itch/mutation_test.py --suite ts-pipe    timestamp path + latency statistics, one clock
     python3 tb_itch/mutation_test.py --suite cdc-pipe   clock-crossing wiring of the whole pipeline (ASYNC=1)
     python3 tb_itch/mutation_test.py -k label-substring
+    -k '=label' selects one mutant by its exact label
     -j N runs N mutants at the same time (each works in its own temporary copy)
 A mutant entry's pattern may be a list of (old, new) pairs applied together.
 """
@@ -22,6 +23,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -60,6 +62,7 @@ FRAMER_MUTANTS = [
 
 
 BOOK = "mdp_itch_book.sv"
+TOP = "mdp_itch_top.sv"
 BOOK_MUTANTS = [
     # --- message decode
     (BOOK, "is_a = (r_type == 8'h41)", "is_a = (r_type == 8'h40)", "type A not recognised"),
@@ -109,13 +112,13 @@ BOOK_MUTANTS = [
     (BOOK, "w_nz    <= x_ne;", "w_nz    <= 1'b1;", "fully executed order stays valid"),
     (BOOK, "w_nrem  <= r_shs_a;", "w_nrem  <= 32'd0;", "added order stores zero remaining"),
     # --- level RAM / occupancy
-    (BOOK, "wire [31:0] new_q = w_sub ? (lvl_rd - w_delta) : (lvl_rd + w_delta);", "wire [31:0] new_q = w_sub ? (lvl_rd + w_delta) : (lvl_rd - w_delta);", "add/subtract swapped"),
+    (BOOK, "w_sub ? (lvl_rd - delta_x) : (lvl_rd + delta_x);", "w_sub ? (lvl_rd + delta_x) : (lvl_rd - delta_x);", "add/subtract swapped"),
+    (BOOK, "localparam int LQ_W   = 32 + ORD_AW;", "localparam int LQ_W   = 32;", "level total can wrap"),
     # (Used to be equivalent: negated quantities keep zero / non-zero.  Since the empty test compares lvl_rd with
     # +/-delta directly, stored values must be the true ones, so this is now caught.)
-    (BOOK, "wire        sub_nz = (lvl_rd != w_delta);", "wire        sub_nz = (lvl_rd[15:0] != w_delta[15:0]);", "occupancy bit from low half (remove)"),
-    (BOOK, "wire        add_nz = ((lvl_rd ^ w_delta) != {lvl_rd[30:0] | w_delta[30:0], 1'b0});", "wire        add_nz = ((lvl_rd[15:0] ^ w_delta[15:0]) != {lvl_rd[14:0] | w_delta[14:0], 1'b0});", "occupancy bit from low half (add)"),
-    (BOOK, "wire        lvl_nz = w_sub ? sub_nz : add_nz;", "wire        lvl_nz = sub_nz;", "empty test for add uses the subtract form"),
-    (BOOK, "wire        lvl_nz = w_sub ? sub_nz : add_nz;", "wire        lvl_nz = w_sub ? add_nz : sub_nz;", "empty test sign swapped"),
+    (BOOK, "lvl_nz = !w_sub || (lvl_rd != delta_x);", "lvl_nz = !w_sub || (lvl_rd[15:0] != delta_x[15:0]);", "occupancy bit from low half"),
+    (BOOK, "lvl_nz = !w_sub || (lvl_rd != delta_x);", "lvl_nz = (lvl_rd != delta_x);", "empty test also applied to adds"),
+    (BOOK, "lvl_nz = !w_sub || (lvl_rd != delta_x);", "lvl_nz = 1'b1;", "level never becomes empty"),
     (BOOK, "wire              lvl_wr_en   = init_busy | lvl_we;", "wire              lvl_wr_en   = lvl_we;", "level RAM not cleared after reset"),
     (BOOK, "wire              ord_wr_en   = init_busy | ord_we;", "wire              ord_wr_en   = ord_we;", "order table not cleared after reset"),
     # --- replace sequencing
@@ -124,28 +127,72 @@ BOOK_MUTANTS = [
     (BOOK, "w_delta <= oq_rem;", "w_delta <= is_u ? r_shs_u : oq_rem;", "replace removes new shares from old level"),
     (BOOK, "w_nz    <= 1'b0;", "w_nz    <= 1'b1;", "replaced order stays valid"),
     (BOOK, "if (t_ign) begin", "if (t_ign && len_ok) begin", "ignored type reported as a drop"),
-    # --- best bid/ask, trigger: prepared without the touched level in RD, selected by lvl_nz in WR
-    (BOOK, "for (int i = N_LVL-1; i >= 0; i--) if (ask_x[i])", "for (int i = 0; i < N_LVL; i++) if (ask_x[i])", "best ask = highest level"),
-    (BOOK, "& ~(w_side ? '0 : w_bit);", ";", "bid: emptied level still counted"),
-    (BOOK, "& ~(w_side ? w_bit : '0);", ";", "ask: emptied level still counted"),
-    (BOOK, "& ~(w_side ? w_bit : '0);", "& ~w_bit;", "bid update hides the ask at the same level"),
-    (BOOK, "LVL_W'(i) > w_lvl) bid_above", "LVL_W'(i) < w_lvl) bid_above", "bid: better/worse level swapped"),
-    (BOOK, "LVL_W'(i) < w_lvl) ask_below", "LVL_W'(i) > w_lvl) ask_below", "ask: better/worse level swapped"),
-    (BOOK, "a_is_w <=  w_side && !ask_below;", "a_is_w <= !ask_below;", "bid update shown as best ask"),
-    (BOOK, "b_is_w <= !w_side && !bid_above;", "b_is_w <= !bid_above;", "ask update shown as best bid"),
-    (BOOK, "ask_vld_n = ax_vld || (lvl_nz && a_is_w);", "ask_vld_n = ax_vld || a_is_w;", "ask valid although its last level emptied"),
-    (BOOK, "ask_lvl_n = (lvl_nz && a_is_w) ? w_lvl : ax_lvl;", "ask_lvl_n = a_is_w ? w_lvl : ax_lvl;", "best ask stays on an emptied level"),
-    (BOOK, "bid_lvl_n = (lvl_nz && b_is_w) ? w_lvl : bx_lvl;", "bid_lvl_n = b_is_w ? w_lvl : bx_lvl;", "best bid stays on an emptied level"),
-    (BOOK, "cond_n    = cond_x || (lvl_nz && cond_w);", "cond_n    = cond_x || cond_w;", "trigger true on an emptied level"),
-    (BOOK, "cond_n    = cond_x || (lvl_nz && cond_w);", "cond_n    = lvl_nz && cond_w;", "trigger ignores the other levels"),
-    (BOOK, "cond_w <= cfg_en && w_side && thr_mask[w_lvl];", "cond_w <= cfg_en && thr_mask[w_lvl];", "bid update can trigger"),
-    (BOOK, "cond_x <= cfg_en && (|(ask_x & thr_mask));", "cond_x <= cfg_en && (|ask_x);", "trigger ignores the threshold"),
-    (BOOK, "tb_bid_lvl_q <= bid_lvl_n;", "tb_bid_lvl_q <= ask_lvl_n;", "bid tap shows ask level"),
+    # --- cached top of book, second best, microprice, risk gate
+    (BOOK, "(w_lvl < t1_lvl) : (w_lvl > t1_lvl)", "(w_lvl > t1_lvl) : (w_lvl < t1_lvl)", "better / worse level swapped"),
+    (BOOK, "better = (!t1_vld || ", "better = (", "first order of a side not taken as best"),
+    (BOOK, "whole  = w_sub && !(t_red && !x_borrow && x_ne);", "whole  = w_sub;", "partial execute can empty the level"),
+    (BOOK, "whole  = w_sub && !(t_red && !x_borrow && x_ne);", "whole  = w_sub && !t_red;", "full execute does not empty the best level"),
+    (BOOK, "gone   = hit && whole && (t1_sz == LQ_W'(w_delta));", "gone   = hit && whole;", "best level gone although other orders remain"),
+    (BOOK, "gone   = hit && whole && (t1_sz == LQ_W'(w_delta));", "gone   = hit && whole && (t1_sz[15:0] == w_delta[15:0]);", "best level gone: low half compared"),
+    (BOOK, "d_c    = part ? x_shs : w_delta;", "d_c    = w_delta;", "best size: partial execute removes the whole order"),
+    (BOOK, "upd_sz  = w_sub ? (t1_sz - LQ_W'(d_c))   : (t1_sz + LQ_W'(d_c));", "upd_sz  = t1_sz + LQ_W'(d_c);", "best size grows on a removal"),
+    (BOOK, "upd_tot = w_sub ? (tot - (LQ_W+1)'(d_c)) : (tot + (LQ_W+1)'(d_c));", "upd_tot = tot;", "size total not updated"),
+    (BOOK, "w_sub ? t2_sz : LQ_W'(w_delta)}", "LQ_W'(w_delta)}", "size total wrong when the best level empties"),
+    (BOOK, "chg_vld = !gone || t2_vld;", "chg_vld = 1'b1;", "side still valid after its last level emptied"),
+    (BOOK, "(gone ? t2_lvl : t1_lvl);", "t1_lvl;", "best level stays on an emptied level"),
+    (BOOK, "n_spr     <= better ? spr_w : (gone ? spr_2 : spr_1);", "n_spr     <= better ? spr_w : spr_1;", "spread wrong when the best level empties"),
+    (BOOK, "n_spr     <= better ? spr_w : (gone ? spr_2 : spr_1);", "n_spr     <= gone ? spr_2 : spr_1;", "spread wrong when the best improves"),
+    (BOOK, "n_ask_sz  <= ( w_side && chg)", "n_ask_sz  <= (chg)", "bid size taken as ask size"),
+    (BOOK, "n_bid_vld <= (!w_side && chg)", "n_bid_vld <= (chg)", "ask update shown as best bid"),
+    (BOOK, "& ~(N_LVL'(1) << n_t_lvl);", ";", "second best equals best"),
+    (BOOK, "rf_wen  <= lvl_nz && (w_lvl != n_t_lvl);", "rf_wen  <= (w_lvl != n_t_lvl);", "emptied level offered as second best"),
+    (BOOK, "rf_wen  <= lvl_nz && (w_lvl != n_t_lvl);", "rf_wen  <= lvl_nz;", "touched best level offered as second best"),
+    (BOOK, "rf_m = rf_rest | (rf_wen ? rf_w : '0);", "rf_m = rf_rest;", "new second best level missed"),
+    (BOOK, "rf2_lvl <= w_side ? rf_lo : rf_hi;", "rf2_lvl <= w_side ? rf_hi : rf_lo;", "second best from the wrong end"),
+    (BOOK, "else if (rf2_go) c2_vld[rf2_ix] <= rf2_vld;", "else if (rf2_go) c2_vld[rf2_ix] <= 1'b1;", "second best always valid"),
+    (BOOK, "rf2_go  <= rf1_go && !rst;", "rf2_go  <= rf1_go && !rst && !in_valid;", "second best not refreshed under back-to-back load"),
+    (BOOK, "z1[3:0] = edge_m1_q;", "z1[3:0] = edge_q;", "microprice: equality does not fire"),
+    (BOOK, "z1[3:0] = edge_m1_q;", "", "microprice: constant missing"),
+    (BOOK, "({ZW{n_spr[4]}} & (z_a << 8)) ^", "", "microprice: spread bit 4 lost in the sum"),
+    (BOOK, "z6 = maj3({ZW{n_spr[3]}} & (z_a << 7),", "z6 = maj3({ZW{n_spr[3]}} & (z_a << 6),", "microprice: carry row misaligned"),
+    (BOOK, "{ZW{edge_q[2]}} & (z_nt << 2));", "{ZW{edge_q[2]}} & (z_nt << 1));", "microprice: edge carry row misaligned"),
+    (BOOK, "z_s + (z_c << 1) + (z_d << 2)", "z_s + (z_c << 1)", "microprice: compressor weight 4 dropped"),
+    (BOOK, "~z_t'(n_tot[SIG_QW-1:0])", "~z_t'(n_bid_sz[SIG_QW-1:0])", "microprice: bid size instead of the total"),
+    (BOOK, "(n_spr[LVL_W:5] == '0) &&", "(!n_spr[LVL_W]) &&", "microprice: spread over 31 aliases"),
+    (BOOK, "(n_spr[LVL_W:5] == '0) &&", "(!n_spr[5]) &&", "microprice: crossed book accepted"),
+    (BOOK, "(n_spr[4:0] != 5'd0) &&", "", "microprice: locked book accepted"),
+    (BOOK, " &&\n                      (n_tot[LQ_W:SIG_QW] == '0);", ";", "microprice: size limit not checked"),
+    (BOOK, "sig_usable = n_bid_vld &&", "sig_usable =", "microprice: missing bid accepted"),
+    (BOOK, "c_px       = px_ok && !sig_en_q;", "c_px       = px_ok;", "microprice ignored"),
+    (BOOK, "c_px       = px_ok && !sig_en_q;", "c_px       = 1'b0;", "microprice cannot be switched off"),
+    (BOOK, "px_ok      = en_q && n_ask_vld &&", "px_ok      = en_q &&", "trigger without an ask"),
+    (BOOK, "px_ok      = en_q &&", "px_ok      =", "trigger enable ignored"),
+    (BOOK, "go_sig  = armed &&  pass && c_sig;", "go_sig  = armed &&  pass && px_ok && sig_en_q;", "microprice: order sent without a usable signal"),
+    (BOOK, "rej_sig = armed && !pass && c_sig;", "rej_sig = 1'b0;", "risk: microprice order refused silently"),
+    (BOOK, "fin   = (state == S_WR) && !(t_rep && !ph);", "fin   = (state == S_WR);", "replace triggers on its removal half"),
+    (BOOK, "(cfg_qty == 32'd0) || (cfg_qty > cfg_max_qty);", "(cfg_qty > cfg_max_qty);", "risk: order of 0 shares sent"),
+    (BOOK, "(cfg_qty > cfg_max_qty);", "(cfg_qty >= cfg_max_qty);", "risk: size limit off by one"),
+    (BOOK, "(exp_sum[i] <= {1'b0, cfg_max_exp});", "(exp_sum[i] < {1'b0, cfg_max_exp});", "risk: exposure limit off by one"),
+    (BOOK, "(exp_sum[i] <= {1'b0, cfg_max_exp});", "(exp_sum[i][31:0] <= cfg_max_exp);", "risk: exposure sum wraps"),
+    (BOOK, "(ord_valid && ord_sym == 16'(i))", "ord_valid", "risk: exposure not per symbol"),
+    (BOOK, "(exp_clr[i] && !exp_clr_q[i])", "1'b0", "risk: exposure never cleared"),
+    (BOOK, "(exp_clr[i] && !exp_clr_q[i])", "(|exp_clr && !(|exp_clr_q))", "risk: clearing one symbol clears all"),
+    (BOOK, "col_mask[col_k] <= col_ge && col_le;", "col_mask[col_k] <= col_ge;", "risk: upper collar ignored"),
+    (BOOK, "col_mask[col_k] <= col_ge && col_le;", "col_mask[col_k] <= col_le;", "risk: lower collar ignored"),
+    (BOOK, "(col_acc >= {1'b0, cfg_col_lo});", "(col_acc > {1'b0, cfg_col_lo});", "risk: lower collar off by one"),
+    (BOOK, "(col_acc <= {1'b0, cfg_col_hi});", "(col_acc < {1'b0, cfg_col_hi});", "risk: upper collar off by one"),
+    (BOOK, "col_k           <= tab_k;", "col_k           <= tab_k + 1'b1;", "risk: collar table shifted by a level"),
+    (BOOK, "rj_c = {kill, ", "rj_c = {1'b0, ", "risk: kill switch ignored by the book"),
+    (BOOK, "wire pass  = (rj_c == 4'd0);", "wire pass  = 1'b1;", "risk: refused order sent anyway"),
+    (BOOK, "if (fin_sym[i]) fired[i]", "if (fin_sym[i] && pass) fired[i]", "risk: refused trigger fires later"),
+    (TOP, "wire            tx_take = tx_req_ready || kill_n;", "wire            tx_take = tx_req_ready;", "kill: queued orders wait instead of being discarded"),
+    (TOP, ".req_valid(tx_req_valid && !kill_n)", ".req_valid(tx_req_valid)", "kill: transmitter still starts queued orders"),
+    (TOP, "if (tx_req_valid && kill_n) cnt_kill", "if (kill_n) cnt_kill", "kill: discard counter runs freely"),
     (BOOK, "(LVL_W'(k) <= thr_lvl);", "(LVL_W'(k) < thr_lvl);", "trigger: < instead of <="),
     (BOOK, "wire               thr_ok   = (32'(thr_cand) * 32'(TICK) <= thr_diff_q);", "wire               thr_ok   = (32'(thr_cand) * 32'(TICK) < thr_diff_q);", "threshold search off by one"),
     (BOOK, "thr_never <= !thr_ge_q;", "thr_never <= 1'b0;", "threshold below window not handled"),
-    (BOOK, "if (cond_n && !fired[w_sym]) begin", "if (cond_n) begin", "fire on every update (no edge arming)"),
-    (BOOK, "ord_lvl      <= ask_lvl_n;", "ord_lvl      <= bid_lvl_n;", "order priced at best bid"),
+    (BOOK, "armed = fin && !fired[w_sym];", "armed = fin;", "fire on every update (no edge arming)"),
+    (BOOK, "ord_lvl      <= n_ask_lvl;", "ord_lvl      <= n_bid_lvl;", "order priced at best bid"),
     (BOOK, "if (t_rep && !ph) begin", "if (t_rep && !ph && !lvl_nz) begin", "replace stops half way when the old level stays"),
 ]
 
@@ -193,13 +240,12 @@ TS_FRAMER_MUTANTS = [
     (FRAME, ".end_ev(end_ev && endu_q), .ts_in(ts_now)", ".end_ev(end_ev && endu_q), .ts_in('0)", "unit 1 stamp lost"),
 ]
 
-TOP = "mdp_itch_top.sv"
 STATS = "mdp_lat_stats.sv"
 TS_PIPE_MUTANTS = [
     (BOOK, "raw_ts  <= in_ts;", "raw_ts  <= '0;", "book drops the stamp"),
     (BOOK, "ord_ts       <= raw_ts;", "ord_ts       <= in_ts;", "order carries the NEXT message's stamp"),
     (TOP, ".lat(ts_now - tx_req_word[OWD-1:80])", ".lat(tx_req_word[OWD-1:80] - ts_now)", "latency sign reversed"),
-    (TOP, "wire tx_start = tx_req_valid && tx_req_ready;", "wire tx_start = tx_req_valid;", "latency counted every waiting cycle"),
+    (TOP, "wire tx_start = tx_req_valid && tx_req_ready && !kill_n;", "wire tx_start = tx_req_valid && !kill_n;", "latency counted every waiting cycle"),
     (TOP, "wire [TS_W-1:0] ts_now = ptp_time[63 -: TS_W];", "wire [TS_W-1:0] ts_now = ptp_time[55 -: TS_W];", "timestamp from the wrong clock bits"),
     (TOP, "wire [OWD-1:0]  ord_word = {ord_ts, ord_sym, ord_px, ord_qty};", "wire [OWD-1:0]  ord_word = {ts_now, ord_sym, ord_px, ord_qty};", "order stamped at issue time, not ingress time"),
     (TOP, "assign f_word = {f_ts, f_len, f_data[319:32]};", "assign f_word = {f_ts[TS_W-1:1], 1'b0, f_len, f_data[319:32]};", "message FIFO drops the stamp LSB"),
@@ -233,7 +279,7 @@ SUITES = {
 }
 
 
-TIMEOUT_S = int(os.environ.get("MUTATION_TIMEOUT", "400"))
+TIMEOUT_S = int(os.environ.get("MUTATION_TIMEOUT", "1800"))
 
 
 def run(suite, tb):
@@ -241,12 +287,24 @@ def run(suite, tb):
     cmd = ["make"] + SUITES[suite][1]
     proc = subprocess.Popen(cmd, cwd=tb, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
                             start_new_session=True)
-    try:
-        out, _ = proc.communicate(timeout=TIMEOUT_S)
-    except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)    # only this run's make + simulator
-        proc.communicate()
-        return (0, 0, 1), "timeout"            # a hang is a detected bug: the regression never passes
+    # The verdict is known at the first failing test, so the rest of the regression is not run for that mutant.
+    # A survivor always runs the complete regression.
+    timer = threading.Timer(TIMEOUT_S, lambda: os.killpg(proc.pid, signal.SIGKILL))   # only this run's make + simulator
+    timer.start()
+    out, passed = [], 0
+    for line in proc.stdout:
+        out.append(line)
+        passed += bool(re.search(r"\btest_\w+ passed", line))
+        if re.search(r"\btest_\w+ failed", line):
+            timer.cancel()
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            return (passed + 1, passed, 1), ""
+    proc.wait()
+    if not timer.is_alive():
+        return None, f"no verdict within {TIMEOUT_S} s"   # slow machine or hang: undecided, never counted as killed
+    timer.cancel()
+    out = "".join(out)
     m = re.search(r"TESTS=(\d+) PASS=(\d+) FAIL=(\d+)", out)
     if not m:
         return None, out[-500:]
@@ -265,7 +323,7 @@ def main():
     jobs = []
     for mut in MUTANTS:
         fname, old, new, label = mut if len(mut) == 4 else (mut[0], mut[1], None, mut[2])
-        if a.k not in label:
+        if (a.k[1:] != label) if a.k.startswith("=") else (a.k not in label):
             continue
         src = backup[fname]
         pairs = old if isinstance(old, list) else [(old, new)]
@@ -277,6 +335,10 @@ def main():
         for o, n in pairs:
             src = src.replace(o, n, 1)
         jobs.append((label, fname, src))
+
+    # The unmutated design has to pass under exactly these conditions, otherwise "a test failed" proves nothing.
+    BASELINE = "unmutated design"
+    jobs.insert(0, (BASELINE, "mdp_fifo.sv", backup["mdp_fifo.sv"]))
 
     def one(job):
         """Build and run one mutant in its own copy of rtl/, model/ and tb_itch/; the repository is never modified."""
@@ -292,12 +354,18 @@ def main():
     with ThreadPoolExecutor(max_workers=max(1, a.j)) as pool:
         for fut in as_completed([pool.submit(one, j) for j in jobs]):
             label, (res, err) = fut.result()
-            if res is None:
+            if label == BASELINE:
+                if res is None or res[2]:
+                    print(f"[INVALID] the regression fails on the unmutated design: {err or res}", flush=True)
+                    pool.shutdown(cancel_futures=True)
+                    return 2
+                print("[BASELINE] the unmutated design passes", flush=True)
+            elif res is None:
                 broken += 1
                 print(f"[ERROR] {label}: simulation did not complete\n{err}", flush=True)
             elif res[2]:
                 killed.append(label)
-                print(f"[KILLED]   {label}  ({res[2]}/{res[0]} tests failed)", flush=True)
+                print(f"[KILLED]   {label}  (test {res[0]} of the run failed)", flush=True)
             else:
                 survived.append(label)
                 print(f"[SURVIVED] {label}", flush=True)

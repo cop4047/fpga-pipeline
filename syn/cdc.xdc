@@ -7,6 +7,8 @@
 #     bit changing per source clock, so it may be received late but never wrong.
 #   * FIFO data, written in one clock and read asynchronously in the other from LUTRAM: a word is
 #     only read after its write pointer has crossed (>= 2 destination cycles after the write).
+#   * risk_kill and risk_exp_clr, registered in clk and taken into clk_core by mdp_sync2 (g_risk.u_risk):
+#     independent single bits, so no skew bound is needed between them.
 #   * cfg_* (quasi-static configuration) and the statistics counters: written/read while idle.
 # The right constraint for such paths is a bounded delay, not a false path, so that the router
 # cannot stretch a Gray pointer bit until two bits of one pointer arrive a cycle apart.

@@ -1,0 +1,373 @@
+Copyright 1986-2022 Xilinx, Inc. All Rights Reserved. Copyright 2022-2026 Advanced Micro Devices, Inc. All Rights Reserved.
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+| Tool Version : Vivado v.2026.1 (win64) Build 6511674 Tue Jun 16 11:02:23 MDT 2026
+| Date         : Tue Dec 22 23:08:22 2026
+| Host         : A-Laptop running 64-bit major release  (build 9200)
+| Command      : report_timing -max_paths 5 -sort_by slack -path_type full -file C:/Users/alros/AppData/Local/Temp/fpga_run08/syn/runs/08-microprice-risk/worst_paths.rpt
+| Design       : mdp_itch_top
+| Device       : 7k70t-fbg676
+| Speed File   : -2  PRODUCTION 1.12 2017-02-17
+| Design State : Routed
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+Timing Report
+
+Slack (MET) :             0.520ns  (required time - arrival time)
+  Source:                 u_book/n_spr_reg[0]/C
+                            (rising edge-triggered cell FDRE clocked by clk  {rise@0.000ns fall@3.200ns period=6.400ns})
+  Destination:            u_book/ord_valid_reg/D
+                            (rising edge-triggered cell FDRE clocked by clk  {rise@0.000ns fall@3.200ns period=6.400ns})
+  Path Group:             clk
+  Path Type:              Setup (Max at Slow Process Corner)
+  Requirement:            6.400ns  (clk rise@6.400ns - clk rise@0.000ns)
+  Data Path Delay:        5.786ns  (logic 1.444ns (24.955%)  route 4.342ns (75.045%))
+  Logic Levels:           15  (CARRY4=7 LUT2=1 LUT3=1 LUT4=1 LUT5=1 LUT6=4)
+  Clock Path Skew:        -0.027ns (DCD - SCD + CPR)
+    Destination Clock Delay (DCD):    0.510ns = ( 6.910 - 6.400 ) 
+    Source Clock Delay      (SCD):    0.537ns
+    Clock Pessimism Removal (CPR):    0.000ns
+  Clock Uncertainty:      0.035ns  ((TSJ^2 + TIJ^2)^1/2 + DJ) / 2 + PE
+    Total System Jitter     (TSJ):    0.071ns
+    Total Input Jitter      (TIJ):    0.000ns
+    Discrete Jitter          (DJ):    0.000ns
+    Phase Error              (PE):    0.000ns
+
+    Location             Delay type                Incr(ns)  Path(ns)    Netlist Resource(s)
+  -------------------------------------------------------------------    -------------------
+                         (clock clk rise edge)        0.000     0.000 r  <hidden>
+                         propagated clock network latency
+                                                      0.537     0.537    <hidden>
+    SLICE_X48Y143        FDRE                         0.000     0.537 r  u_book/n_spr_reg[0]/C
+    SLICE_X48Y143        FDRE (Prop_fdre_C_Q)         0.259     0.796 r  u_book/n_spr_reg[0]/Q
+                         net (fo=52, routed)          1.101     1.897    u_book/n_spr[0]
+    SLICE_X50Y123        LUT6 (Prop_lut6_I2_O)        0.043     1.940 r  u_book/rej_valid_i_343/O
+                         net (fo=3, routed)           0.554     2.495    u_book/p_1_in57_in
+    SLICE_X52Y125        LUT6 (Prop_lut6_I0_O)        0.043     2.538 r  u_book/rej_valid_i_289/O
+                         net (fo=2, routed)           0.585     3.123    u_book/sig_ok258_out[2]
+    SLICE_X51Y132        LUT3 (Prop_lut3_I1_O)        0.052     3.175 r  u_book/rej_valid_i_235/O
+                         net (fo=2, routed)           0.367     3.542    u_book/rej_valid_i_235_n_0
+    SLICE_X51Y132        LUT4 (Prop_lut4_I3_O)        0.132     3.674 r  u_book/rej_valid_i_239/O
+                         net (fo=1, routed)           0.000     3.674    u_book/rej_valid_i_239_n_0
+    SLICE_X51Y132        CARRY4 (Prop_carry4_S[3]_CO[3])
+                                                      0.193     3.867 r  u_book/rej_valid_reg_i_189/CO[3]
+                         net (fo=1, routed)           0.000     3.867    u_book/rej_valid_reg_i_189_n_0
+    SLICE_X51Y133        CARRY4 (Prop_carry4_CI_CO[3])
+                                                      0.053     3.920 r  u_book/rej_valid_reg_i_143/CO[3]
+                         net (fo=1, routed)           0.000     3.920    u_book/rej_valid_reg_i_143_n_0
+    SLICE_X51Y134        CARRY4 (Prop_carry4_CI_CO[3])
+                                                      0.053     3.973 r  u_book/rej_valid_reg_i_98/CO[3]
+                         net (fo=1, routed)           0.000     3.973    u_book/rej_valid_reg_i_98_n_0
+    SLICE_X51Y135        CARRY4 (Prop_carry4_CI_CO[3])
+                                                      0.053     4.026 r  u_book/rej_valid_reg_i_70/CO[3]
+                         net (fo=1, routed)           0.000     4.026    u_book/rej_valid_reg_i_70_n_0
+    SLICE_X51Y136        CARRY4 (Prop_carry4_CI_CO[3])
+                                                      0.053     4.079 r  u_book/rej_valid_reg_i_32/CO[3]
+                         net (fo=1, routed)           0.000     4.079    u_book/rej_valid_reg_i_32_n_0
+    SLICE_X51Y137        CARRY4 (Prop_carry4_CI_CO[3])
+                                                      0.053     4.132 r  u_book/rej_valid_reg_i_16/CO[3]
+                         net (fo=1, routed)           0.000     4.132    u_book/rej_valid_reg_i_16_n_0
+    SLICE_X51Y138        CARRY4 (Prop_carry4_CI_O[2])
+                                                      0.111     4.243 r  u_book/rej_valid_reg_i_9/O[2]
+                         net (fo=1, routed)           0.440     4.683    u_book/z_sum[34]
+    SLICE_X45Y144        LUT6 (Prop_lut6_I0_O)        0.122     4.805 r  u_book/rej_valid_i_7/O
+                         net (fo=1, routed)           0.415     5.220    u_book/sig_ok
+    SLICE_X41Y146        LUT5 (Prop_lut5_I0_O)        0.043     5.263 r  u_book/rej_valid_i_5/O
+                         net (fo=5, routed)           0.357     5.619    u_book/p_152_in
+    SLICE_X38Y147        LUT2 (Prop_lut2_I0_O)        0.049     5.668 r  u_book/rej_valid_i_3/O
+                         net (fo=6, routed)           0.304     5.972    u_book/ord_valid1
+    SLICE_X37Y149        LUT6 (Prop_lut6_I3_O)        0.132     6.104 r  u_book/ord_valid_i_1/O
+                         net (fo=1, routed)           0.219     6.323    u_book/ord_valid_i_1_n_0
+    SLICE_X37Y149        FDRE                                         r  u_book/ord_valid_reg/D
+  -------------------------------------------------------------------    -------------------
+
+                         (clock clk rise edge)        6.400     6.400 r  <hidden>
+                         propagated clock network latency
+                                                      0.510     6.910    <hidden>
+                         clock pessimism              0.000     6.910    <hidden>
+                         clock uncertainty           -0.035     6.875    <hidden>
+    SLICE_X37Y149        FDRE (Setup_fdre_C_D)       -0.031     6.844    u_book/ord_valid_reg
+  -------------------------------------------------------------------
+                         required time                          6.844    <hidden>
+                         arrival time                          -6.323    <hidden>
+  -------------------------------------------------------------------
+                         slack                                  0.520    <hidden>
+
+Slack (MET) :             0.615ns  (required time - arrival time)
+  Source:                 u_book/raw_reg[13]/C
+                            (rising edge-triggered cell FDRE clocked by clk  {rise@0.000ns fall@3.200ns period=6.400ns})
+  Destination:            u_book/w_lvl_reg[1]_rep/D
+                            (rising edge-triggered cell FDRE clocked by clk  {rise@0.000ns fall@3.200ns period=6.400ns})
+  Path Group:             clk
+  Path Type:              Setup (Max at Slow Process Corner)
+  Requirement:            6.400ns  (clk rise@6.400ns - clk rise@0.000ns)
+  Data Path Delay:        5.701ns  (logic 0.998ns (17.507%)  route 4.703ns (82.493%))
+  Logic Levels:           9  (CARRY4=2 LUT3=1 LUT4=1 LUT5=1 LUT6=4)
+  Clock Path Skew:        -0.027ns (DCD - SCD + CPR)
+    Destination Clock Delay (DCD):    0.510ns = ( 6.910 - 6.400 ) 
+    Source Clock Delay      (SCD):    0.537ns
+    Clock Pessimism Removal (CPR):    0.000ns
+  Clock Uncertainty:      0.035ns  ((TSJ^2 + TIJ^2)^1/2 + DJ) / 2 + PE
+    Total System Jitter     (TSJ):    0.071ns
+    Total Input Jitter      (TIJ):    0.000ns
+    Discrete Jitter          (DJ):    0.000ns
+    Phase Error              (PE):    0.000ns
+
+    Location             Delay type                Incr(ns)  Path(ns)    Netlist Resource(s)
+  -------------------------------------------------------------------    -------------------
+                         (clock clk rise edge)        0.000     0.000 r  <hidden>
+                         propagated clock network latency
+                                                      0.537     0.537    <hidden>
+    SLICE_X15Y150        FDRE                         0.000     0.537 r  u_book/raw_reg[13]/C
+    SLICE_X15Y150        FDRE (Prop_fdre_C_Q)         0.223     0.760 r  u_book/raw_reg[13]/Q
+                         net (fo=2, routed)           0.935     1.695    u_book/raw_reg_n_0_[13]
+    SLICE_X21Y167        LUT3 (Prop_lut3_I0_O)        0.043     1.738 r  u_book/q_lvl[5]_i_46/O
+                         net (fo=64, routed)          0.905     2.642    u_book/q_lvl[5]_i_46_n_0
+    SLICE_X16Y189        LUT6 (Prop_lut6_I3_O)        0.043     2.685 r  u_book/q_lvl[2]_i_59/O
+                         net (fo=1, routed)           0.000     2.685    u_book/q_lvl[2]_i_59_n_0
+    SLICE_X16Y189        CARRY4 (Prop_carry4_S[1]_CO[3])
+                                                      0.256     2.941 r  u_book/q_lvl_reg[2]_i_25/CO[3]
+                         net (fo=1, routed)           0.000     2.941    u_book/q_lvl_reg[2]_i_25_n_0
+    SLICE_X16Y190        CARRY4 (Prop_carry4_CI_CO[0])
+                                                      0.133     3.074 r  u_book/q_lvl_reg[2]_i_9/CO[0]
+                         net (fo=4, routed)           0.751     3.825    u_book/px_lo_7
+    SLICE_X27Y188        LUT4 (Prop_lut4_I0_O)        0.128     3.953 r  u_book/q_lvl[1]_i_41/O
+                         net (fo=1, routed)           0.232     4.185    u_book/q_lvl[1]_i_41_n_0
+    SLICE_X27Y188        LUT5 (Prop_lut5_I4_O)        0.043     4.228 r  u_book/q_lvl[1]_i_20/O
+                         net (fo=1, routed)           0.303     4.532    u_book/q_lvl[1]_i_20_n_0
+    SLICE_X27Y185        LUT6 (Prop_lut6_I5_O)        0.043     4.575 r  u_book/q_lvl[1]_i_7/O
+                         net (fo=1, routed)           0.489     5.064    u_book/q_lvl[1]_i_7_n_0
+    SLICE_X32Y180        LUT6 (Prop_lut6_I5_O)        0.043     5.107 r  u_book/q_lvl[1]_i_1/O
+                         net (fo=5, routed)           0.729     5.836    u_book/lvl_c60_out[1]
+    SLICE_X32Y158        LUT6 (Prop_lut6_I3_O)        0.043     5.879 r  u_book/w_lvl[1]_rep_i_1/O
+                         net (fo=1, routed)           0.358     6.238    u_book/w_lvl[1]_rep_i_1_n_0
+    SLICE_X32Y158        FDRE                                         r  u_book/w_lvl_reg[1]_rep/D
+  -------------------------------------------------------------------    -------------------
+
+                         (clock clk rise edge)        6.400     6.400 r  <hidden>
+                         propagated clock network latency
+                                                      0.510     6.910    <hidden>
+                         clock pessimism              0.000     6.910    <hidden>
+                         clock uncertainty           -0.035     6.875    <hidden>
+    SLICE_X32Y158        FDRE (Setup_fdre_C_D)       -0.022     6.853    u_book/w_lvl_reg[1]_rep
+  -------------------------------------------------------------------
+                         required time                          6.853    <hidden>
+                         arrival time                          -6.238    <hidden>
+  -------------------------------------------------------------------
+                         slack                                  0.615    <hidden>
+
+Slack (MET) :             0.670ns  (required time - arrival time)
+  Source:                 u_book/w_side_reg/C
+                            (rising edge-triggered cell FDRE clocked by clk  {rise@0.000ns fall@3.200ns period=6.400ns})
+  Destination:            u_book/n_spr_reg[5]/D
+                            (rising edge-triggered cell FDRE clocked by clk  {rise@0.000ns fall@3.200ns period=6.400ns})
+  Path Group:             clk
+  Path Type:              Setup (Max at Slow Process Corner)
+  Requirement:            6.400ns  (clk rise@6.400ns - clk rise@0.000ns)
+  Data Path Delay:        5.743ns  (logic 1.648ns (28.693%)  route 4.095ns (71.307%))
+  Logic Levels:           13  (CARRY4=6 LUT5=2 LUT6=4 MUXF7=1)
+  Clock Path Skew:        -0.027ns (DCD - SCD + CPR)
+    Destination Clock Delay (DCD):    0.510ns = ( 6.910 - 6.400 ) 
+    Source Clock Delay      (SCD):    0.537ns
+    Clock Pessimism Removal (CPR):    0.000ns
+  Clock Uncertainty:      0.035ns  ((TSJ^2 + TIJ^2)^1/2 + DJ) / 2 + PE
+    Total System Jitter     (TSJ):    0.071ns
+    Total Input Jitter      (TIJ):    0.000ns
+    Discrete Jitter          (DJ):    0.000ns
+    Phase Error              (PE):    0.000ns
+
+    Location             Delay type                Incr(ns)  Path(ns)    Netlist Resource(s)
+  -------------------------------------------------------------------    -------------------
+                         (clock clk rise edge)        0.000     0.000 r  <hidden>
+                         propagated clock network latency
+                                                      0.537     0.537    <hidden>
+    SLICE_X42Y149        FDRE                         0.000     0.537 r  u_book/w_side_reg/C
+    SLICE_X42Y149        FDRE (Prop_fdre_C_Q)         0.259     0.796 r  u_book/w_side_reg/Q
+                         net (fo=638, routed)         1.624     2.420    u_book/t_ix[0]
+    SLICE_X46Y121        LUT6 (Prop_lut6_I4_O)        0.043     2.463 r  u_book/n_bid_sz[7]_i_23/O
+                         net (fo=1, routed)           0.000     2.463    u_book/n_bid_sz[7]_i_23_n_0
+    SLICE_X46Y121        MUXF7 (Prop_muxf7_I0_O)      0.101     2.564 r  u_book/n_bid_sz_reg[7]_i_16/O
+                         net (fo=2, routed)           0.718     3.283    u_book/n_bid_sz_reg[7]_i_16_n_0
+    SLICE_X40Y134        LUT6 (Prop_lut6_I5_O)        0.123     3.406 r  u_book/n_tot[42]_i_45/O
+                         net (fo=1, routed)           0.000     3.406    u_book/n_tot[42]_i_45_n_0
+    SLICE_X40Y134        CARRY4 (Prop_carry4_S[1]_CO[3])
+                                                      0.267     3.673 r  u_book/n_tot_reg[42]_i_38/CO[3]
+                         net (fo=1, routed)           0.000     3.673    u_book/n_tot_reg[42]_i_38_n_0
+    SLICE_X40Y135        CARRY4 (Prop_carry4_CI_CO[3])
+                                                      0.053     3.726 r  u_book/n_tot_reg[42]_i_29/CO[3]
+                         net (fo=1, routed)           0.000     3.726    u_book/n_tot_reg[42]_i_29_n_0
+    SLICE_X40Y136        CARRY4 (Prop_carry4_CI_CO[3])
+                                                      0.053     3.779 r  u_book/n_tot_reg[42]_i_16/CO[3]
+                         net (fo=1, routed)           0.000     3.779    u_book/n_tot_reg[42]_i_16_n_0
+    SLICE_X40Y137        CARRY4 (Prop_carry4_CI_CO[1])
+                                                      0.077     3.856 r  u_book/n_tot_reg[42]_i_6/CO[1]
+                         net (fo=1, routed)           0.182     4.038    u_book/gone0
+    SLICE_X43Y137        LUT6 (Prop_lut6_I0_O)        0.122     4.160 r  u_book/n_tot[42]_i_2/O
+                         net (fo=115, routed)         0.760     4.920    u_book/gone
+    SLICE_X46Y147        LUT5 (Prop_lut5_I2_O)        0.043     4.963 r  u_book/n_spr[3]_i_15/O
+                         net (fo=1, routed)           0.301     5.263    u_book/n_spr[3]_i_15_n_0
+    SLICE_X46Y147        LUT5 (Prop_lut5_I4_O)        0.043     5.306 r  u_book/n_spr[3]_i_4/O
+                         net (fo=2, routed)           0.510     5.816    u_book/n_spr[3]_i_4_n_0
+    SLICE_X48Y143        LUT6 (Prop_lut6_I1_O)        0.043     5.859 r  u_book/n_spr[3]_i_8/O
+                         net (fo=1, routed)           0.000     5.859    u_book/n_spr[3]_i_8_n_0
+    SLICE_X48Y143        CARRY4 (Prop_carry4_S[1]_CO[3])
+                                                      0.256     6.115 r  u_book/n_spr_reg[3]_i_1/CO[3]
+                         net (fo=1, routed)           0.000     6.115    u_book/n_spr_reg[3]_i_1_n_0
+    SLICE_X48Y144        CARRY4 (Prop_carry4_CI_O[1])
+                                                      0.165     6.280 r  u_book/n_spr_reg[6]_i_1/O[1]
+                         net (fo=1, routed)           0.000     6.280    u_book/n_spr0[5]
+    SLICE_X48Y144        FDRE                                         r  u_book/n_spr_reg[5]/D
+  -------------------------------------------------------------------    -------------------
+
+                         (clock clk rise edge)        6.400     6.400 r  <hidden>
+                         propagated clock network latency
+                                                      0.510     6.910    <hidden>
+                         clock pessimism              0.000     6.910    <hidden>
+                         clock uncertainty           -0.035     6.875    <hidden>
+    SLICE_X48Y144        FDRE (Setup_fdre_C_D)        0.076     6.951    u_book/n_spr_reg[5]
+  -------------------------------------------------------------------
+                         required time                          6.951    <hidden>
+                         arrival time                          -6.280    <hidden>
+  -------------------------------------------------------------------
+                         slack                                  0.670    <hidden>
+
+Slack (MET) :             0.723ns  (required time - arrival time)
+  Source:                 u_book/w_side_reg/C
+                            (rising edge-triggered cell FDRE clocked by clk  {rise@0.000ns fall@3.200ns period=6.400ns})
+  Destination:            u_book/n_spr_reg[6]/D
+                            (rising edge-triggered cell FDRE clocked by clk  {rise@0.000ns fall@3.200ns period=6.400ns})
+  Path Group:             clk
+  Path Type:              Setup (Max at Slow Process Corner)
+  Requirement:            6.400ns  (clk rise@6.400ns - clk rise@0.000ns)
+  Data Path Delay:        5.690ns  (logic 1.595ns (28.029%)  route 4.095ns (71.971%))
+  Logic Levels:           13  (CARRY4=6 LUT5=2 LUT6=4 MUXF7=1)
+  Clock Path Skew:        -0.027ns (DCD - SCD + CPR)
+    Destination Clock Delay (DCD):    0.510ns = ( 6.910 - 6.400 ) 
+    Source Clock Delay      (SCD):    0.537ns
+    Clock Pessimism Removal (CPR):    0.000ns
+  Clock Uncertainty:      0.035ns  ((TSJ^2 + TIJ^2)^1/2 + DJ) / 2 + PE
+    Total System Jitter     (TSJ):    0.071ns
+    Total Input Jitter      (TIJ):    0.000ns
+    Discrete Jitter          (DJ):    0.000ns
+    Phase Error              (PE):    0.000ns
+
+    Location             Delay type                Incr(ns)  Path(ns)    Netlist Resource(s)
+  -------------------------------------------------------------------    -------------------
+                         (clock clk rise edge)        0.000     0.000 r  <hidden>
+                         propagated clock network latency
+                                                      0.537     0.537    <hidden>
+    SLICE_X42Y149        FDRE                         0.000     0.537 r  u_book/w_side_reg/C
+    SLICE_X42Y149        FDRE (Prop_fdre_C_Q)         0.259     0.796 r  u_book/w_side_reg/Q
+                         net (fo=638, routed)         1.624     2.420    u_book/t_ix[0]
+    SLICE_X46Y121        LUT6 (Prop_lut6_I4_O)        0.043     2.463 r  u_book/n_bid_sz[7]_i_23/O
+                         net (fo=1, routed)           0.000     2.463    u_book/n_bid_sz[7]_i_23_n_0
+    SLICE_X46Y121        MUXF7 (Prop_muxf7_I0_O)      0.101     2.564 r  u_book/n_bid_sz_reg[7]_i_16/O
+                         net (fo=2, routed)           0.718     3.283    u_book/n_bid_sz_reg[7]_i_16_n_0
+    SLICE_X40Y134        LUT6 (Prop_lut6_I5_O)        0.123     3.406 r  u_book/n_tot[42]_i_45/O
+                         net (fo=1, routed)           0.000     3.406    u_book/n_tot[42]_i_45_n_0
+    SLICE_X40Y134        CARRY4 (Prop_carry4_S[1]_CO[3])
+                                                      0.267     3.673 r  u_book/n_tot_reg[42]_i_38/CO[3]
+                         net (fo=1, routed)           0.000     3.673    u_book/n_tot_reg[42]_i_38_n_0
+    SLICE_X40Y135        CARRY4 (Prop_carry4_CI_CO[3])
+                                                      0.053     3.726 r  u_book/n_tot_reg[42]_i_29/CO[3]
+                         net (fo=1, routed)           0.000     3.726    u_book/n_tot_reg[42]_i_29_n_0
+    SLICE_X40Y136        CARRY4 (Prop_carry4_CI_CO[3])
+                                                      0.053     3.779 r  u_book/n_tot_reg[42]_i_16/CO[3]
+                         net (fo=1, routed)           0.000     3.779    u_book/n_tot_reg[42]_i_16_n_0
+    SLICE_X40Y137        CARRY4 (Prop_carry4_CI_CO[1])
+                                                      0.077     3.856 r  u_book/n_tot_reg[42]_i_6/CO[1]
+                         net (fo=1, routed)           0.182     4.038    u_book/gone0
+    SLICE_X43Y137        LUT6 (Prop_lut6_I0_O)        0.122     4.160 r  u_book/n_tot[42]_i_2/O
+                         net (fo=115, routed)         0.760     4.920    u_book/gone
+    SLICE_X46Y147        LUT5 (Prop_lut5_I2_O)        0.043     4.963 r  u_book/n_spr[3]_i_15/O
+                         net (fo=1, routed)           0.301     5.263    u_book/n_spr[3]_i_15_n_0
+    SLICE_X46Y147        LUT5 (Prop_lut5_I4_O)        0.043     5.306 r  u_book/n_spr[3]_i_4/O
+                         net (fo=2, routed)           0.510     5.816    u_book/n_spr[3]_i_4_n_0
+    SLICE_X48Y143        LUT6 (Prop_lut6_I1_O)        0.043     5.859 r  u_book/n_spr[3]_i_8/O
+                         net (fo=1, routed)           0.000     5.859    u_book/n_spr[3]_i_8_n_0
+    SLICE_X48Y143        CARRY4 (Prop_carry4_S[1]_CO[3])
+                                                      0.256     6.115 r  u_book/n_spr_reg[3]_i_1/CO[3]
+                         net (fo=1, routed)           0.000     6.115    u_book/n_spr_reg[3]_i_1_n_0
+    SLICE_X48Y144        CARRY4 (Prop_carry4_CI_O[2])
+                                                      0.112     6.227 r  u_book/n_spr_reg[6]_i_1/O[2]
+                         net (fo=1, routed)           0.000     6.227    u_book/n_spr0[6]
+    SLICE_X48Y144        FDRE                                         r  u_book/n_spr_reg[6]/D
+  -------------------------------------------------------------------    -------------------
+
+                         (clock clk rise edge)        6.400     6.400 r  <hidden>
+                         propagated clock network latency
+                                                      0.510     6.910    <hidden>
+                         clock pessimism              0.000     6.910    <hidden>
+                         clock uncertainty           -0.035     6.875    <hidden>
+    SLICE_X48Y144        FDRE (Setup_fdre_C_D)        0.076     6.951    u_book/n_spr_reg[6]
+  -------------------------------------------------------------------
+                         required time                          6.951    <hidden>
+                         arrival time                          -6.227    <hidden>
+  -------------------------------------------------------------------
+                         slack                                  0.723    <hidden>
+
+Slack (MET) :             0.726ns  (required time - arrival time)
+  Source:                 u_book/raw_reg[3]/C
+                            (rising edge-triggered cell FDRE clocked by clk  {rise@0.000ns fall@3.200ns period=6.400ns})
+  Destination:            u_book/w_lvl_reg[4]/D
+                            (rising edge-triggered cell FDRE clocked by clk  {rise@0.000ns fall@3.200ns period=6.400ns})
+  Path Group:             clk
+  Path Type:              Setup (Max at Slow Process Corner)
+  Requirement:            6.400ns  (clk rise@6.400ns - clk rise@0.000ns)
+  Data Path Delay:        5.601ns  (logic 1.119ns (19.977%)  route 4.482ns (80.023%))
+  Logic Levels:           9  (CARRY4=2 LUT2=1 LUT3=1 LUT4=1 LUT5=1 LUT6=3)
+  Clock Path Skew:        -0.027ns (DCD - SCD + CPR)
+    Destination Clock Delay (DCD):    0.510ns = ( 6.910 - 6.400 ) 
+    Source Clock Delay      (SCD):    0.537ns
+    Clock Pessimism Removal (CPR):    0.000ns
+  Clock Uncertainty:      0.035ns  ((TSJ^2 + TIJ^2)^1/2 + DJ) / 2 + PE
+    Total System Jitter     (TSJ):    0.071ns
+    Total Input Jitter      (TIJ):    0.000ns
+    Discrete Jitter          (DJ):    0.000ns
+    Phase Error              (PE):    0.000ns
+
+    Location             Delay type                Incr(ns)  Path(ns)    Netlist Resource(s)
+  -------------------------------------------------------------------    -------------------
+                         (clock clk rise edge)        0.000     0.000 r  <hidden>
+                         propagated clock network latency
+                                                      0.537     0.537    <hidden>
+    SLICE_X24Y150        FDRE                         0.000     0.537 r  u_book/raw_reg[3]/C
+    SLICE_X24Y150        FDRE (Prop_fdre_C_Q)         0.223     0.760 r  u_book/raw_reg[3]/Q
+                         net (fo=1, routed)           0.910     1.670    u_book/raw_reg_n_0_[3]
+    SLICE_X23Y167        LUT3 (Prop_lut3_I2_O)        0.051     1.721 r  u_book/q_lvl[5]_i_45/O
+                         net (fo=64, routed)          1.189     2.910    u_book/q_lvl[5]_i_45_n_0
+    SLICE_X26Y194        LUT6 (Prop_lut6_I0_O)        0.136     3.046 r  u_book/q_lvl[2]_i_79/O
+                         net (fo=1, routed)           0.000     3.046    u_book/q_lvl[2]_i_79_n_0
+    SLICE_X26Y194        CARRY4 (Prop_carry4_S[1]_CO[3])
+                                                      0.267     3.313 r  u_book/q_lvl_reg[2]_i_35/CO[3]
+                         net (fo=1, routed)           0.000     3.313    u_book/q_lvl_reg[2]_i_35_n_0
+    SLICE_X26Y195        CARRY4 (Prop_carry4_CI_CO[0])
+                                                      0.139     3.452 r  u_book/q_lvl_reg[2]_i_14/CO[0]
+                         net (fo=3, routed)           0.515     3.967    u_book/px_lo_29
+    SLICE_X27Y185        LUT4 (Prop_lut4_I3_O)        0.131     4.098 r  u_book/q_lvl[2]_i_4/O
+                         net (fo=2, routed)           0.239     4.337    u_book/q_lvl[2]_i_4_n_0
+    SLICE_X27Y185        LUT5 (Prop_lut5_I0_O)        0.043     4.380 r  u_book/q_lvl[3]_i_5/O
+                         net (fo=2, routed)           0.203     4.583    u_book/q_lvl[3]_i_5_n_0
+    SLICE_X29Y184        LUT6 (Prop_lut6_I0_O)        0.043     4.626 r  u_book/q_lvl[4]_i_2/O
+                         net (fo=1, routed)           0.447     5.073    u_book/q_lvl[4]_i_2_n_0
+    SLICE_X32Y179        LUT2 (Prop_lut2_I1_O)        0.043     5.116 r  u_book/q_lvl[4]_i_1/O
+                         net (fo=8, routed)           0.760     5.876    u_book/lvl_c60_out[4]
+    SLICE_X31Y159        LUT6 (Prop_lut6_I3_O)        0.043     5.919 r  u_book/w_lvl[4]_i_1/O
+                         net (fo=1, routed)           0.220     6.138    u_book/w_lvl[4]_i_1_n_0
+    SLICE_X31Y159        FDRE                                         r  u_book/w_lvl_reg[4]/D
+  -------------------------------------------------------------------    -------------------
+
+                         (clock clk rise edge)        6.400     6.400 r  <hidden>
+                         propagated clock network latency
+                                                      0.510     6.910    <hidden>
+                         clock pessimism              0.000     6.910    <hidden>
+                         clock uncertainty           -0.035     6.875    <hidden>
+    SLICE_X31Y159        FDRE (Setup_fdre_C_D)       -0.010     6.865    u_book/w_lvl_reg[4]
+  -------------------------------------------------------------------
+                         required time                          6.865    <hidden>
+                         arrival time                          -6.138    <hidden>
+  -------------------------------------------------------------------
+                         slack                                  0.726    <hidden>
+
+
+
+
