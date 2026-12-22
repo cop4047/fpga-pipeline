@@ -1,7 +1,7 @@
 # ITCH 5.0 support — scope and design decisions
 
-Status: **steps 1, 2 and 3 done** (RTL complete and verified in simulation; Vivado timing for the ITCH design
-not yet measured). Step 1: Python model `model/itch50.py`, vector generator,
+Status: **steps 1, 2 and 3 done** (RTL complete and verified in simulation; Vivado timing in
+[TIMING_LOG.md](TIMING_LOG.md)). Step 1: Python model `model/itch50.py`, vector generator,
 C++ port `baseline/cpu_itch50.cpp` (bit-exact, sanitizer-clean). Step 2: RTL framer
 `rtl/mdp_itch_frame.sv` + `rtl/mdp_itch_unit.sv`, verified against the model (see
 "Framer" below). Step 3: book, top level and full-pipeline regression (see "Book and pipeline" below). Step 4 (timestamps, CDC) is done in simulation, see PTP_CDC.md. Remaining: Vivado
@@ -51,7 +51,7 @@ length, skipped, and counted as `ignored`. It is not an error.
 | Symbols | Watchlist of `N_SYM` (4) configured 8-byte stock names; an Add whose stock is not on the list is dropped `NOT_WATCHED` (counted, not an error). | Real use needs more symbols; the watchlist compare is a CAM-like block that grows with `N_SYM`. |
 | Order reference | 64-bit refs, direct-mapped table indexed by the low `ORD_AW` bits, **full 64-bit ref stored as a tag**. A lookup whose tag differs is `UNK_REF`; an Add into an occupied slot is `COLLISION` (new drop reason). | ITCH refs are mostly increasing, so low bits spread well, but collisions are possible and are dropped, not chained. State this limit. |
 | Price window | 64 ticks from `cfg_base_px`, tick size a parameter (default 100 = $0.01). Price not on a tick, or outside the window: `BAD_PRICE`. | Fixed window as before. |
-| Replace (`U`) | Looked up by old ref; side, symbol and remaining level come from the table; new price must be inside the window. | Two book updates per message, so 6–8 cycles. |
+| Replace (`U`) | Looked up by old ref; side, symbol and remaining level come from the table; new price must be inside the window. | Two book updates per message: 6 cycles instead of 4. |
 | Execute/Cancel above remaining | Clamped to remaining (as today). | Real feeds do not do this; it is a defensive rule and is listed as such. |
 | Timestamps, locate, tracking, match numbers | Parsed, not used. | |
 | Minimum block length | A block shorter than 12 bytes (the shortest real ITCH message) ends the packet and is counted as `trunc`. | Lets the framer assume at most one block starts per beat. A packet with tiny blocks is treated as malformed. |
@@ -131,12 +131,10 @@ Book pipeline (cycle 0 = the cycle the message is accepted):
 
 | State | Cycle | Work |
 |---|---|---|
-| accept (IDLE or BT) | 0 | capture 36 bytes + length; read the order-table slot for `ref[9:0]` |
-| D1 | 1 | decode type and length; side; 4-way 64-bit watchlist compare; `px - base`; select shares; order-table valid and 54-bit tag compare |
-| D2 | 2 | `px - base` -> level (one-hot compare, exact multiples of the tick only); delta / remaining for execute, cancel, delete, replace; save the entry; unknown types and wrong lengths leave here |
-| RD | 3 | the single accept/drop decision, in the model's priority order; issue the level-RAM read |
-| WR | 4 | level RAM update, occupancy bit, order-table write (a replace runs RD/WR twice: remove old, add new) |
-| BT | 5 | best bid / ask, trigger, order request and top-of-book tap; the next message may be accepted in this cycle |
+| accept (IDLE) | 0 | capture 36 bytes + length; read the order-table slot for `ref[9:0]` |
+| DX | 1 | decode type and length; side; 4-way 64-bit watchlist compare; price -> level (equality with the level-price table); order-table valid and 54-bit tag compare; remaining - shares for execute and cancel; read the slot of a replace's new reference |
+| RD | 2 | the single accept/drop decision, in the model's priority order (unknown types and wrong lengths leave here too); issue the level-RAM read; clamp an execute / cancel that exceeds the remaining shares; best bid / ask and trigger as if the touched level were empty |
+| WR | 3 | level RAM update, occupancy bit, order-table write; the empty test selects the prepared best bid / ask and trigger -> order request and top-of-book tap (a replace runs RD/WR twice: remove old, add new) |
 
 Decisions made while building it:
 
@@ -146,10 +144,11 @@ Decisions made while building it:
   One consequence: swapping `+` and `-` in the level update (it stores the negated quantity) is an *equivalent* mutant.
 - The trigger threshold in levels, `floor((buy_px - base) / TICK)`, comes from a 6-step binary search on registers
   instead of a divider. Configuration is static; it settles a few cycles after a change.
-- `TICK` is a synthesis parameter (100 here). The price-to-level step compares `px - base` with each of the 64
-  multiples of the tick, so it is exact and needs no divider; the cost is 64 small comparators.
-- Because the book accepts a message every 5 cycles (Add) and a 38-byte Add arrives every 4.75 cycles at line rate,
-  back-to-back Adds are close to the limit; a 35-message frame peaks at 2 queued messages. Short messages
+- `TICK` is a synthesis parameter (100 here). The price-to-level step compares the price with a registered table of the
+  64 level prices, so it is exact and needs neither a divider nor a subtract; the cost is 64 small comparators and
+  about 900 flops. The table refills itself within 128 cycles of a change of `cfg_base_px`.
+- The book accepts an Add every 4 cycles and a 38-byte Add arrives every 4.75 cycles at line rate, so back-to-back
+  Adds do not queue: a 35-message frame leaves the message FIFO empty (it peaked at 2 with the 5-cycle book). Replaces (6 cycles) and short messages
   (an ignored 14-byte block arrives every 1.75 cycles and needs 3) can outrun it; the 64-entry FIFO absorbs
   bursts and overflow is counted, never silent (tested).
 
@@ -157,22 +156,20 @@ Results (simulation, Icarus + cocotb, bit-exact against `model/itch50.py`):
 
 | Check | Result |
 |---|---|
-| Full-pipeline tests | 11 tests: directed trigger / drops / replace / width and boundary cases / base near 2^32 / duplicate watchlist names / threshold sweep / latency / burst and overload, plus constrained-random (3 seeds x 1,500 frames, about 24 k messages, 8 drop reasons all exercised) |
+| Full-pipeline tests | 16 tests (three of them apply to one clock configuration only): directed trigger / drops / replace / width and boundary cases / base near 2^32 / duplicate watchlist names / threshold sweep / base-price sweep / book cycle counts / latency / burst and overload, plus constrained-random (3 seeds x 1,500 frames, about 24 k messages, 8 drop reasons all exercised) |
 | Scoreboards | top-of-book events, drop reasons in order, exact bytes of every order frame, 12 counters |
-| Mutation testing, book | 53 injected bugs: 53 killed |
+| Mutation testing, book | 76 injected bugs: 76 killed |
 | Mutation testing, framer | 23 bugs: 22 killed, 1 equivalent |
 | Verilator `-Wall` | clean |
 | Yosys xc7 estimate (whole ITCH design) | about 4,300 LUT, 3,000 FF, 3 x RAMB36 + 1 x RAMB18, 116 distributed-RAM cells (estimate only) |
-| **Tick-to-trade, idle pipeline (simulated)** | **7 cycles = 44.8 ns at 156.25 MHz (35 ns at 200 MHz)**, for every byte lane where the Add message can start |
+| **Tick-to-trade, idle pipeline (simulated)** | **5 cycles = 32.0 ns at 156.25 MHz**, for every byte lane where the Add message can start. An order fired by a replace takes 7 (the book runs RD/WR twice) |
 
-Where the cycles go: the framer presents the message in the cycle after the last byte is captured, the book takes 6 cycles from accept to the order request, and the transmitter launches the first
-beat one cycle after that. For comparison, ITCH-lite took 5 cycles. The 2 extra cycles are the price of a
-real protocol (variable-length unaligned messages, 64-bit references with tag compare, a price-to-level
-conversion that must be exact). Merging D1/D2/RD where timing allows is the obvious next optimisation; it is
-deliberately not done yet because it needs Vivado feedback.
+Where the cycles go: the framer presents the message in the cycle after the last byte is captured, the book takes 4 cycles from accept (accept, DX, RD, WR) to the order request, and the transmitter launches the first
+beat one cycle after that. That equals ITCH-lite, in spite of variable-length unaligned messages, 64-bit references
+with tag compare and an exact price-to-level conversion. The book had two more states until 2026-12-22; how they
+were removed, and what it did to timing, is in [BREAKTHROUGH_LOG.md](BREAKTHROUGH_LOG.md).
 
-Not yet done: Vivado timing and utilisation for the ITCH design (run `syn/build.tcl`, then `syn/sweep.tcl`;
-results go to `syn/out_itch`), step 5 (real Nasdaq sample data).
+Not yet done: Vivado timing of the two-clock build, step 5 (real Nasdaq sample data).
 
 ## Hardware timestamps and clock crossing (step 4)
 

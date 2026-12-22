@@ -6,6 +6,9 @@ Numbers are labelled **[sim]** (Icarus + cocotb, RTL, cycle counts) or **[Vivado
 out-of-context, `xc7k70tfbg676-2`). **The new RTL has not been through Vivado. Every [Vivado] number below
 is from run 04, before these changes. Whether 250 MHz now closes is unknown until run 05.**
 
+Update, same day: run 05 was made (250 MHz missed by 0.285 ns); the book was then compressed to 5 cycles tick-to-trade and
+meets 250 MHz (+0.064 ns). See `BREAKTHROUGH_LOG.md` and `TIMING_LOG.md`. The text below describes the state before that.
+
 | Commit | Content |
 |---|---|
 | `d1886a9` | Milestone 1: fixes for the 250 MHz paths, no change to order latency |

@@ -1,0 +1,4 @@
+run:        06-five-cycle-book
+date:       2026-12-22 22:19
+git commit: 2b382fc   (rtl: UNCOMMITTED CHANGES IN rtl/)
+top:        mdp_itch_top   ASYNC_CORE=0   part=xc7k70tfbg676-2   period=6.4 ns   core_period=4.0 ns

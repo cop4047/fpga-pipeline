@@ -559,6 +559,71 @@ async def test_base_near_top_of_range(dut):
 
 
 @cocotb.test()
+async def test_base_price_sweep(dut):
+    """The price -> level table for bases whose low bits do and do not carry into the upper compare:
+    every level is hit, and prices one unit or one low-part wrap (2^13) away from a level are refused."""
+    env = Env(dut)
+    rng = random.Random(77)
+    span = 1 << 13                                    # low part of the price compare (N_LVL * TICK < 2^13)
+    bases = [0, 1, span - 6300, span - 6299, span - 1, 5 * span + 4000, (1 << 32) - 6301, rng.randrange(1 << 31)]
+    for base in bases:
+        cfg = I.Cfg()
+        cfg.base_px, cfg.buy_px, cfg.en = base, base + 20 * cfg.tick, 1
+        await env.start(cfg)
+        ref, seq = 1, 1
+        for lvl in range(64):
+            p = px(cfg, lvl)
+            for q in (p, p + 1, p - 1, p + span, p - span):
+                if not 0 <= q < 1 << 32:
+                    continue
+                m = I.pack_add(ref, rng.choice((I.SIDE_B, I.SIDE_S)), 10, cfg.watch[lvl % 4], q)
+                await env.send_frame(I.build_frame([m], cfg, seq))
+                ref, seq = ref + 1, seq + 1
+        await env.drain()
+        env.check()
+        assert len(env.tobs) == 64, f"base {base}: {len(env.tobs)} of 64 levels accepted"
+
+
+@cocotb.test()
+async def test_book_cycles(dut):
+    """Single clock: cycles from accept to the book's result pulse, and from accept to the next accept, per
+    message kind.  A replace that moves the ask through the threshold must fire like an Add."""
+    if ASYNC:
+        return
+    env = Env(dut)
+    await env.start()
+    cfg = env.cfg
+    b = dut.u_book
+    S = I.SIDE_S
+    kinds = [("A", add(1, S, 100, 0, 40, cfg), b.tob_valid, 4), ("E", I.pack_exec(1, 10), b.tob_valid, 4),
+             ("U", I.pack_replace(1, 2, 50, px(cfg, 10)), b.ord_valid, 6), ("D", I.pack_delete(2), b.tob_valid, 4),
+             ("drop", I.pack_delete(2), b.drop_valid, 3), ("ignored", I.pack_other(ord("S")), b.ign_valid, 3)]
+    seen = {}
+    for i, (name, m, sig, want) in enumerate(kinds):
+        t = {}
+
+        async def watch():
+            for n in range(200):
+                await RisingEdge(dut.clk)
+                if int(b.accept.value) and "acc" not in t:
+                    t["acc"] = n
+                elif "acc" in t and int(b.in_ready.value) and "rdy" not in t:
+                    t["rdy"] = n
+                if int(sig.value) and "out" not in t:
+                    t["out"] = n
+        w = cocotb.start_soon(watch())
+        await env.send_frame(I.build_frame([m], cfg, 1 + i))
+        await w
+        seen[name] = (t["out"] - t["acc"], t["rdy"] - t["acc"])
+        assert seen[name] == (want, want), f"{name}: (result, next accept) = {seen[name]} cycles, expected {want}"
+    await env.drain()
+    env.check()
+    assert len(env.orders) == 1
+    dut._log.info(f"book cycles from accept (result, next accept): {seen}")
+    _save("book_cycles", {k: {"result": v[0], "next_accept": v[1]} for k, v in seen.items()})
+
+
+@cocotb.test()
 async def test_threshold_edges(dut):
     """Trigger threshold relative to the window: below it (never fires), at level 0,
     at the top level, one tick above the window, far above (always); two tick sizes
@@ -650,7 +715,7 @@ async def test_latency(dut):
     dut._log.info(f"stage last-seen for lane {max(lat, key=lat.get)} (worst): {results[max(lat, key=lat.get)][1]}")
     best, worst = min(lat.values()), max(lat.values())
     if not ASYNC:                                     # with two clocks the crossings add phase-dependent cycles
-        assert len(lat) == 8 and best == worst == 7, f"tick-to-trade must be 7 cycles for every start lane: {lat}"
+        assert len(lat) == 8 and best == worst == 5, f"tick-to-trade must be 5 cycles for every start lane: {lat}"
     _save("latency" if not ASYNC else "latency_async_cycles_of_net_clock", {"cycles_by_start_lane": {str(k): v for k, v in sorted(lat.items())},
                       "best_cycles": best, "worst_cycles": worst,
                       "best_ns_at_156p25MHz": round(best * 6.4, 1), "worst_ns_at_156p25MHz": round(worst * 6.4, 1),
@@ -666,7 +731,7 @@ async def test_burst_and_overflow(dut):
     await env.start()
     cfg = env.cfg
     rng = random.Random(5)
-    # 35 Adds in one frame (38 bytes each) arrive in ~5 clocks/msg; the book retires one per ~5
+    # 35 Adds in one frame (38 bytes each) arrive in ~4.75 clocks/msg; the book retires one per 4
     msgs = [add(r, rng.choice((I.SIDE_B, I.SIDE_S)), rng.randint(1, 900), rng.randrange(4),
                 rng.randint(0, 40), cfg) for r in range(1, 36)]
     f = I.build_frame(msgs, cfg, 1)
@@ -751,7 +816,7 @@ async def test_latency_hw(dut):
         for lane, v in res.items():
             cyc = v / (PERIOD_PS / 1000)
             assert abs(cyc - round(cyc)) < 0.005, f"lane {lane}: {v} ns is not a whole number of cycles"
-        assert {round(v / (PERIOD_PS / 1000)) for v in res.values()} == {7}, f"must be 7 cycles for every lane: {res}"
+        assert {round(v / (PERIOD_PS / 1000)) for v in res.values()} == {5}, f"must be 5 cycles for every lane: {res}"
     best, worst = min(res.values()), max(res.values())
     dut._log.info(f"hardware-measured tick-to-trade ({'two clocks' if ASYNC else 'one clock'}), "
                   f"by start lane: { {k: round(v, 2) for k, v in sorted(res.items())} } ns")

@@ -118,9 +118,9 @@ The equivalent mutant is unobservable by construction: a latency above 2^32 unit
 | RTC servo test | a 58 ns uncorrected drift is held to under 0.001 ns over the last 200 updates |
 | Async FIFO crossing delay | empty flag falls 2.06 to 3.19 read cycles after the write edge |
 | FIFO random traffic | 7 clock pairs, about 2,500 words each, every dropped word reported, none lost silently |
-| Tick-to-trade, one clock | 44.8 ns (7 cycles) for every start lane |
-| Tick-to-trade, two clocks (core 250 MHz) | 70.4 ns best, 76.8 ns worst |
-| Cost of CDC | about +20 to +25 ns (two crossings) |
+| Tick-to-trade, one clock | 32.0 ns (5 cycles) for every start lane |
+| Tick-to-trade, two clocks (core 250 MHz) | 57.6 ns best, 64.0 ns worst (idle pipeline, the eight clock phases of `test_latency_hw`) |
+| Cost of CDC | about +26 to +32 ns (two crossings) |
 | Yosys estimate, one clock | about 4,630 LUT, 3,600 FF, 4 block RAMs |
 | Yosys estimate, two clocks | about 4,250 LUT, 3,660 FF, 4 block RAMs |
 

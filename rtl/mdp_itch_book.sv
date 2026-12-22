@@ -15,20 +15,21 @@
 // Prices live in a window of N_LVL ticks (TICK price units each) from cfg_base_px.
 //
 // Pipeline (states), cycles counted from the cycle the message is accepted:
-//   IDLE/BT  accept: capture the message, issue the order-table read (cycle 0)
-//   D1       normalise: type, length, side, watchlist match, price offset
-//            (px - base), shares, order-table hit/tag compare        (cycle 1)
-//   D2       price offset -> level (one-hot compare), delta/remaining
-//            maths, save entry fields.  Unknown types and wrong lengths
-//            leave here.                                             (cycle 2)
-//   RD       final accept/drop decision (all checks, priority as in the
-//            model); issue the level-RAM read                        (cycle 3)
-//   WR       level RAM + occupancy + order table update              (cycle 4)
+//   IDLE     accept: capture the message, issue the order-table read (cycle 0)
+//   DX       decode and execute maths: type, length, side, watchlist match,
+//            price -> level (equality against a registered price table, no
+//            subtract), order-table hit/tag compare, remaining - shares,
+//            entry fields; issue the read of a replace's new slot      (cycle 1)
+//   RD       final accept/drop decision (all checks, priority as in the model;
+//            unknown types and wrong lengths leave here); issue the level-RAM
+//            read; clamp of an execute/cancel; best bid/ask and trigger
+//            WITHOUT the touched level                                 (cycle 2)
+//   WR       level RAM + occupancy + order table update; "is the level empty
+//            now?" selects between the two prepared answers -> order request,
+//            top-of-book                                               (cycle 3)
 //            (a replace runs RD/WR twice: remove old, add new)
-//   BT       best bid/ask + trigger -> order request, top-of-book    (cycle 5)
-// An Add therefore leaves the book 6 cycles after accept (order_valid visible in
-// cycle 6).  BT can overlap the accept of the next message (nothing in BT touches
-// the captured message), so back-to-back Adds are accepted every 5 cycles.
+// An Add therefore leaves the book 4 cycles after accept (order_valid visible in
+// cycle 4), and back-to-back Adds are accepted every 4 cycles.
 module mdp_itch_book #(
     parameter int SYM_W  = 2,
     parameter int LVL_W  = 6,
@@ -76,8 +77,7 @@ module mdp_itch_book #(
     localparam int LAW    = SYM_W + 1 + LVL_W;                    // level-RAM address
     localparam int DW     = $clog2(N_LVL * TICK);                 // bits of (px - base) that matter
 
-    localparam logic [2:0] S_IDLE = 3'd0, S_D1 = 3'd1, S_D2 = 3'd2, S_RD = 3'd3,
-                           S_WR   = 3'd4, S_BT = 3'd5;
+    localparam logic [1:0] S_IDLE = 2'd0, S_DX = 2'd1, S_RD = 2'd2, S_WR = 2'd3;
 
     localparam logic [3:0] R_BAD_LEN = 4'd1, R_BAD_SIDE = 4'd2, R_NOT_WATCHED = 4'd3,
                            R_BAD_PRICE = 4'd4, R_BAD_QTY = 4'd5, R_COLLISION = 4'd6,
@@ -87,11 +87,11 @@ module mdp_itch_book #(
         $error("mdp_itch_book: ORD_AW must be >= SYM_W+1+LVL_W so one sweep clears both RAMs");
     end
 
-    logic [2:0]        state;
+    logic [1:0]        state;
     logic [ORD_AW-1:0] init_cnt;
     logic              init_busy;
     assign ready    = !init_busy;
-    wire   live     = (state == S_IDLE) || (state == S_BT);    // may accept a message
+    wire   live     = (state == S_IDLE);                       // may accept a message
     assign in_ready = live && !init_busy;
     wire   accept   = in_valid && in_ready;
 
@@ -133,17 +133,18 @@ module mdp_itch_book #(
     wire [31:0]        oq_rem   = ord_q[31:0];
 
     // ------------------------------------------------------------- level RAM
-    logic [31:0]    lvl_mem [0:(1<<LAW)-1];
+    // Distributed RAM on purpose: lvl_rd now feeds the empty test AND the order request in one cycle, and a
+    // block RAM without output register spends about 1.8 ns of it on clock-to-out (runs 03/04).  The read
+    // is still registered, so lvl_rd comes straight from flops.
+    (* ram_style = "distributed" *) logic [31:0] lvl_mem [0:(1<<LAW)-1];
     logic [31:0]    lvl_rd;
     logic [LAW-1:0] lvl_raddr, lvl_waddr;
     logic           lvl_we;
     logic [31:0]    lvl_wdata;
 
-    // ---------------------------------------------------------------- D1 regs
-    logic              t_add, t_red, t_del, t_rep, t_ign, len_ok;
-    logic              side_ok, side_ask, w_hit, n_ge, n_shs_z, e_occ, e_tag_eq, same_slot;
-    logic [SYM_W-1:0]  w_idx;
-    logic [31:0]       n_shs, n_d;
+    // -------------------------------------------------------- DX: decode registers
+    logic              t_add, t_red, t_del, t_ign, t_rep, len_ok;
+    logic              side_ok, w_hit, px_ok_r, n_shs_z, e_occ, e_tag_eq, same_slot;
 
     wire is_a = (r_type == 8'h41), is_f = (r_type == 8'h46), is_e = (r_type == 8'h45),
          is_c = (r_type == 8'h43), is_x = (r_type == 8'h58), is_d = (r_type == 8'h44),
@@ -161,8 +162,46 @@ module mdp_itch_book #(
     wire [31:0] r_px_a  = raw[31:0];       // A/F  bytes 32..35
     wire [31:0] r_px_u  = raw[39:8];       // U    bytes 31..34
 
-    wire [32:0] dd_a = {1'b0, r_px_a} - {1'b0, cfg_base_px};
-    wire [32:0] dd_u = {1'b0, r_px_u} - {1'b0, cfg_base_px};
+    // Price -> level without arithmetic on the message.  lvl_tab[k] = cfg_base_px + k*TICK is kept in flops
+    // (low DW bits plus the carry out of them), so "which level is this price?" is N_LVL short equality
+    // tests plus two shared compares of the upper bits (with and without that carry).  Off-tick prices and
+    // prices outside the window match nothing.  A single adder walks the table continuously; after a change of
+    // cfg_base_px it is valid again within 2*N_LVL cycles (cfg is static while running).
+    logic [DW:0]       lvl_tab [0:N_LVL-1];
+    logic [DW:0]       tab_acc;
+    logic [LVL_W-1:0]  tab_k;
+    logic [31-DW:0]    base_hi, base_hi1;
+    logic              base_top;             // base_hi + 1 would pass 2^32: such levels do not exist
+    always_ff @(posedge clk) begin
+        base_hi  <= cfg_base_px[31:DW];
+        base_hi1 <= cfg_base_px[31:DW] + 1'b1;
+        base_top <= &cfg_base_px[31:DW];
+        if (rst) begin
+            tab_k   <= '0;
+            tab_acc <= {1'b0, cfg_base_px[DW-1:0]};
+        end else begin
+            lvl_tab[tab_k] <= tab_acc;
+            tab_k          <= tab_k + 1'b1;
+            tab_acc        <= (&tab_k) ? {1'b0, cfg_base_px[DW-1:0]} : tab_acc + (DW+1)'(TICK);
+        end
+    end
+
+    // Only A, F and U carry a price that is used; type bit 4 alone tells U (0x55) from A (0x41) and F (0x46).
+    wire [31:0] px_c   = r_type[4] ? r_px_u : r_px_a;
+    wire        px_hi0 = (px_c[31:DW] == base_hi);
+    wire        px_hi1 = (px_c[31:DW] == base_hi1) && !base_top;
+    logic [N_LVL-1:0] px_lo, px_hit;
+    logic             px_ok_c;
+    logic [LVL_W-1:0] lvl_c;                 // meaningful only when px_ok_c
+    for (genvar k = 0; k < N_LVL; k++) begin : g_px
+        assign px_lo[k]  = (px_c[DW-1:0] == lvl_tab[k][DW-1:0]);
+        assign px_hit[k] = px_lo[k] && (lvl_tab[k][DW] ? px_hi1 : px_hi0);
+    end
+    always_comb begin
+        lvl_c = '0;
+        for (int k = 0; k < N_LVL; k++) if (px_lo[k]) lvl_c |= LVL_W'(k);   // low parts all differ: at most one matches
+        px_ok_c = |px_hit;
+    end
 
     logic [N_SYM-1:0] hit_c;
     always_comb begin
@@ -176,8 +215,29 @@ module mdp_itch_book #(
 
     wire [31:0] shs_c = (is_a || is_f) ? r_shs_a : (is_u ? r_shs_u : r_shs_r);
 
+    // Execute / cancel maths on the order-table entry read at accept.  DX only subtracts and assumes the whole
+    // order goes; RD replaces that by the partial result if the subtract did not borrow.  Nothing needs
+    // w_delta / w_nrem / w_nz before WR, so this costs no cycle, and the select no longer sits behind the block
+    // RAM and the carry chain (run 06: that was the worst path at 250 MHz).
+    wire [32:0] rem_diff = {1'b0, oq_rem} - {1'b0, r_shs_r}; // bit 32: shares > remaining
+    logic [31:0] x_diff, x_shs;
+    logic        x_borrow, x_ne;
+    wire         part    = t_red && !x_borrow;                // reduce by x_shs, x_diff stays (may be 0)
     always_ff @(posedge clk) begin
-        if (state == S_D1) begin
+        x_diff   <= rem_diff[31:0];
+        x_borrow <= rem_diff[32];
+        x_shs    <= r_shs_r;
+        x_ne     <= (oq_rem != r_shs_r);                      // same as rem_diff != 0, without its carry chain
+    end
+
+    // work registers
+    logic [SYM_W-1:0] w_sym;
+    logic             w_side, w_sub, w_nz, ph;
+    logic [LVL_W-1:0] w_lvl, q_lvl;
+    logic [31:0]      w_delta, w_nrem, q_shs;
+
+    always_ff @(posedge clk) begin
+        if (state == S_DX) begin
             t_add     <= is_a || is_f;
             t_red     <= is_e || is_c || is_x;
             t_del     <= is_d;
@@ -185,43 +245,14 @@ module mdp_itch_book #(
             t_ign     <= !(is_a || is_f || is_e || is_c || is_x || is_d || is_u);
             len_ok    <= len_c;
             side_ok   <= (r_side == 8'h42) || (r_side == 8'h53);
-            side_ask  <= (r_side == 8'h53);
             w_hit     <= |hit_c;
-            w_idx     <= idx_c;
-            n_shs     <= shs_c;
+            px_ok_r   <= px_ok_c;
             n_shs_z   <= (shs_c == 32'd0);
-            n_d       <= is_u ? dd_u[31:0] : dd_a[31:0];
-            n_ge      <= is_u ? !dd_u[32]  : !dd_a[32];
             e_occ     <= oq_valid;
             e_tag_eq  <= (oq_tag == r_tag1);
             same_slot <= (r_idx1 == r_idx2);
         end
     end
-
-    // ------------------------------------------------------------------- D2
-    // price offset -> level: exact multiples of TICK inside the window only
-    logic [N_LVL-1:0] px_hit;
-    logic             px_ok_c;
-    logic [LVL_W-1:0] lvl_c;
-    always_comb begin
-        for (int k = 0; k < N_LVL; k++)
-            px_hit[k] = n_ge && (n_d[31:DW] == '0) && (n_d[DW-1:0] == DW'(k * TICK));
-        px_ok_c = |px_hit;
-        lvl_c   = '0;
-        for (int k = 0; k < N_LVL; k++) if (px_hit[k]) lvl_c |= LVL_W'(k);
-    end
-
-    wire [32:0] rem_diff  = {1'b0, oq_rem} - {1'b0, n_shs};   // bit 32: shares > remaining
-    wire        exe_all   = t_del || rem_diff[32];
-    wire [31:0] exe_delta = exe_all ? oq_rem : n_shs;
-    wire [31:0] new_rem   = exe_all ? 32'd0 : rem_diff[31:0];
-    wire        new_nz    = !exe_all && (oq_rem != n_shs);    // same as rem_diff != 0, without its carry chain
-
-    // work registers
-    logic [SYM_W-1:0] w_sym;
-    logic             w_side, w_sub, w_nz, px_ok_r, ph;
-    logic [LVL_W-1:0] w_lvl, q_lvl;
-    logic [31:0]      w_delta, w_nrem, q_shs;
 
     // ------------------------------------------------------- final decision (RD)
     logic       dec_drop;
@@ -254,12 +285,9 @@ module mdp_itch_book #(
     end
 
     // ------------------------------------------------- memory address / data
-    always_comb begin
-        if (live)                           ord_raddr = in_idx;
-        else if (state == S_D2 && t_rep)    ord_raddr = r_idx2;   // U: fetch the new slot for the RD check
-        else if (state == S_RD || state == S_WR) ord_raddr = r_idx1;
-        else                                ord_raddr = r_idx1;
-    end
+    // One cycle after accept the port fetches the slot of a replace's new reference for the RD check.  The other
+    // types do not look at ord_q after DX, so no type decode is needed in front of the RAM address.
+    assign ord_raddr = live ? in_idx : r_idx2;
     assign lvl_raddr = {w_sym, w_side, w_lvl};
 
     wire [31:0] new_q = w_sub ? (lvl_rd - w_delta) : (lvl_rd + w_delta);
@@ -315,23 +343,24 @@ module mdp_itch_book #(
     // ------------------------------------------------------------- occupancy
     logic [N_LVL-1:0] mask [0:(1<<(SYM_W+1))-1];
 
-    logic             bid_vld_c, ask_vld_c;
+    // Best bid / ask are prepared in RD as if the touched level were empty (its bit cleared); WR then only has to
+    // choose between that answer and "the touched level itself", using lvl_nz, which arrives late in the cycle.
+    logic [N_LVL-1:0] w_bit, bid_x, ask_x;
+    logic             bid_vld_c, ask_vld_c, bid_above, ask_below;
     logic [LVL_W-1:0] bid_lvl_c, ask_lvl_c;
     always_comb begin
-        bid_vld_c = 1'b0; bid_lvl_c = '0;
-        ask_vld_c = 1'b0; ask_lvl_c = '0;
+        w_bit = N_LVL'(1) << w_lvl;
+        bid_x = mask[{w_sym, 1'b0}] & ~(w_side ? '0 : w_bit);
+        ask_x = mask[{w_sym, 1'b1}] & ~(w_side ? w_bit : '0);
+        bid_vld_c = |bid_x; bid_lvl_c = '0;
+        ask_vld_c = |ask_x; ask_lvl_c = '0;
+        bid_above = 1'b0;   ask_below = 1'b0;
         for (int i = 0; i < N_LVL; i++) begin
-            if (mask[{w_sym, 1'b0}][i]) begin           // highest set bit wins
-                bid_vld_c = 1'b1;
-                bid_lvl_c = LVL_W'(i);
-            end
+            if (bid_x[i]) bid_lvl_c = LVL_W'(i);                       // highest set bit wins
+            if (bid_x[i] && LVL_W'(i) > w_lvl) bid_above = 1'b1;       // a better bid than the touched level
+            if (ask_x[i] && LVL_W'(i) < w_lvl) ask_below = 1'b1;       // a better ask than the touched level
         end
-        for (int i = N_LVL-1; i >= 0; i--) begin
-            if (mask[{w_sym, 1'b1}][i]) begin           // lowest set bit wins
-                ask_vld_c = 1'b1;
-                ask_lvl_c = LVL_W'(i);
-            end
-        end
+        for (int i = N_LVL-1; i >= 0; i--) if (ask_x[i]) ask_lvl_c = LVL_W'(i);   // lowest set bit wins
     end
 
     // ------------------------------------------------ trigger threshold (level domain)
@@ -361,8 +390,34 @@ module mdp_itch_book #(
             thr_step <= thr_step - 4'd1;
         end
     end
-    wire thr_hit = !thr_never && (ask_lvl_c <= thr_lvl);
-    wire cond_c  = cfg_en && ask_vld_c && thr_hit;
+    // "best ask <= threshold" is the same as "some occupied ask level <= threshold", so the trigger is an AND-OR
+    // with a registered mask of the levels at or below the threshold; it does not wait for the priority encode.
+    logic [N_LVL-1:0] thr_mask;
+    always_ff @(posedge clk)
+        for (int k = 0; k < N_LVL; k++) thr_mask[k] <= !thr_never && (LVL_W'(k) <= thr_lvl);
+
+    // RD -> WR registers
+    logic             bx_vld, ax_vld;        // best bid / ask without the touched level
+    logic [LVL_W-1:0] bx_lvl, ax_lvl;
+    logic             b_is_w, a_is_w;        // the touched level is the best one, if it is not empty
+    logic             cond_x, cond_w;        // trigger true without the touched level / because of it
+    always_ff @(posedge clk) begin
+        bx_vld <= bid_vld_c;
+        bx_lvl <= bid_lvl_c;
+        ax_vld <= ask_vld_c;
+        ax_lvl <= ask_lvl_c;
+        b_is_w <= !w_side && !bid_above;
+        a_is_w <=  w_side && !ask_below;
+        cond_x <= cfg_en && (|(ask_x & thr_mask));
+        cond_w <= cfg_en && w_side && thr_mask[w_lvl];
+    end
+
+    // WR: the book after this update
+    wire             bid_vld_n = bx_vld || (lvl_nz && b_is_w);
+    wire             ask_vld_n = ax_vld || (lvl_nz && a_is_w);
+    wire [LVL_W-1:0] bid_lvl_n = (lvl_nz && b_is_w) ? w_lvl : bx_lvl;
+    wire [LVL_W-1:0] ask_lvl_n = (lvl_nz && a_is_w) ? w_lvl : ax_lvl;
+    wire             cond_n    = cond_x || (lvl_nz && cond_w);
 
     logic [N_SYM-1:0] fired;
 
@@ -399,29 +454,18 @@ module mdp_itch_book #(
             end
 
             case (state)
-                S_IDLE: if (accept) state <= S_D1;
+                S_IDLE: if (accept) state <= S_DX;
 
-                S_D1: state <= S_D2;
-
-                S_D2: begin
-                    px_ok_r <= px_ok_c;
-                    if (t_add) begin
-                        w_sym   <= w_idx;
-                        w_side  <= side_ask;
+                S_DX: begin
+                    if (is_a || is_f) begin
+                        w_sym   <= idx_c;
+                        w_side  <= (r_side == 8'h53);
                         w_lvl   <= lvl_c;
-                        w_delta <= n_shs;
+                        w_delta <= r_shs_a;
                         w_sub   <= 1'b0;
-                        w_nrem  <= n_shs;
+                        w_nrem  <= r_shs_a;
                         w_nz    <= 1'b1;
-                    end else if (t_red || t_del) begin
-                        w_sym   <= oq_sym;
-                        w_side  <= oq_side;
-                        w_lvl   <= oq_lvl;
-                        w_delta <= exe_delta;
-                        w_sub   <= 1'b1;
-                        w_nrem  <= new_rem;
-                        w_nz    <= new_nz;
-                    end else begin                              // replace: remove the old order first
+                    end else begin                              // remove the whole order (RD corrects a partial one)
                         w_sym   <= oq_sym;
                         w_side  <= oq_side;
                         w_lvl   <= oq_lvl;
@@ -429,23 +473,26 @@ module mdp_itch_book #(
                         w_sub   <= 1'b1;
                         w_nrem  <= 32'd0;
                         w_nz    <= 1'b0;
-                        q_lvl   <= lvl_c;
-                        q_shs   <= n_shs;
+                    end
+                    q_lvl <= lvl_c;
+                    q_shs <= r_shs_u;
+                    state <= S_RD;
+                end
+
+                S_RD: begin
+                    if (part) begin
+                        w_delta <= x_shs;
+                        w_nrem  <= x_diff;
+                        w_nz    <= x_ne;
                     end
                     if (t_ign) begin
-                        ign_valid <= 1'b1;
-                        state     <= S_IDLE;
+                        ign_valid   <= 1'b1;
+                        state       <= S_IDLE;
                     end else if (!len_ok) begin
                         drop_valid  <= 1'b1;
                         drop_reason <= R_BAD_LEN;
                         state       <= S_IDLE;
-                    end else begin
-                        state <= S_RD;
-                    end
-                end
-
-                S_RD: begin
-                    if (dec_drop) begin
+                    end else if (dec_drop) begin
                         drop_valid  <= 1'b1;
                         drop_reason <= dec_reason;
                         state       <= S_IDLE;
@@ -456,6 +503,15 @@ module mdp_itch_book #(
 
                 S_WR: begin
                     mask[{w_sym, w_side}][w_lvl] <= lvl_nz;
+                    tob_sym      <= 16'(w_sym);
+                    tb_bid_vld_q <= bid_vld_n;
+                    tb_bid_lvl_q <= bid_lvl_n;
+                    tb_ask_vld_q <= ask_vld_n;
+                    tb_ask_lvl_q <= ask_lvl_n;
+                    ord_sym      <= 16'(w_sym);
+                    ord_lvl      <= ask_lvl_n;
+                    ord_qty      <= cfg_qty;
+                    ord_ts       <= raw_ts;
                     if (t_rep && !ph) begin                     // now add the replacement
                         ph      <= 1'b1;
                         w_lvl   <= q_lvl;
@@ -465,29 +521,16 @@ module mdp_itch_book #(
                         w_nz    <= 1'b1;
                         state   <= S_RD;
                     end else begin
-                        ph    <= 1'b0;
-                        state <= S_BT;
+                        ph        <= 1'b0;
+                        tob_valid <= 1'b1;
+                        if (cond_n && !fired[w_sym]) begin
+                            ord_valid    <= 1'b1;
+                            fired[w_sym] <= 1'b1;
+                        end else if (!cond_n) begin
+                            fired[w_sym] <= 1'b0;
+                        end
+                        state <= S_IDLE;
                     end
-                end
-
-                S_BT: begin
-                    tob_valid    <= 1'b1;
-                    tob_sym      <= 16'(w_sym);
-                    tb_bid_vld_q <= bid_vld_c;
-                    tb_bid_lvl_q <= bid_lvl_c;
-                    tb_ask_vld_q <= ask_vld_c;
-                    tb_ask_lvl_q <= ask_lvl_c;
-                    ord_sym      <= 16'(w_sym);
-                    ord_lvl      <= ask_lvl_c;
-                    ord_qty      <= cfg_qty;
-                    ord_ts       <= raw_ts;
-                    if (cond_c && !fired[w_sym]) begin
-                        ord_valid    <= 1'b1;
-                        fired[w_sym] <= 1'b1;
-                    end else if (!cond_c) begin
-                        fired[w_sym] <= 1'b0;
-                    end
-                    state <= accept ? S_D1 : S_IDLE;
                 end
 
                 default: state <= S_IDLE;

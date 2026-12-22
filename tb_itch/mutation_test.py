@@ -11,6 +11,7 @@ mutation -- inspect it).
     python3 tb_itch/mutation_test.py --suite ts-pipe    timestamp path + latency statistics, one clock
     python3 tb_itch/mutation_test.py --suite cdc-pipe   clock-crossing wiring of the whole pipeline (ASYNC=1)
     python3 tb_itch/mutation_test.py -k label-substring
+    -j N runs N mutants at the same time (each works in its own temporary copy)
 A mutant entry's pattern may be a list of (old, new) pairs applied together.
 """
 import argparse
@@ -20,6 +21,8 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 RTL = os.path.join(ROOT, "rtl")
@@ -68,19 +71,23 @@ BOOK_MUTANTS = [
     (BOOK, "(is_u && raw_len == 16'd35)", "(is_u && raw_len == 16'd36)", "U length 36"),
     (BOOK, "end else if (!len_ok) begin", "end else if (1'b0) begin", "wrong length not dropped"),
     (BOOK, "side_ok   <= (r_side == 8'h42) || (r_side == 8'h53);", "side_ok   <= (r_side == 8'h42);", "sell side rejected"),
-    (BOOK, "side_ask  <= (r_side == 8'h53);", "side_ask  <= (r_side == 8'h42);", "side inverted"),
+    (BOOK, "w_side  <= (r_side == 8'h53);", "w_side  <= (r_side == 8'h42);", "side inverted"),
     (BOOK, "hit_c[i] = (r_stk == cfg_watch[64*i +: 64]);", "hit_c[i] = (r_stk[63:8] == cfg_watch[64*i+8 +: 56]);", "stock last byte not compared"),
     (BOOK, "hit_c[i] = (r_stk == cfg_watch[64*i +: 64]);", "hit_c[i] = (r_stk[55:0] == cfg_watch[64*i +: 56]);", "stock first byte not compared"),
     (BOOK, "for (int i = N_SYM-1; i >= 0; i--) if (hit_c[i]) idx_c = SYM_W'(i);", "for (int i = 0; i < N_SYM; i++) if (hit_c[i]) idx_c = SYM_W'(i);", "watchlist: highest index wins"),
     (BOOK, "wire [31:0] shs_c = (is_a || is_f) ? r_shs_a : (is_u ? r_shs_u : r_shs_r);", "wire [31:0] shs_c = (is_a || is_f) ? r_shs_a : (is_u ? r_shs_r : r_shs_r);", "replace shares taken from wrong bytes"),
     (BOOK, "wire [31:0] shs_c = (is_a || is_f) ? r_shs_a : (is_u ? r_shs_u : r_shs_r);", "wire [31:0] shs_c = (is_a || is_f) ? r_shs_a : (is_u ? r_shs_u : r_shs_a);", "execute shares taken from wrong bytes"),
     (BOOK, "n_shs_z   <= (shs_c == 32'd0);", "n_shs_z   <= (shs_c[15:0] == 16'd0);", "zero-share check on low half only"),
-    (BOOK, "n_d       <= is_u ? dd_u[31:0] : dd_a[31:0];", "n_d       <= dd_a[31:0];", "replace price taken from add offset"),
-    (BOOK, "n_ge      <= is_u ? !dd_u[32]  : !dd_a[32];", "n_ge      <= 1'b1;", "px >= base check removed"),
+    (BOOK, "px_c   = r_type[4] ? r_px_u : r_px_a;", "px_c   = r_px_a;", "replace price taken from add offset"),
+    (BOOK, "(px_c[31:DW] == base_hi1) && !base_top;", "(px_c[31:DW] == base_hi1);", "levels past 2^32 exist"),
+    (BOOK, "px_hi0 = (px_c[31:DW] == base_hi);", "px_hi0 = (px_c[31:DW] <= base_hi);", "prices below the window alias into it"),
     # --- price window
-    (BOOK, "(n_d[31:DW] == '0)", "1'b1", "window upper bits ignored"),
-    (BOOK, "(n_d[DW-1:0] == DW'(k * TICK))", "(n_d[DW-1:1] == DW'(k * TICK) >> 1)", "off-tick by one accepted"),
-    (BOOK, "px_ok_r <= px_ok_c;", "px_ok_r <= 1'b1;", "price check bypassed"),
+    (BOOK, "px_hit[k] = px_lo[k] && (lvl_tab[k][DW] ? px_hi1 : px_hi0);", "px_hit[k] = px_lo[k];", "window upper bits ignored"),
+    (BOOK, "px_hit[k] = px_lo[k] && (lvl_tab[k][DW] ? px_hi1 : px_hi0);", "px_hit[k] = px_lo[k] && px_hi0;", "price table: carry into the upper bits ignored"),
+    (BOOK, "px_hit[k] = px_lo[k] && (lvl_tab[k][DW] ? px_hi1 : px_hi0);", "px_hit[k] = px_lo[k] && (px_hi1 || px_hi0);", "price table: carry not checked"),
+    (BOOK, "(&tab_k) ? {1'b0, cfg_base_px[DW-1:0]} : tab_acc", "tab_acc", "price table walk never restarts"),
+    (BOOK, "px_lo[k]  = (px_c[DW-1:0] == lvl_tab[k][DW-1:0]);", "px_lo[k]  = (px_c[DW-1:1] == lvl_tab[k][DW-1:1]);", "off-tick by one accepted"),
+    (BOOK, "px_ok_r   <= px_ok_c;", "px_ok_r   <= 1'b1;", "price check bypassed"),
     # --- order table lookup
     (BOOK, "e_tag_eq  <= (oq_tag == r_tag1);", "e_tag_eq  <= (oq_tag[TAG_W-1:1] == r_tag1[TAG_W-1:1]);", "tag low bit ignored"),
     (BOOK, "e_tag_eq  <= (oq_tag == r_tag1);", "e_tag_eq  <= (oq_tag[31:0] == r_tag1[31:0]);", "tag high bits ignored"),
@@ -89,15 +96,18 @@ BOOK_MUTANTS = [
     (BOOK, "wire        tag_new  = (oq_tag == r_tag2);", "wire        tag_new  = (oq_tag == r_tag1);", "replace: new-slot tag compared with old ref"),
     (BOOK, "wire        occ_new  = oq_valid && !same_slot;", "wire        occ_new  = oq_valid;", "replace into own slot treated as occupied"),
     (BOOK, "same_slot <= (r_idx1 == r_idx2);", "same_slot <= (r_idx1[ORD_AW-1:1] == r_idx2[ORD_AW-1:1]);", "same-slot compare ignores low bit"),
-    (BOOK, "ord_raddr = r_idx2;   // U: fetch", "ord_raddr = r_idx1;   // U: fetch", "replace never reads the new slot"),
+    (BOOK, "assign ord_raddr = live ? in_idx : r_idx2;", "assign ord_raddr = live ? in_idx : r_idx1;", "replace never reads the new slot"),
     # --- drop precedence
     (BOOK, "else if (!w_hit)    begin", "else if (!w_hit && px_ok_r) begin", "NOT_WATCHED loses to BAD_PRICE"),
     (BOOK, "else if (n_shs_z)   begin dec_drop = 1'b1; dec_reason = R_BAD_QTY;     end\n                else if (e_occ)", "else if (n_shs_z && !e_occ) begin dec_drop = 1'b1; dec_reason = R_BAD_QTY;     end\n                else if (e_occ)", "DUP_REF beats BAD_QTY"),
     (BOOK, "if (!hit_old)       begin dec_drop = 1'b1; dec_reason = R_UNK_REF;     end\n            end else begin", "if (1'b0)       begin dec_drop = 1'b1; dec_reason = R_UNK_REF;     end\n            end else begin", "delete of unknown ref accepted"),
     # --- reduce / delete arithmetic
-    (BOOK, "wire        exe_all   = t_del || rem_diff[32];", "wire        exe_all   = t_del;", "over-execution not clamped"),
-    (BOOK, "wire        new_nz    = !exe_all && (oq_rem != n_shs);", "wire        new_nz    = !exe_all;", "fully executed order stays valid"),
-    (BOOK, "w_nrem  <= n_shs;\n                        w_nz    <= 1'b1;\n                    end else if", "w_nrem  <= 32'd0;\n                        w_nz    <= 1'b1;\n                    end else if", "added order stores zero remaining"),
+    (BOOK, "part    = t_red && !x_borrow;", "part    = t_red;", "over-execution not clamped"),
+    (BOOK, "part    = t_red && !x_borrow;", "part    = !x_borrow;", "delete / replace treated as a partial reduce"),
+    (BOOK, "part    = t_red && !x_borrow;", "part    = 1'b0;", "partial execute removes the whole order"),
+    (BOOK, "w_nrem  <= x_diff;", "w_nrem  <= 32'd0;", "partial execute stores zero remaining"),
+    (BOOK, "w_nz    <= x_ne;", "w_nz    <= 1'b1;", "fully executed order stays valid"),
+    (BOOK, "w_nrem  <= r_shs_a;", "w_nrem  <= 32'd0;", "added order stores zero remaining"),
     # --- level RAM / occupancy
     (BOOK, "wire [31:0] new_q = w_sub ? (lvl_rd - w_delta) : (lvl_rd + w_delta);", "wire [31:0] new_q = w_sub ? (lvl_rd + w_delta) : (lvl_rd - w_delta);", "add/subtract swapped"),
     # (Used to be equivalent: negated quantities keep zero / non-zero.  Since the empty test compares lvl_rd with
@@ -111,16 +121,32 @@ BOOK_MUTANTS = [
     # --- replace sequencing
     (BOOK, "w_lvl   <= q_lvl;\n                        w_delta <= q_shs;", "w_lvl   <= w_lvl;\n                        w_delta <= q_shs;", "replacement added at the old level"),
     (BOOK, "w_delta <= q_shs;\n                        w_sub   <= 1'b0;", "w_delta <= oq_rem;\n                        w_sub   <= 1'b0;", "replacement uses wrong share count"),
-    (BOOK, "w_delta <= oq_rem;\n                        w_sub   <= 1'b1;\n                        w_nrem  <= 32'd0;", "w_delta <= n_shs;\n                        w_sub   <= 1'b1;\n                        w_nrem  <= 32'd0;", "replace removes new shares from old level"),
-    # --- best bid/ask, trigger
-    (BOOK, "for (int i = N_LVL-1; i >= 0; i--) begin\n            if (mask[{w_sym, 1'b1}][i]) begin", "for (int i = 0; i < N_LVL; i++) begin\n            if (mask[{w_sym, 1'b1}][i]) begin", "best ask = highest level"),
-    (BOOK, "tb_bid_lvl_q <= bid_lvl_c;", "tb_bid_lvl_q <= ask_lvl_c;", "bid tap shows ask level"),
-    (BOOK, "wire thr_hit = !thr_never && (ask_lvl_c <= thr_lvl);", "wire thr_hit = !thr_never && (ask_lvl_c < thr_lvl);", "trigger: < instead of <="),
+    (BOOK, "w_delta <= oq_rem;", "w_delta <= is_u ? r_shs_u : oq_rem;", "replace removes new shares from old level"),
+    (BOOK, "w_nz    <= 1'b0;", "w_nz    <= 1'b1;", "replaced order stays valid"),
+    (BOOK, "if (t_ign) begin", "if (t_ign && len_ok) begin", "ignored type reported as a drop"),
+    # --- best bid/ask, trigger: prepared without the touched level in RD, selected by lvl_nz in WR
+    (BOOK, "for (int i = N_LVL-1; i >= 0; i--) if (ask_x[i])", "for (int i = 0; i < N_LVL; i++) if (ask_x[i])", "best ask = highest level"),
+    (BOOK, "& ~(w_side ? '0 : w_bit);", ";", "bid: emptied level still counted"),
+    (BOOK, "& ~(w_side ? w_bit : '0);", ";", "ask: emptied level still counted"),
+    (BOOK, "& ~(w_side ? w_bit : '0);", "& ~w_bit;", "bid update hides the ask at the same level"),
+    (BOOK, "LVL_W'(i) > w_lvl) bid_above", "LVL_W'(i) < w_lvl) bid_above", "bid: better/worse level swapped"),
+    (BOOK, "LVL_W'(i) < w_lvl) ask_below", "LVL_W'(i) > w_lvl) ask_below", "ask: better/worse level swapped"),
+    (BOOK, "a_is_w <=  w_side && !ask_below;", "a_is_w <= !ask_below;", "bid update shown as best ask"),
+    (BOOK, "b_is_w <= !w_side && !bid_above;", "b_is_w <= !bid_above;", "ask update shown as best bid"),
+    (BOOK, "ask_vld_n = ax_vld || (lvl_nz && a_is_w);", "ask_vld_n = ax_vld || a_is_w;", "ask valid although its last level emptied"),
+    (BOOK, "ask_lvl_n = (lvl_nz && a_is_w) ? w_lvl : ax_lvl;", "ask_lvl_n = a_is_w ? w_lvl : ax_lvl;", "best ask stays on an emptied level"),
+    (BOOK, "bid_lvl_n = (lvl_nz && b_is_w) ? w_lvl : bx_lvl;", "bid_lvl_n = b_is_w ? w_lvl : bx_lvl;", "best bid stays on an emptied level"),
+    (BOOK, "cond_n    = cond_x || (lvl_nz && cond_w);", "cond_n    = cond_x || cond_w;", "trigger true on an emptied level"),
+    (BOOK, "cond_n    = cond_x || (lvl_nz && cond_w);", "cond_n    = lvl_nz && cond_w;", "trigger ignores the other levels"),
+    (BOOK, "cond_w <= cfg_en && w_side && thr_mask[w_lvl];", "cond_w <= cfg_en && thr_mask[w_lvl];", "bid update can trigger"),
+    (BOOK, "cond_x <= cfg_en && (|(ask_x & thr_mask));", "cond_x <= cfg_en && (|ask_x);", "trigger ignores the threshold"),
+    (BOOK, "tb_bid_lvl_q <= bid_lvl_n;", "tb_bid_lvl_q <= ask_lvl_n;", "bid tap shows ask level"),
+    (BOOK, "(LVL_W'(k) <= thr_lvl);", "(LVL_W'(k) < thr_lvl);", "trigger: < instead of <="),
     (BOOK, "wire               thr_ok   = (32'(thr_cand) * 32'(TICK) <= thr_diff_q);", "wire               thr_ok   = (32'(thr_cand) * 32'(TICK) < thr_diff_q);", "threshold search off by one"),
     (BOOK, "thr_never <= !thr_ge_q;", "thr_never <= 1'b0;", "threshold below window not handled"),
-    (BOOK, "if (cond_c && !fired[w_sym]) begin", "if (cond_c) begin", "fire on every update (no edge arming)"),
-    (BOOK, "ord_lvl      <= ask_lvl_c;", "ord_lvl      <= bid_lvl_c;", "order priced at best bid"),
-    (BOOK, "state <= accept ? S_D1 : S_IDLE;", "state <= S_IDLE;", "overlapped accept in BT lost"),
+    (BOOK, "if (cond_n && !fired[w_sym]) begin", "if (cond_n) begin", "fire on every update (no edge arming)"),
+    (BOOK, "ord_lvl      <= ask_lvl_n;", "ord_lvl      <= bid_lvl_n;", "order priced at best bid"),
+    (BOOK, "if (t_rep && !ph) begin", "if (t_rep && !ph && !lvl_nz) begin", "replace stops half way when the old level stays"),
 ]
 
 
@@ -210,16 +236,10 @@ SUITES = {
 TIMEOUT_S = int(os.environ.get("MUTATION_TIMEOUT", "400"))
 
 
-def run(suite):
-    for d in os.listdir(TB):
-        if d.startswith("sim_build"):
-            shutil.rmtree(os.path.join(TB, d), ignore_errors=True)
-    p = os.path.join(TB, "results.xml")
-    if os.path.exists(p):
-        os.remove(p)
+def run(suite, tb):
     env = dict(os.environ, ITCH_SEEDS="1,2", ITCH_FRAMES="800")
     cmd = ["make"] + SUITES[suite][1]
-    proc = subprocess.Popen(cmd, cwd=TB, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
+    proc = subprocess.Popen(cmd, cwd=tb, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
                             start_new_session=True)
     try:
         out, _ = proc.communicate(timeout=TIMEOUT_S)
@@ -236,49 +256,56 @@ def run(suite):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("-k", default="")
+    ap.add_argument("-j", type=int, default=1, help="mutants to run at the same time")
     ap.add_argument("--suite", choices=tuple(SUITES), default="framer")
     a = ap.parse_args()
     MUTANTS, _, strict = SUITES[a.suite]
     backup = {f: open(os.path.join(RTL, f)).read() for f in os.listdir(RTL) if f.endswith(".sv")}
-    killed, survived = [], []
-    try:
-        for mut in MUTANTS:
-            fname, old, new, label = mut if len(mut) == 4 else (mut[0], mut[1], None, mut[2])
-            if a.k not in label:
-                continue
-            src = backup[fname]
-            pairs = old if isinstance(old, list) else [(old, new)]
-            bad = [o for o, _ in pairs if (src.count(o) != 1 if strict else o not in src)]
-            if bad:
-                print(f"[SKIP ] {label}: pattern {'not found' if strict is False else 'not found exactly once'} in {fname}: {bad[0][:60]!r}")
-                continue
-            mutated = src
-            for o, n in pairs:
-                mutated = mutated.replace(o, n, 1)
-            with open(os.path.join(RTL, fname), "w") as f:
-                f.write(mutated)
-            res, err = run(a.suite)
-            with open(os.path.join(RTL, fname), "w") as f:
-                f.write(src)
+    killed, survived, broken = [], [], 0
+    jobs = []
+    for mut in MUTANTS:
+        fname, old, new, label = mut if len(mut) == 4 else (mut[0], mut[1], None, mut[2])
+        if a.k not in label:
+            continue
+        src = backup[fname]
+        pairs = old if isinstance(old, list) else [(old, new)]
+        bad = [o for o, _ in pairs if (src.count(o) != 1 if strict else o not in src)]
+        if bad:
+            print(f"[SKIP ] {label}: pattern {'not found' if strict is False else 'not found exactly once'} in {fname}: {bad[0][:60]!r}")
+            broken += 1
+            continue
+        for o, n in pairs:
+            src = src.replace(o, n, 1)
+        jobs.append((label, fname, src))
+
+    def one(job):
+        """Build and run one mutant in its own copy of rtl/, model/ and tb_itch/; the repository is never modified."""
+        label, fname, text = job
+        with tempfile.TemporaryDirectory(prefix="mut_") as d:
+            for sub in ("rtl", "model", "tb_itch"):
+                shutil.copytree(os.path.join(ROOT, sub), os.path.join(d, sub),
+                                ignore=shutil.ignore_patterns("sim_build*", "__pycache__", "results.xml"))
+            with open(os.path.join(d, "rtl", fname), "w") as f:
+                f.write(text)
+            return label, run(a.suite, os.path.join(d, "tb_itch"))
+
+    with ThreadPoolExecutor(max_workers=max(1, a.j)) as pool:
+        for fut in as_completed([pool.submit(one, j) for j in jobs]):
+            label, (res, err) = fut.result()
             if res is None:
-                print(f"[ERROR] {label}: simulation did not complete\n{err}")
-                continue
-            total, passed, failed = res
-            if failed:
+                broken += 1
+                print(f"[ERROR] {label}: simulation did not complete\n{err}", flush=True)
+            elif res[2]:
                 killed.append(label)
-                print(f"[KILLED]   {label}  ({failed}/{total} tests failed)")
+                print(f"[KILLED]   {label}  ({res[2]}/{res[0]} tests failed)", flush=True)
             else:
                 survived.append(label)
-                print(f"[SURVIVED] {label}")
-    finally:
-        for f, s in backup.items():
-            with open(os.path.join(RTL, f), "w") as fh:
-                fh.write(s)
+                print(f"[SURVIVED] {label}", flush=True)
     real = [m for m in survived if "(equivalent)" not in m]
     equiv = [m for m in survived if "(equivalent)" in m]
-    print(f"\n{len(killed)} killed, {len(real)} survived, {len(equiv)} equivalent (cannot be killed), "
+    print(f"\n{broken} not run (pattern or build problem); {len(killed)} killed, {len(real)} survived, {len(equiv)} equivalent (cannot be killed), "
           f"of {len(killed) + len(survived)} mutants")
-    return 1 if real else 0
+    return 1 if real or broken else 0
 
 
 if __name__ == "__main__":
