@@ -8,6 +8,8 @@ frame stream the testbench checks, in order:
   * the hardware timestamp that accompanies each message: it must equal the clock value in the
     cycle in which the beat holding the message's last byte was presented (the testbench drives
     `ts_now` with a free-running cycle count, so the expected value is known exactly)
+  * fixed latency: every message, in every test, is on m_* in the cycle right after the one in which
+    the beat holding its last byte was presented
 Frames are driven with random idle cycles between beats and between frames, and
 back to back, with partial tkeep on the last beat.
 """
@@ -30,6 +32,7 @@ TS_MASK = (1 << TS_W) - 1
 def now_ps():
     return int(round(cocotb.utils.get_sim_time("ps")))
 MAXB = 40
+FIXED_LATENCY = 1                        # cycles from the last byte's beat to m_valid, for every message
 
 
 class Env:
@@ -43,6 +46,7 @@ class Env:
         self._ts_task = None
         self.t0 = 0
         self.tss = []                        # m_ts as seen on m_*
+        self.seen = []                       # cycle (same count as ts_now) in which each message was on m_*
         self.beat_ts = []                    # per frame: ts_now value in the cycle each beat was presented
 
     async def _ts_counter(self):
@@ -58,6 +62,7 @@ class Env:
             self.cfg = cfg
         self.msgs.clear()
         self.tss.clear()
+        self.seen.clear()
         self.beat_ts.clear()
         for k in self.ev:
             self.ev[k] = 0
@@ -93,6 +98,8 @@ class Env:
                 data = int(d.m_data.value).to_bytes(40, "big")
                 self.msgs.append((ln, data[:min(ln, MAXB)]))
                 self.tss.append(int(d.m_ts.value))
+                # sampled at the edge that ENDS the cycle in which m_valid was high
+                self.seen.append(((now_ps() - self.t0) // PERIOD_PS - 1) & TS_MASK)
             for k in self.ev:
                 if int(getattr(d, "ev_" + k).value):
                     self.ev[k] += 1
@@ -150,6 +157,9 @@ class Env:
             exp = self.beat_ts[fno][off // 8]
             assert got == exp, (f"message #{i} (frame {fno}, last byte at offset {off}, beat {off // 8}): "
                                 f"timestamp {got}, expected {exp}")
+            lat = (self.seen[i] - exp) & TS_MASK
+            assert lat == FIXED_LATENCY, (f"message #{i} (frame {fno}, last byte in lane {off % 8} of beat {off // 8}): "
+                                          f"presented {lat} cycles after its last byte, expected {FIXED_LATENCY}")
 
 
 def pad(f):
@@ -286,4 +296,114 @@ async def test_latency(dut):
         lat = round((t_seen - t_cap) / PERIOD_PS) - 1
         results[start_lane] = lat
     dut._log.info(f"cycles after capture of the last byte's beat, by start lane of the 38-byte block: {results}")
-    assert max(results.values()) <= 2, results
+    assert len(results) == 8 and set(results.values()) == {FIXED_LATENCY}, results
+
+
+@cocotb.test()
+async def test_fixed_latency_all_lanes(dut):
+    """One single cycle count from a message's last byte to m_valid: all 8 start lanes, every body
+    length 12..48 (so every end lane too), and every kind of continuation: frame ends with the
+    message, another message follows, or idle cycles follow in the middle of the frame."""
+    env = Env(dut)
+    await env.start()
+    cfg = env.cfg
+    model = I.Model(cfg)
+    seq, frames, seen_cases = 1, 0, set()
+
+    async def beat(b, last):
+        n = len(b)
+        dut.s_tdata.value = int.from_bytes(b + bytes(8 - n), "little")
+        dut.s_tkeep.value = (1 << n) - 1
+        dut.s_tvalid.value = 1
+        dut.s_tlast.value = int(last)
+        t = ((now_ps() - env.t0) // PERIOD_PS) & TS_MASK
+        await RisingEdge(dut.clk)
+        return t
+
+    async def idle(n):
+        dut.s_tvalid.value = 0
+        dut.s_tlast.value = 0
+        for _ in range(n):
+            await RisingEdge(dut.clk)
+
+    cases = []                                                      # (start lane, end lane, mode) per checked message
+    for padlen in range(12, 20):
+        for ln in range(12, 49):
+            for mode in ("end", "next", "stall"):
+                msgs = [I.pack_other(ord("S"), padlen), I.pack_other(ord("R"), ln)]
+                if mode != "end":
+                    msgs.append(I.pack_other(ord("S"), 25))
+                f = I.build_frame(msgs, cfg, seq)
+                seq += len(msgs)
+                frames += 1
+                model.process_frame(f)
+                last_off = 62 + 2 + padlen + 2 + ln - 1
+                beats = [f[i:i + 8] for i in range(0, len(f), 8)]
+                bts = []
+                for i, b in enumerate(beats):
+                    bts.append(await beat(b, i == len(beats) - 1))
+                    if mode == "stall" and i == last_off // 8:
+                        await idle(5)                               # nothing may wait for the next beat
+                env.beat_ts.append(bts)
+                await idle(0 if mode == "next" else 2)
+                cases.append((len(env.beat_ts) - 1, last_off, (62 + 2 + padlen) % 8, mode))
+    await idle(20)
+    env.check(model)                                                # data, stamps and the fixed latency of every message
+    at = {pos: i for i, pos in enumerate(model.emit_pos)}
+    by_lane = {}
+    for fno, off, lane, mode in cases:
+        i = at[(fno, off)]
+        by_lane.setdefault(lane, set()).add(env.seen[i] - env.beat_ts[fno][off // 8])
+        seen_cases.add((lane, off % 8, mode))
+    dut._log.info(f"cycles from last byte to m_valid, by start lane: { {k: sorted(v) for k, v in sorted(by_lane.items())} }")
+    assert set(by_lane) == set(range(8)), "not every start lane was exercised"
+    assert len(seen_cases) == 8 * 8 * 3, "not every start lane x end lane x continuation was exercised"
+    assert len(set().union(*by_lane.values())) == 1, f"latency depends on the start lane: {by_lane}"
+
+
+@cocotb.test()
+async def test_long_messages(dut):
+    """Bodies far longer than the 40 bytes that are kept: later words must not overwrite the first ones."""
+    env = Env(dut)
+    await env.start()
+    cfg = env.cfg
+    rng = random.Random(4)
+    model = I.Model(cfg)
+    seq = 1
+    for padlen in range(12, 20):                                    # all start lanes
+        for ln in (41, 63, 64, 65, 72, 80, 100, 129, 200, 700):
+            body = bytes([ord("S")]) + bytes(rng.randrange(256) for _ in range(ln - 1))
+            f = I.build_frame([I.pack_other(ord("S"), padlen), body, I.pack_other(ord("R"), 25)], cfg, seq)
+            seq += 3
+            model.process_frame(f)
+            await env.send_frame(f, rng, idle_in_frame=0.05)
+    await env.drain()
+    env.check(model)
+    assert max(n for n, _ in env.msgs) == 700
+
+
+@cocotb.test()
+async def test_duplicate_short_first_block(dut):
+    """A 12..16-byte first block ends in beat 9, the very cycle in which the new duplicate count is being
+    stored.  It must be judged by ITS packet's sequence number, not by the previous packet's count."""
+    env = Env(dut)
+    await env.start()
+    cfg = env.cfg
+    rng = random.Random(3)
+    model = I.Model(cfg)
+    for ln in range(12, 20):
+        base = int(model.st["msgs"]) + 1
+        m = [I.pack_other(ord("S"), ln) for _ in range(4)]
+        for seq, ms in ((base, m[:3]),                              # new
+                        (base, m[:1]),                              # duplicate after a new packet
+                        (base, m[:3]),                              # all duplicates
+                        (base + 3, m[:1]),                          # new after duplicates (stale count = 3)
+                        (base + 2, m[:4]),                          # two duplicates, then two new
+                        (base + 6, m[:1])):                         # new again
+            for idle in (0.0,):
+                f = I.build_frame(ms, cfg, seq)
+                model.process_frame(f)
+                await env.send_frame(f, rng, gap_choices=(0, 1, 2), idle_in_frame=idle)
+    await env.drain()
+    env.check(model)
+    assert env.ev["dup"] == 8 * 6 and env.ev["gap"] == 0, env.ev

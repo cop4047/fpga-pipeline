@@ -93,9 +93,9 @@ How it works:
 - A small tracker follows the 2-byte length prefixes. It keeps one number, the distance
   to the end of the newest block (which is also the start of the next), reads each length
   with an 8:1 byte mux, and so finds every block boundary one beat at a time.
-- Two `mdp_itch_unit` blocks take turns. Each rotates the 16-byte window of
-  {previous beat, current beat} by the block's start lane, so message bytes land in fixed
-  word positions as the beats arrive. No byte-by-byte insertion network is needed.
+- Two `mdp_itch_unit` blocks take turns. Each rotates the current beat by the block's start
+  lane, which puts every byte in its final lane, and writes it straight into the word it belongs
+  to: the word in progress or the next one. All bytes are stored one cycle after their beat.
 - A block is only reported when the tracker sees its last byte arrive. A truncated block
   therefore never completes and is dropped at the end of the frame.
 - Sequence handling: a 64-bit expected-sequence register, a two-stage compare after beat 7,
@@ -105,16 +105,19 @@ Checks (all against `model/itch50.py`):
 
 | Check | Result |
 |---|---|
-| Messages (length + first 40 bytes) and 7 counters, 3 directed + random tests | pass |
+| Messages (length + first 40 bytes) and 7 counters, 6 directed + random tests | pass |
 | Random traffic: 12,000 frames back to back with no idle cycles; 6,000 frames with heavy idle (30% of cycles) | pass |
-| Mutation testing: 17 injected framer bugs | 16 killed; 1 equivalent (documented in `tb_itch/mutation_test.py`) |
+| Mutation testing: 23 injected framer bugs | 22 killed; 1 equivalent (documented in `tb_itch/mutation_test.py`) |
 | Verilator `-Wall` | clean |
 
-Added latency: the message is presented **1 to 2 cycles after the beat that holds its last
-byte**, depending on its start lane (1 cycle for start lanes 3, 4 and 5, otherwise 2). Part of
-that is the realignment (a word completes one beat after the beat that starts it) and part is
-the flush cycle after `tlast`. This will be reported in the full-pipeline latency once step 3
-connects the framer to the book.
+Added latency: the message is presented **exactly 1 cycle after the beat that holds its last
+byte**, for every start lane, message length and following traffic (`test_fixed_latency_all_lanes`,
+and checked for every message of the random tests). An earlier version took 1 cycle for start lanes
+3, 4 and 5 and 2 otherwise, because a word was only written once the beat after it had arrived.
+
+One consequence: a 12 to 16-byte first block now ends in beat 9, the cycle in which the duplicate
+count for its packet is still being stored, so block 0 uses the registered `seq < expected`
+comparison directly (`test_duplicate_short_first_block`).
 
 Not yet done: timing (Vivado) for the framer, and any claim about its Fmax or area.
 
@@ -156,15 +159,14 @@ Results (simulation, Icarus + cocotb, bit-exact against `model/itch50.py`):
 |---|---|
 | Full-pipeline tests | 11 tests: directed trigger / drops / replace / width and boundary cases / base near 2^32 / duplicate watchlist names / threshold sweep / latency / burst and overload, plus constrained-random (3 seeds x 1,500 frames, about 24 k messages, 8 drop reasons all exercised) |
 | Scoreboards | top-of-book events, drop reasons in order, exact bytes of every order frame, 12 counters |
-| Mutation testing, book | 50 injected bugs: 49 killed, 1 equivalent (level quantity stored negated) |
-| Mutation testing, framer | 17 bugs: 16 killed, 1 equivalent |
+| Mutation testing, book | 53 injected bugs: 53 killed |
+| Mutation testing, framer | 23 bugs: 22 killed, 1 equivalent |
 | Verilator `-Wall` | clean |
 | Yosys xc7 estimate (whole ITCH design) | about 4,300 LUT, 3,000 FF, 3 x RAMB36 + 1 x RAMB18, 116 distributed-RAM cells (estimate only) |
-| **Tick-to-trade, idle pipeline (simulated)** | **7 to 8 cycles = 44.8 to 51.2 ns at 156.25 MHz (35 to 40 ns at 200 MHz)**, depending on the byte lane where the Add message starts |
+| **Tick-to-trade, idle pipeline (simulated)** | **7 cycles = 44.8 ns at 156.25 MHz (35 ns at 200 MHz)**, for every byte lane where the Add message can start |
 
-Where the cycles go (best case): the framer presents the message in the cycle after the last byte is captured
-(+0 to +1), the book takes 6 cycles from accept to the order request, and the transmitter launches the first
-beat one cycle after that. For comparison, ITCH-lite took 5 cycles. The 2 to 3 extra cycles are the price of a
+Where the cycles go: the framer presents the message in the cycle after the last byte is captured, the book takes 6 cycles from accept to the order request, and the transmitter launches the first
+beat one cycle after that. For comparison, ITCH-lite took 5 cycles. The 2 extra cycles are the price of a
 real protocol (variable-length unaligned messages, 64-bit references with tag compare, a price-to-level
 conversion that must be exact). Merging D1/D2/RD where timing allows is the obvious next optimisation; it is
 deliberately not done yet because it needs Vivado feedback.

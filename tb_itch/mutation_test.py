@@ -39,14 +39,20 @@ FRAMER_MUTANTS = [
     ("mdp_itch_frame.sv", "== cfg_session[31:0]);", "== cfg_session[31:0] || 1'b1);", "session low check removed"),
     ("mdp_itch_frame.sv", "(!s_tlast || s_tkeep[5])", "(!s_tlast || s_tkeep[6])", "62-byte minimum off by one"),
     ("mdp_itch_frame.sv", "if (end_ev)   endu_q <= !endu_q;", "if (1'b0)   endu_q <= !endu_q;", "end unit never alternates"),
-    ("mdp_itch_unit.sv", "if (widx == 3'd2) msg[191:128] <= word;", "if (widx == 3'd2) msg[191:128] <= 64'd0;", "word 2 not stored"),
-    ("mdp_itch_unit.sv", "wire         fin  = last && (end_seen || end_ev);", "wire         fin  = last;", "completion ignores end event"),
-    ("mdp_itch_unit.sv", "if ({1'b0, blk} < skip)", "if ({1'b0, blk} <= skip)", "duplicate boundary"),
+    ("mdp_itch_unit.sv", "for (int w = 0; w < 5; w++) begin", "for (int w = 0; w < 4; w++) begin", "word 4 not stored"),
+    ("mdp_itch_unit.sv", "(4'(i) + {1'b0, r}) >= 4'd8;", "(4'(i) + {1'b0, r}) > 4'd8;", "lane-0 byte put in the wrong word"),
+    ("mdp_itch_unit.sv", "if (widx == 3'd0 && !wrap[i]) msg", "if (1'b0) msg", "bytes of the length-prefix beat lost"),
+    ("mdp_itch_unit.sv", "if (widx + 3'd1 == 3'(w) && !wrap[i] && w != 0)", "if (widx + 3'd1 == 3'(w) && !wrap[i] && w != 0 && !end_ev)", "last beat's next-word bytes not written"),
+    ("mdp_itch_unit.sv", "if (widx != 3'd5) widx", "if (1'b1) widx", "word index wraps on long messages"),
+    ("mdp_itch_unit.sv", "wire wr  = tick && active && !skip1;", "wire wr  = tick && active;", "skip tick ignored"),
+    ("mdp_itch_unit.sv", "skip_new ? skip_any : ({1'b0, blk} < skip)", "({1'b0, blk} < skip)", "short first block judged by the previous packet's count"),
+    ("mdp_itch_unit.sv", "({1'b0, blk} < skip)", "({1'b0, blk} <= skip)", "duplicate boundary"),
     # Equivalent mutant (documented): every block load overwrites the unit and an end event only
     # fires for a block in flight, so a stale active unit can never complete.  `clear` is kept as
     # defence in depth.  Run with -k "not cleared" to see it survive.
     ("mdp_itch_unit.sv", "if (clear) active <= 1'b0;", "if (1'b0) active <= 1'b0;", "unit not cleared at frame end (equivalent)"),
-    ("mdp_itch_frame.sv", "wire         tick = s_tvalid | flush_q;", "wire         tick = s_tvalid;", "no flush tick"),
+    ("mdp_itch_frame.sv", "wire         tick = s_tvalid;", "wire         tick = 1'b1;", "idle cycles taken as beats"),
+    ("mdp_itch_frame.sv", "assign m_valid = d0_msg | d1_msg;", "logic mv0; always_ff @(posedge clk) mv0 <= d0_msg; assign m_valid = mv0 | d1_msg;", "one unit presents a cycle late"),
 ]
 
 
@@ -96,7 +102,8 @@ BOOK_MUTANTS = [
     (BOOK, "wire [31:0] new_q = w_sub ? (lvl_rd - w_delta) : (lvl_rd + w_delta);", "wire [31:0] new_q = w_sub ? (lvl_rd + w_delta) : (lvl_rd - w_delta);", "add/subtract swapped"),
     # (Used to be equivalent: negated quantities keep zero / non-zero.  Since the empty test compares lvl_rd with
     # +/-delta directly, stored values must be the true ones, so this is now caught.)
-    (BOOK, "wire        sub_nz = (lvl_rd != w_delta);", "wire        sub_nz = (lvl_rd[15:0] != w_delta[15:0]);", "occupancy bit from low half"),
+    (BOOK, "wire        sub_nz = (lvl_rd != w_delta);", "wire        sub_nz = (lvl_rd[15:0] != w_delta[15:0]);", "occupancy bit from low half (remove)"),
+    (BOOK, "wire        add_nz = ((lvl_rd ^ w_delta) != {lvl_rd[30:0] | w_delta[30:0], 1'b0});", "wire        add_nz = ((lvl_rd[15:0] ^ w_delta[15:0]) != {lvl_rd[14:0] | w_delta[14:0], 1'b0});", "occupancy bit from low half (add)"),
     (BOOK, "wire        lvl_nz = w_sub ? sub_nz : add_nz;", "wire        lvl_nz = sub_nz;", "empty test for add uses the subtract form"),
     (BOOK, "wire        lvl_nz = w_sub ? sub_nz : add_nz;", "wire        lvl_nz = w_sub ? add_nz : sub_nz;", "empty test sign swapped"),
     (BOOK, "wire              lvl_wr_en   = init_busy | lvl_we;", "wire              lvl_wr_en   = lvl_we;", "level RAM not cleared after reset"),
@@ -153,11 +160,8 @@ FIFO_MUTANTS = [
 FRAME = "mdp_itch_frame.sv"
 UNIT = "mdp_itch_unit.sv"
 TS_FRAMER_MUTANTS = [
-    (UNIT, "if (end_ev) o_ts <= ts_in;", "if (load) o_ts <= ts_in;", "stamped when the block starts"),
-    (UNIT, "if (end_ev) o_ts <= ts_in;", "if (done_msg) o_ts <= ts_in;", "stamped after the message is presented"),
-    # Equivalent: the block tracker raises end_ev once per block, so a second end event (the only case where
-    # "restamp" differs) cannot occur.
-    (UNIT, "if (end_ev) o_ts <= ts_in;", "if (end_ev && !end_seen) o_ts <= ts_in;", "second end event does not restamp (equivalent)"),
+    (UNIT, "                o_ts     <= ts_in;\n", "                o_ts     <= o_ts;\n            end\n            if (load) begin\n                o_ts     <= ts_in;\n            end\n            if (end_ev) begin\n", "stamped when the block starts"),
+    (UNIT, "                o_ts     <= ts_in;\n", "                o_ts     <= ts_in + TS_W'(1);\n", "stamped after the message is presented"),
     (FRAME, "assign m_ts    = d1_msg ? ts1 : ts0;", "assign m_ts    = ts0;", "always unit 0's stamp"),
     (FRAME, ".end_ev(end_ev && !endu_q), .ts_in(ts_now)", ".end_ev(end_ev && !endu_q), .ts_in(ts_now - TS_W'(1))", "unit 0 stamp one cycle early"),
     (FRAME, ".end_ev(end_ev && endu_q), .ts_in(ts_now)", ".end_ev(end_ev && endu_q), .ts_in('0)", "unit 1 stamp lost"),

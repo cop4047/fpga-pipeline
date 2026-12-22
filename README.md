@@ -41,11 +41,11 @@ Protocol rules and design decisions: [docs/ITCH50.md](docs/ITCH50.md).
 
 | | |
 |---|---|
-| Tick-to-trade (RTL simulation, idle pipeline) | **7 to 8 cycles = 44.8 to 51.2 ns at 156.25 MHz** (35 to 40 ns at 200 MHz), depending on the byte lane where the message starts. Measured from the clock edge where the triggering message's last byte is on `s_axis` to the launch of the order on `m_axis`. Excludes MAC, PCS and PHY. |
+| Tick-to-trade (RTL simulation, idle pipeline) | **7 cycles = 44.8 ns at 156.25 MHz** (35 ns at 200 MHz), the same for all 8 byte lanes a message can start in. Measured from the clock edge where the triggering message's last byte is on `s_axis` to the launch of the order on `m_axis`. Excludes MAC, PCS and PHY. |
 | With a separate core clock (`ASYNC_CORE=1`, 250 MHz) | 10 to 12 cycles = 64 to 77 ns. The two crossings cost about 20 to 25 ns. Core clocks slower than the network clock queue messages, so latency there includes waiting (see [docs/PTP_CDC.md](docs/PTP_CDC.md)). |
 | Hardware timestamps | 64-bit RTC (32.32 ns format) in the network domain; every message is stamped when its last byte arrives and the stamp travels with the message into the order. In simulation, the latency the design reports for every order equals the simulator's own timeline, in both clock configurations. |
-| Regression | RTC 5/5, async FIFO 5/5, pipeline 14/14 in both clock configurations, framer 4/4. Constrained-random traffic checked bit-exactly against the Python model (top of book, drop reasons, order bytes, counters). |
-| Mutation testing | Framer 16/16 non-equivalent bugs caught (17 injected); book 49/49 (50 injected); timestamp, clock and CDC additions 43/43 (45 injected). Each equivalent mutant is explained in the script. |
+| Regression | RTC 5/5, async FIFO 5/5, pipeline 14/14 in both clock configurations, framer 7/7. Constrained-random traffic checked bit-exactly against the Python model (top of book, drop reasons, order bytes, counters). |
+| Mutation testing | Framer 22/22 non-equivalent bugs caught (23 injected); book 53/53; timestamp, clock and CDC additions 43/43 (44 injected). Each equivalent mutant is explained in the script. |
 | Lint | Verilator `-Wall` clean |
 | Vivado timing (post-route, out-of-context, `xc7k70tfbg676-2`, one clock) | WNS **+0.215 ns at 200 MHz, +0.024 ns at 222 MHz**, -0.249 ns at 250 MHz, -0.799 ns at 286 MHz (one run each). Placement noise is about ±0.5 ns at the failing targets and +0.024 ns is inside it, so read this as "about 222 MHz". Full history, with the change behind each run and the limiting path: [docs/TIMING_LOG.md](docs/TIMING_LOG.md). |
 | Vivado utilisation (156.25 MHz run) | 4,036 LUTs (3,608 logic + 428 LUTRAM; 9.8 % of the device), 3,376 FF, 3 RAMB36 + 1 RAMB18, 0 DSP. Book: 1,755 LUTs. |
@@ -102,7 +102,7 @@ make itch-lint            # Verilator -Wall on the ITCH design (both clock confi
 make ptp-sim              # clock + async FIFO unit tests, then the pipeline with one and two clocks, ~6 min
 make itch-pipe ASYNC=1 CORE_PERIOD_PS=4000    # pipeline with a 250 MHz core clock
 make ptp-mutation         # inject bugs into clock / FIFO / timestamp path / CDC wiring
-make itch-mutation        # framer: inject 17 bugs, ~3 min
+make itch-mutation        # framer: inject 23 bugs, ~3 min
 make itch-book-mutation   # book: inject 50 bugs, ~12 min
 make itch-yosys           # open-source resource estimate
 make sim lint mutation    # the same for the earlier ITCH-lite design

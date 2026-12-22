@@ -103,12 +103,12 @@ pointer does not (mutation `write pointer crosses in BINARY`). Synthesis never s
 |---|---|---|---|
 | RTC (`rtc`) | 8 | 8 | 0 |
 | Async FIFO (`fifo`) | 13 | 13 | 0 |
-| Framer stamps (`ts-framer`) | 6 | 5 | 1 |
+| Framer stamps (`ts-framer`) | 5 | 5 | 0 |
 | Pipeline stamps and statistics (`ts-pipe`) | 13 | 12 | 1 |
 | CDC wiring (`cdc-pipe`) | 5 | 5 | 0 |
-| **Total** | **45** | **43** | **2** |
+| **Total** | **44** | **43** | **1** |
 
-The two equivalent mutants are unobservable by construction: a second end event cannot reach a unit (the tracker raises one per block), and a latency above 2^32 units (0.5 s) cannot occur, so the upper 8 bits of the latency sum are always zero. Both are marked `(equivalent)` in `tb_itch/mutation_test.py`. One survivor in the first run was a script bug (a mutant pattern with the wrong indentation, so it never ran); fixed and re-run, and it is caught.
+The equivalent mutant is unobservable by construction: a latency above 2^32 units (0.5 s) cannot occur, so the upper 8 bits of the latency sum are always zero. It is marked `(equivalent)` in `tb_itch/mutation_test.py`. One survivor in the first run was a script bug (a mutant pattern with the wrong indentation, so it never ran); fixed and re-run, and it is caught.
 
 ## 6. Results (simulated)
 
@@ -118,7 +118,7 @@ The two equivalent mutants are unobservable by construction: a second end event 
 | RTC servo test | a 58 ns uncorrected drift is held to under 0.001 ns over the last 200 updates |
 | Async FIFO crossing delay | empty flag falls 2.06 to 3.19 read cycles after the write edge |
 | FIFO random traffic | 7 clock pairs, about 2,500 words each, every dropped word reported, none lost silently |
-| Tick-to-trade, one clock | 44.8 ns best, 51.2 ns worst (7 to 8 cycles) |
+| Tick-to-trade, one clock | 44.8 ns (7 cycles) for every start lane |
 | Tick-to-trade, two clocks (core 250 MHz) | 70.4 ns best, 76.8 ns worst |
 | Cost of CDC | about +20 to +25 ns (two crossings) |
 | Yosys estimate, one clock | about 4,630 LUT, 3,600 FF, 4 block RAMs |

@@ -504,6 +504,10 @@ async def test_directed_edges(dut):
         I.pack_add(15, B, 100, A0, base + 10 * tick),                    # equal size at the same level
         I.pack_add(16, B, 0xC0000000, A0, base + 11 * tick),
         I.pack_add(17, B, 0x40000000, A0, base + 11 * tick),             # total wraps to 0
+        # a removal that leaves 65536: level and size agree in their low 16 bits but the level is NOT empty
+        I.pack_add(18, B, 65536, A0, base + 12 * tick),
+        I.pack_add(19, B, 100, A0, base + 12 * tick),
+        I.pack_delete(19), I.pack_delete(18),
         I.pack_exec(10, 65536),
         I.pack_exec(13, 0xFFFFFFFF),
         I.pack_exec(11, 0x80000000), I.pack_exec(12, 1),
@@ -612,7 +616,7 @@ async def test_latency(dut):
 
     Definition: clock edge that captures the LAST beat of the market-data frame -> clock edge
     at which the FIRST beat of the order frame is launched on the output register.  Measured
-    for an Add whose message ends in each byte lane, because the framer's cost depends on it.
+    for an Add that starts in each byte lane; the framer's cost must not depend on it.
     """
     env = Env(dut)
     probes = {
@@ -645,6 +649,8 @@ async def test_latency(dut):
     dut._log.info(f"stage last-seen for lane {min(lat, key=lat.get)} (best): {results[min(lat, key=lat.get)][1]}")
     dut._log.info(f"stage last-seen for lane {max(lat, key=lat.get)} (worst): {results[max(lat, key=lat.get)][1]}")
     best, worst = min(lat.values()), max(lat.values())
+    if not ASYNC:                                     # with two clocks the crossings add phase-dependent cycles
+        assert len(lat) == 8 and best == worst == 7, f"tick-to-trade must be 7 cycles for every start lane: {lat}"
     _save("latency" if not ASYNC else "latency_async_cycles_of_net_clock", {"cycles_by_start_lane": {str(k): v for k, v in sorted(lat.items())},
                       "best_cycles": best, "worst_cycles": worst,
                       "best_ns_at_156p25MHz": round(best * 6.4, 1), "worst_ns_at_156p25MHz": round(worst * 6.4, 1),
@@ -745,6 +751,7 @@ async def test_latency_hw(dut):
         for lane, v in res.items():
             cyc = v / (PERIOD_PS / 1000)
             assert abs(cyc - round(cyc)) < 0.005, f"lane {lane}: {v} ns is not a whole number of cycles"
+        assert {round(v / (PERIOD_PS / 1000)) for v in res.values()} == {7}, f"must be 7 cycles for every lane: {res}"
     best, worst = min(res.values()), max(res.values())
     dut._log.info(f"hardware-measured tick-to-trade ({'two clocks' if ASYNC else 'one clock'}), "
                   f"by start lane: { {k: round(v, 2) for k, v in sorted(res.items())} } ns")

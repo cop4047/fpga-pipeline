@@ -14,6 +14,8 @@
 //   * a complete, non-duplicate block is presented on m_* for one cycle:
 //     m_data holds message bytes in network order (byte 0 = m_data[319:312]);
 //     only the first min(m_len, 40) bytes are meaningful.
+//   * m_* appears exactly ONE cycle after the beat that holds the message's last byte, for every
+//     start lane, with or without idle cycles or further beats after it.
 //
 // Block tracking: `nb` is the distance (in bytes, from lane 0 of the beat being
 // processed) to the end of the newest learned block, which is also the start of
@@ -62,7 +64,7 @@ module mdp_itch_frame #(
     // ------------------------------------------------------------ beat state
     logic [3:0]  bidx;                 // beat index within frame, saturates at 8
     logic [63:0] prv;
-    logic        flush_q;              // cycle after tlast: lets units finish their last word
+    logic        flush_q;              // cycle after tlast: abandons a block that never completed
 
     // header accumulation
     logic        ok_q;
@@ -153,23 +155,32 @@ module mdp_itch_frame #(
     wire       sk = (jstart == 18'sd6);
 
     // ------------------------------------------------------------ units
-    wire         tick = s_tvalid | flush_q;
+    logic [63:0] exp_q;
+    logic        has_exp_q;
+    logic        sync1_q, sync2_q;
+    logic        gt_q, lt_q;
+    logic [63:0] diff_q;
+    wire         tick = s_tvalid;
     logic        d0_msg, d0_dup, d1_msg, d1_dup;
     logic [15:0] l0, l1;
     logic [TS_W-1:0] ts0, ts1;
     logic [319:0] msg0, msg1;
     logic [16:0] skip_q;
+    // Earliest possible end: a 12..16-byte first block ends in beat 9, the cycle in which the sequence
+    // stage 2 (sync2_q) is only just writing skip_q.  Block 0 is a duplicate iff the new skip count is not 0,
+    // i.e. iff seq < expected, which stage 1 has already registered.
+    wire         skip_any = has_exp_q && lt_q;
 
     mdp_itch_unit #(.TS_W(TS_W)) u0 (
         .clk(clk), .rst(rst), .tick(tick), .prv(prv), .cur(s_tdata),
         .load(learn_ok && !kcnt_q[0]), .ld_en(learn && !kcnt_q[0]), .ld_r(bl), .ld_skip1(sk), .ld_len(len_n), .ld_blk(kcnt_q),
-        .end_ev(end_ev && !endu_q), .ts_in(ts_now), .clear(flush_q), .skip(skip_q),
+        .end_ev(end_ev && !endu_q), .ts_in(ts_now), .clear(flush_q), .skip(skip_q), .skip_new(sync2_q), .skip_any(skip_any),
         .done_msg(d0_msg), .done_dup(d0_dup), .o_len(l0), .o_ts(ts0), .msg(msg0)
     );
     mdp_itch_unit #(.TS_W(TS_W)) u1 (
         .clk(clk), .rst(rst), .tick(tick), .prv(prv), .cur(s_tdata),
         .load(learn_ok && kcnt_q[0]), .ld_en(learn && kcnt_q[0]), .ld_r(bl), .ld_skip1(sk), .ld_len(len_n), .ld_blk(kcnt_q),
-        .end_ev(end_ev && endu_q), .ts_in(ts_now), .clear(flush_q), .skip(skip_q),
+        .end_ev(end_ev && endu_q), .ts_in(ts_now), .clear(flush_q), .skip(skip_q), .skip_new(sync2_q), .skip_any(skip_any),
         .done_msg(d1_msg), .done_dup(d1_dup), .o_len(l1), .o_ts(ts1), .msg(msg1)
     );
 
@@ -179,11 +190,6 @@ module mdp_itch_frame #(
     assign m_data  = d1_msg ? msg1 : msg0;
 
     // ------------------------------------------------------------ sequence tracking
-    logic [63:0] exp_q;
-    logic        has_exp_q;
-    logic        sync1_q, sync2_q;
-    logic        gt_q, lt_q;
-    logic [63:0] diff_q;
 
     always_ff @(posedge clk) begin
         ev_hb  <= 1'b0;
