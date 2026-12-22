@@ -1,7 +1,7 @@
 # Out-of-context synthesis + implementation with reports.
 #
 #   Tcl console (what the author uses):
-#       cd C:/Users/alros/Documents/FPGA-Project/fpga-pipeline/syn
+#       cd C:/Users/alros/Documents/Projects/FPGA-Project/fpga-pipeline/syn
 #       source build.tcl                 ;# ITCH 5.0 design (mdp_itch_top), results in syn/out_itch
 #       set TOP mdp_top; source build.tcl  ;# the older ITCH-lite design, results in syn/out
 #       set ASYNC_CORE 1; source build.tcl ;# two-clock build: book on clk_core, Gray-coded async FIFOs,

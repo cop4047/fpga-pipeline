@@ -5,7 +5,9 @@ rem Use the SAME name you gave build.tcl (set RUN <run-name>).  With no name it 
 rem Needs about 4-6 GB RAM per run; edit the list on the "for" line to run fewer.
 rem Results: syn\runs\<run-name>\sweep_<period>.csv, sweep_<period>.log, worst_paths_<period>ns.rpt
 set VIV=C:/AMDDesignTools/2026.1/Vivado/bin/vivado.bat
-set ROOT=C:/Users/alros/Documents/FPGA-Project/fpga-pipeline
+rem Repository root = the folder above this script, with forward slashes for Vivado.
+for %%I in ("%~dp0..") do set ROOT=%%~fI
+set ROOT=%ROOT:\=/%
 if "%~1"=="" (set OUT=%ROOT%/syn/out_itch) else (set OUT=%ROOT%/syn/runs/%~1)
 if not exist "%OUT%/mdp_itch_top_synth.dcp" (
   echo No synthesised design in %OUT%.  Run build.tcl first with:  set RUN %~1
