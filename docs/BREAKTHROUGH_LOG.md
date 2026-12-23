@@ -461,3 +461,52 @@ Replay the real feed through RTL and C++ on one time axis, compare p50 / p99 / p
 - Two clocks were tested with the small synthetic replay only, not with the real windows.
 - **The book rules were not changed here.** That touches RTL, model, C++ and timing, and needs its own item.
 - No `agy` review, as instructed.
+
+## Item 8 (2026-12-23): bursts of orders without a loss, up to a proven length
+
+| | Before (`a53fa4e`) | After |
+|---|---|---|
+| Burst of item 3 (Add, Delete, one order per 7.4 cycles, 120 orders) [sim] | 35 lost (32 with the book of item 3) | **0 lost** |
+| Densest burst line rate allows (two Deletes, 5.4 cycles per order), 64 / 220 orders [sim] | not tested | **0 / 0 lost**, peak queue 37 / 121 of 128 |
+| The same, 300 orders [sim] | not tested | **37 lost**, all counted |
+| Idle beats between queued frames [sim] | 0 | 0 |
+| Kill switch raised for one cycle, orders waiting | the first is discarded, the rest go out | **all discarded** |
+| Tick-to-trade, idle [sim] | 4 cycles | 4 cycles |
+| WNS at 156 / 200 / 222 / 250 MHz [Vivado] | +0.701 / +0.145 / -0.045 / -0.586 ns | +0.583 / +0.151 / -0.076 / -0.238 ns |
+| LUT / FF / block RAM / DSP, whole design [Vivado, 6.4 ns] | 14,072 / 10,373 / 11.5 / 0 | 14,358 / 10,384 / 11.5 / 0 |
+
+### Target
+Bursts of 64 and more triggered orders lose nothing, frames leave back to back, no cycle added.
+
+### Falsify: what stands in the way
+1. **"Zero drops" is impossible for an endless burst.** An order needs a false -> true change of its trigger, so in the long run two messages. The shortest two are
+   Deletes: with the microprice signal, deleting an ask fires and deleting a bid re-arms. That is 42 bytes in for 91 bytes out, one order per 5.25 cycles
+   against 12. Packing several orders into one frame would not fix it either: the Enter Order alone has 49 bytes.
+2. **The transmitter was not the problem.** Queued frames already followed each other without an idle beat. The 8 places in front of it were.
+3. **A deep queue makes the kill switch weaker.** It discards one order per cycle while it is raised. With 8 places a short pulse left few orders behind; with 128 it could release about a hundred stale ones.
+4. **An index instead of the order** would make the queue narrower, but price and size would then be looked up after the risk check, from configuration that may have changed.
+
+### Disprove: what was built
+- **128 places, from a bound and not from the failing test.** The queue grows by 1 - 5.25/12 = 0.5625 per order, so 128 places hold 220 orders (plus the orders that all eight symbols can have ready at the start).
+  Measured peak at 220: 121. Distributed RAM; the word still holds what the risk gate approved.
+- **The kill holds itself until the queue is empty**, in the book and at the transmitter, from the same register, so the early start still needs no extra gate.
+- `mdp_ouch_tx` is unchanged. A test now requires exactly 12 cycles from frame to frame through the whole queue.
+
+### Evidence
+- [sim] `test_order_burst` (new): the burst has no gap on `s_axis`, every order is bit-exact and its hardware latency equals the simulator's. `test_kill_pulse` (new): one-cycle pulse at 13 phases of a frame.
+  `test_order_queue`: 120 orders without a loss, 400 overflow and are counted.
+- All suites pass: pipeline 29 with one clock, 29 with two and 29 at `SYM_W=2 ORD_AW=10`; book 6 (both sizes), framer 8, histogram 2, RTC 5, async FIFO 5, one-clock FIFO 1, ITCH-lite 10, replay tools 19.
+- Synthetic replay (200,000 messages): RTL and C++ bit-exact, no overflow. The real Nasdaq windows were not replayed again; no order waited in them (maximum 32.0 ns).
+- Mutation, every suite re-run: OUCH **40/40** (5 new: half the depth, kill not held, kill never ending, book not held, idle beat between frames), book and risk 122/122, forwarding 122 of 123 (1 equivalent), sizes 13/13,
+  histogram 30 of 31 (1 equivalent), timestamps in the pipeline 16 of 17 (1 equivalent), framer 22 of 23 (1 equivalent), clock wiring 5/5, async FIFO 13/13, RTC 8/8, timestamps in the framer 5/5, assertions 20/20.
+- Verilator `-Wall`: clean in both clock configurations.
+
+### Limits of the claim
+- **Not lost is not fast.** The last of 220 orders leaves 9.3 us after its message. Nothing discards an order because it is old; whether an order that late should still go out is a strategy question this design does not answer.
+- **Zero gap on `m_axis` is faster than the wire.** A 91-byte frame needs 115 byte times on 10 Gb/s Ethernet = 14.4 cycles, not 12. The MAC has to buffer about 19 bytes per queued frame (about 4 KB for 220), and there is
+  no `tready` to slow the transmitter down. A MAC without that buffer would lose what this design no longer loses.
+- A burst longer than 220 orders at the densest rate still loses orders. They are counted in `cnt_ovf` and stay in the exposure.
+- The bound assumes frames at line rate. The two-clock build passes the same tests with a 250 MHz core; it was not run through Vivado (item 10).
+- With two clocks a pulse on `risk_kill` still has to last about 20 network clocks, because orders inside the crossing are not visible to the hold.
+- 222 and 250 MHz are single runs with +/-0.5 ns placement noise. 250 MHz is item 9.
+- No `agy` review, as instructed.

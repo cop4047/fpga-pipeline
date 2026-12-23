@@ -1,6 +1,6 @@
 # Technical dossier: ITCH 5.0 to OUCH 4.2 on an FPGA
 
-State after backlog item 7 (2026-12-23). It replaces the summary of the first night, which is in the git history (`2b382fc`).
+State after backlog item 7 (2026-12-23), with the order queue of item 8. It replaces the summary of the first night, which is in the git history (`2b382fc`).
 
 Every number carries its source. **[sim]** = RTL simulation, cycle counts. **[Vivado]** = 2026.1, post-route, out-of-context,
 `xc7k70tfbg676-2`, one run each, about +/-0.5 ns of placement noise. **[CPU]** = measured on a laptop. **There is no hardware: nothing
@@ -23,7 +23,7 @@ here was measured on a board, and MAC, PCS and PHY are not included anywhere.**
 
  s_axis --> +------------------+   344 bit    +-----------+          +---------------------------+         +----------+    +--------------+
  64 b/clk   | mdp_itch_frame   |------------->| msg FIFO  |--------->| mdp_itch_book             |-------->| ord FIFO |--->| mdp_ouch_tx  |--> m_axis
-            | Eth/IPv4/UDP     | stamp, len,  | 64 deep,  | bypassed | order table 4,096 x 95 b  | stamp,  | 8 deep,  |    | OUCH 4.2 'O' |    12 beats
+            | Eth/IPv4/UDP     | stamp, len,  | 64 deep,  | bypassed | order table 4,096 x 95 b  | stamp,  | 128 deep,|    | OUCH 4.2 'O' |    12 beats
             | MoldUDP64 seq.   | 36 bytes     | bypassed  | if empty | level totals, 4 best      | symbol, | bypassed |    | 91-byte      |
             | 2 x itch_unit    |              | if empty  |          | levels per side cached    | px, qty | if empty |    | frame        |
             +---------^--------+              +-----------+          | microprice + risk gate    |         +----------+    +------^-------+
@@ -136,17 +136,17 @@ collide in the pipeline. The synthetic bursts caught both. Real data checks the 
 
 | Clock target | 156.25 MHz | 200 MHz | 222 MHz | 250 MHz |
 |---|---|---|---|---|
-| One clock, WNS (run 21) | +0.701 ns | +0.145 ns | **-0.045 ns** | **-0.586 ns** |
+| One clock, WNS (run 22) | +0.583 ns | +0.151 ns | **-0.076 ns** | **-0.238 ns** |
 | Two clocks (run 20) | network +0.980 ns | | | core **-0.521 ns** |
 
-14,072 LUTs (34.3 %), 10,373 FF, 11 RAMB36, 1 RAMB18, 0 DSP. All latency figures use 156.25 MHz, the clock of a 64-bit 10G data path, which is met. No RTL changed in item 7, so
-no new Vivado run was made. **There is no Alveo U50 result**: the part is not installed.
+One clock: 14,358 LUTs (35.0 %), 10,384 FF, 11 RAMB36, 1 RAMB18, 0 DSP. All latency figures use 156.25 MHz, the clock of a 64-bit 10G data path, which is met. Run 20 is
+from before the deeper order queue of item 8. **There is no Alveo U50 result**: the part is not installed.
 
 ### Verification
 
 | | |
 |---|---|
-| cocotb | RTC 5, async FIFO 5, one-clock FIFO 1, histogram 2, book 6, framer 8, pipeline 27 with one clock and 27 with two; ITCH-lite 10 |
+| cocotb | RTC 5, async FIFO 5, one-clock FIFO 1, histogram 2, book 6, framer 8, pipeline 29 with one clock and 29 with two; ITCH-lite 10 |
 | Replay tools | 19 unit tests: file formats, cut-off downloads, wire timing, window cut without look-ahead, reference book |
 | Mutation | every suite re-run for item 7; all non-equivalent faults caught, see `BREAKTHROUGH_LOG.md` |
 | Lint | Verilator `-Wall` clean, both clock configurations |
@@ -203,6 +203,6 @@ source build_u50.tcl                  ;# reports in syn/runs/u50-322
 1. **The two book rules above** (ghost orders, collisions). They decide whether an order is *right*, which matters more than another cycle. The model experiment says what to expect; the RTL cost is not known.
    A replace whose add half fails has to become a delete, which the two-slot pipeline already executes as its first half. The table needs more slots, or two ways, or both.
 2. One base price per symbol and a window that follows the market.
-3. Orders are lost behind the book when they are decided faster than one per 12 cycles (item 8). It never happened in the real windows.
+3. Order bursts: up to 220 orders at the densest rate are held without a loss (item 8), a longer burst still loses some, and queued orders are up to 10 us old. There is no age limit on a queued order.
 4. 250 MHz is missed (items 9 and 10).
 5. Sequence gaps are detected but not repaired; no OUCH session; no hardware.

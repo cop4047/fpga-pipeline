@@ -176,11 +176,11 @@ Results (simulation, Icarus + cocotb, bit-exact against `model/itch50.py`):
 | Check | Result |
 |---|---|
 | Book on its own (`make itch-book`) | 6 tests, one message offered in every cycle: 18,000 random messages that mostly depend on the ones just in front, every result checked in its exact cycle; emptying 64 levels one per cycle; exposure limit when a symbol fires every second cycle; slots per message type; all 4,096 slots and all 1,024 {symbol, side, level} totals in use, looked up, replaced, removed, and cleared by a reset; a level total one bit short of its full width |
-| Full-pipeline tests | 26 tests (some apply to one clock configuration only): directed trigger / drops / replace / width and boundary cases / base near 2^32 / duplicate watchlist names / threshold sweep / base-price sweep / book cycle counts / latency / burst and overload / line-rate bursts of 1,000 to 2,000 messages / microprice boundary / risk limits / live kill switch / OUCH field decode / order queue and overflow / latency histogram, plus constrained-random (3 seeds x 1,500 frames, about 24 k messages, 8 drop reasons all exercised) |
+| Full-pipeline tests | 29 tests (some apply to one clock configuration only): directed trigger / drops / replace / width and boundary cases / base near 2^32 / duplicate watchlist names / threshold sweep / base-price sweep / book cycle counts / latency / burst and overload / line-rate bursts of 1,000 to 2,000 messages / microprice boundary / risk limits / live kill switch / OUCH field decode / order queue and overflow / densest order burst / short kill pulse / latency histogram, plus constrained-random (3 seeds x 1,500 frames, about 24 k messages, 8 drop reasons all exercised) |
 | Scoreboards | top-of-book events, drop reasons in order, exact bytes of every order frame, 12 counters |
 | Mutation testing, book and risk gate | 122 injected bugs: 122 killed |
 | Mutation testing, forwarding paths and cached levels | 88 injected bugs: 87 killed, 1 equivalent |
-| Mutation testing, OUCH transmitter and early start | 35 injected bugs: 35 killed |
+| Mutation testing, OUCH transmitter, order queue and early start | 40 injected bugs: 40 killed |
 | Mutation testing, framer | 23 bugs: 22 killed, 1 equivalent |
 | Verilator `-Wall` | clean |
 | Yosys xc7 estimate (whole ITCH design, before the 5-cycle book and the signal) | about 4,300 LUT, 3,000 FF, 3 x RAMB36 + 1 x RAMB18, 116 distributed-RAM cells (estimate only) |
@@ -225,6 +225,8 @@ the two best sizes add up to 2^24 shares or more, or E = 0. With `cfg_sig_en = 0
   the condition has to go false and true again.
 - **The kill switch acts twice**, in the book and at the order transmitter. Orders already waiting in the order FIFO are
   discarded and counted in `cnt_kill`. A frame already on the wire is finished, never cut.
+- **The kill holds itself until the order FIFO is empty.** Discarding takes one cycle per order, up to 128. A shorter pulse still
+  discards all of them, and the book refuses new triggers (reason bit 3) until then (`test_kill_pulse`).
 - Exposure is **gross shares sent**. There is no inbound path for fills, cancels or rejects, so it only goes down when the
   host clears it, and orders discarded by the kill switch stay counted.
 - The collar is a fixed pair of prices shared by all symbols, not a band around the last trade.
@@ -267,10 +269,13 @@ restarts at 1), supply the IPv4 checksum for total length 77, and set the charac
 **What is missing for a real session.** Nasdaq carries OUCH inside SoupBinTCP or UFO; there is no login, no session header
 and no TCP here, and answers from the exchange (accepted, executed, rejected) are not read.
 
-**Order rate.** A frame takes 12 cycles, but at line rate the book can decide an order every 7.4 (add, delete, add, ...). Bursts
-queue in the 8-entry order FIFO; beyond that the newest order is lost and counted in `cnt_ovf` (`test_order_queue`). It stays counted in
-the exposure. The old 60-byte frame took 8 cycles and could not overflow. The output has no `tready`: the MAC must accept
-12 beats in a row and buffer for preamble, checksum and inter-frame gap.
+**Order rate.** A frame takes 12 cycles, but at line rate the book can decide an order every 7.4 (add, delete, add, ...) and, with the
+microprice signal, every 5.25 (two 21-byte Deletes). Bursts wait in the 128-entry order FIFO and leave as back-to-back frames without an idle
+beat. That holds any burst of up to 220 orders without a loss (`test_order_burst`). A longer one at that rate still overflows: the
+newest order is lost, counted in `cnt_ovf`, and stays counted in the exposure. The last order of a full queue leaves about 10 us after its message.
+
+**The MAC has to do the rest.** The output has no `tready`. On a 10 Gb/s wire a 91-byte frame takes 115 byte times (preamble, checksum and
+inter-frame gap included) = 14.4 cycles, not 12, so the MAC must buffer about 2.4 cycles (19 bytes) for every queued frame: about 4 KB for 220.
 
 ## Hardware timestamps and clock crossing (step 4)
 
