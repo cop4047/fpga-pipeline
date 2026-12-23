@@ -9,9 +9,10 @@
 //   ord_mem : direct-mapped order table indexed by ref[ORD_AW-1:0].  Each entry
 //             holds {valid, tag = ref[63:ORD_AW], sym, side, level, remaining}
 //             so a lookup is exact on the full 64-bit reference.
-//   lvl     : aggregate shares per level, one 2^LVL_W-deep bank per {symbol, side}, wide enough never to wrap.
+//   lvl     : aggregate shares per level, one 2^LVL_W-deep bank per {symbol, side}, wide enough never to wrap,
+//             and next to it the number of orders on the level (cnt_t), which tells when a level becomes empty.
 //   mask    : occupancy bit per level per {symbol, side} (flops).
-//   c1 .. c4: the four best levels per {symbol, side} (flops), c1 to c3 with their sizes, so the new top of
+//   c1 .. c4: the four best levels per {symbol, side} (flops), c1 to c3 with their sizes and counts, so the new top of
 //             book needs no priority encode and no RAM read in the decision path.
 //
 // Trigger: best ask <= cfg_buy_px, and with cfg_sig_en also "the ask is within
@@ -37,13 +38,14 @@
 //   new slot of a replace   read one cycle later, checked in RD: d = 1 from WR, d = 2 from that copy
 //   level RAM     read in RD, written at the end of WR: d = 1, the sum itself is forwarded
 //   c1, sizes     computed in RD: d = 1 from the RD/WR registers (n_*)
-//   c2            d = 1: from the c2 update in WR, all four possible results prepared, selected last.  c3, c4 and the
-//                 encoders that refill c4 are only used in WR, one message at a time, so "remove the best level" is
-//                 possible in every cycle
+//   c2            d = 1: from the c2 update in WR, all four possible results prepared, selected last
+//   row for WR    c1 to c4, sizes, counts and occupancy of the touched side are read in RD and handed to WR in registers (k*);
+//                 d = 1: from the values WR is just writing.  Only WR uses c3, c4 and the encoders that refill c4, one
+//                 message at a time, so "remove the best level" is possible in every cycle
 module mdp_itch_book #(
-    parameter int SYM_W  = 2,
+    parameter int SYM_W  = 3,
     parameter int LVL_W  = 6,
-    parameter int ORD_AW = 10,
+    parameter int ORD_AW = 12,
     parameter int TICK   = 100,
     parameter int TS_W   = 40,
     parameter int SIG_QW = 24           // microprice signal only while bid + ask size < 2^SIG_QW shares
@@ -104,6 +106,23 @@ module mdp_itch_book #(
     localparam int LAW    = SYM_W + 1 + LVL_W;                    // level-RAM address
     localparam int DW     = $clog2(N_LVL * TICK);                 // bits of (px - base) that matter
     localparam int LQ_W   = 32 + ORD_AW;                          // level total: every order at 2^32-1 still fits
+
+    // How many orders rest on a level, kept next to its total and moved together with it.  "This removal empties the level" is then
+    // "a whole order goes, and `one` was set": one LUT.  Comparing the order with the 44-bit total gives the same answer
+    // (every order holds at least one share) but was the worst path (run 17).
+    // n is modulo 2^ORD_AW: a full table on one level reads 0, and nothing can be added then.
+    typedef struct packed {
+        logic              one;                                   // exactly one order
+        logic [ORD_AW-1:0] n;
+    } cnt_t;
+    localparam cnt_t CNT_ONE = {1'b1, ORD_AW'(1)};
+    function automatic cnt_t cnt_upd(input cnt_t c, input logic sub, input logic ord);    // ord: an order comes or goes
+        cnt_upd = c;
+        if (ord) begin
+            cnt_upd.n   = sub ? (c.n - 1'b1) : (c.n + 1'b1);
+            cnt_upd.one = sub ? (c.n == ORD_AW'(2)) : (c.n == '0);
+        end
+    endfunction
 
     localparam logic [3:0] R_BAD_LEN = 4'd1, R_BAD_SIDE = 4'd2, R_NOT_WATCHED = 4'd3,
                            R_BAD_PRICE = 4'd4, R_BAD_QTY = 4'd5, R_COLLISION = 4'd6,
@@ -178,8 +197,6 @@ module mdp_itch_book #(
     wire [31:0] r_shs_a = raw[127:96];     // A/F  bytes 20..23
     wire [31:0] r_shs_r = raw[135:104];    // E/C/X bytes 19..22
     wire [31:0] r_shs_u = raw[71:40];      // U    bytes 27..30
-    wire [31:0] r_px_a  = raw[31:0];       // A/F  bytes 32..35
-    wire [31:0] r_px_u  = raw[39:8];       // U    bytes 31..34
 
     // Price -> level without arithmetic on the message.  lvl_tab[k] = cfg_base_px + k*TICK is kept in flops
     // (low DW bits plus the carry out of them), so "which level is this price?" is N_LVL short equality
@@ -205,8 +222,10 @@ module mdp_itch_book #(
         end
     end
 
-    // Only A, F and U carry a price that is used; type bit 4 alone tells U (0x55) from A (0x41) and F (0x46).
-    wire [31:0] px_c   = r_type[4] ? r_px_u : r_px_a;
+    // Only A, F and U carry a price that is used: bytes 32..35 of an A or F, 31..34 of a U.  Type bit 4 alone tells U (0x55) from
+    // A (0x41) and F (0x46).  Selected while the message is captured, so the match below starts from a register.
+    logic [31:0] px_c;
+    always_ff @(posedge clk) if (accept) px_c <= in_data[284] ? in_data[39:8] : in_data[31:0];
     wire        px_hi0 = (px_c[31:DW] == base_hi);
     wire        px_hi1 = (px_c[31:DW] == base_hi1) && !base_top;
     logic [N_LVL-1:0] px_lo, px_hit;
@@ -366,40 +385,55 @@ module mdp_itch_book #(
     // ------------------------------------------------------------- level RAM
     // One bank per {symbol, side}, distributed RAM: one read port for the update, one for the size of c4.
     logic [LQ_W-1:0]  lvl_rd, new_q;
+    cnt_t             lvl_ct, new_ct;
+    logic             w_ord;                               // WR: a whole order comes or goes
     logic [SYM_W-1:0] w_sym;
     logic             w_side, w_sub;
     logic [LVL_W-1:0] w_lvl;
     logic [31:0]      w_delta;
     logic             w_better, w_gone;                    // WR: in front of the best level / empties it
+    (* max_fanout = 200 *) logic [2*N_SYM-1:0] w_row;      // {w_sym, w_side} decoded one cycle early: selects the row to write
     wire  [SYM_W:0]   t_ix = {a_sym, a_side};                  // side touched by the step in RD
-    wire  [SYM_W:0]   o_ix = {a_sym, !a_side};                 // the other side of that symbol
-    wire  [SYM_W:0]   w_ix = {w_sym, w_side};                  // side touched by the step in WR
     wire              f_sym  = w_v && (w_sym == a_sym);        // WR updates the symbol that RD looks at ...
     wire              f_side = f_sym && (w_side == a_side);    // ... and the same side ...
     wire              f_lvl  = f_side && (w_lvl == a_lvl);     // ... and the same level
 
+    logic [N_LVL-1:0]   mask [0:2*N_SYM-1];                    // occupancy
     logic [2*N_SYM-1:0] c1_vld, c2_vld, c3_vld, c4_vld;
     logic [LVL_W-1:0]   c1_lvl [0:2*N_SYM-1], c2_lvl [0:2*N_SYM-1], c3_lvl [0:2*N_SYM-1], c4_lvl [0:2*N_SYM-1];
     logic [LQ_W-1:0]    bk_rd [0:2*N_SYM-1], bk_s4 [0:2*N_SYM-1];
+    cnt_t               bc_rd [0:2*N_SYM-1], bc_s4 [0:2*N_SYM-1];
     for (genvar g = 0; g < 2*N_SYM; g++) begin : g_bank
         (* ram_style = "distributed" *) logic [LQ_W-1:0] mem [0:N_LVL-1];
-        wire             we = init_busy | (w_v && w_ix == (SYM_W+1)'(g));
+        (* ram_style = "distributed" *) logic [ORD_AW:0] cmem [0:N_LVL-1];         // cnt_t
+        wire             we = init_busy | (w_v && w_row[g]);
         wire [LVL_W-1:0] wa = init_busy ? init_cnt[LVL_W-1:0] : w_lvl;
         wire [LQ_W-1:0]  wd = init_busy ? '0 : new_q;
-        initial for (int i = 0; i < N_LVL; i++) mem[i] = '0;
-        always_ff @(posedge clk) if (we) mem[wa] <= wd;
+        wire [ORD_AW:0]  wc = init_busy ? '0 : new_ct;
+        initial for (int i = 0; i < N_LVL; i++) begin
+            mem[i]  = '0;
+            cmem[i] = '0;
+        end
+        always_ff @(posedge clk) if (we) begin
+            mem[wa]  <= wd;
+            cmem[wa] <= wc;
+        end
         assign bk_rd[g] = mem[a_lvl];
         assign bk_s4[g] = mem[c4_lvl[g]];
+        assign bc_rd[g] = cmem[a_lvl];
+        assign bc_s4[g] = cmem[c4_lvl[g]];
     end
 
     wire [LQ_W-1:0] delta_x = LQ_W'(w_delta);
     assign          new_q   = w_sub ? (lvl_rd - delta_x) : (lvl_rd + delta_x);
-    always_ff @(posedge clk) lvl_rd <= f_lvl ? new_q : bk_rd[t_ix];
+    assign          new_ct  = cnt_upd(lvl_ct, w_sub, w_ord);
+    always_ff @(posedge clk) begin
+        lvl_rd <= f_lvl ? new_q : bk_rd[t_ix];
+        lvl_ct <= f_lvl ? new_ct : bc_rd[t_ix];
+    end
 
-    // "Is the level empty after this update?"  Totals cannot wrap, so an add never empties a level, and a removal
-    // does exactly when it takes everything: an equality, not the result of the subtract (run 03: block RAM ->
-    // 8 CARRY4 -> mask was the worst path).
-    wire            lvl_nz  = !w_sub || (lvl_rd != delta_x);
+    // "Is the level still in use after this update?"  No compare and no carry chain in front of the caches.
+    wire            lvl_nz  = !(w_sub && w_ord && lvl_ct.one);
 
     // ---------------------------------------------- memory writes and the order-table read port
     // One cycle after accept the port fetches the slot of a replace's new reference; in_ready is low then.
@@ -417,9 +451,6 @@ module mdp_itch_book #(
         l_ent <= w_ent;
     end
 
-    // ------------------------------------------------------------- occupancy
-    logic [N_LVL-1:0] mask [0:2*N_SYM-1];
-
     // --------------------------------------- cached top of book: best four levels per {symbol, side}
     // The microprice needs the SIZES at the best levels, so the best one has its size in flops.  Whatever a step
     // does to the top is one of:
@@ -429,25 +460,70 @@ module mdp_itch_book #(
     //   else   : unchanged
     // Flops, not distributed RAM (which Vivado picks on its own): the read is in the RD path.
     (* ram_style = "registers" *) logic [LQ_W-1:0] c1_sz [0:2*N_SYM-1];
+    (* ram_style = "registers" *) logic [ORD_AW:0] c1_ct [0:2*N_SYM-1];    // cnt_t
     (* ram_style = "registers" *) logic [LQ_W-1:0] c2_sz [0:2*N_SYM-1];
+    (* ram_style = "registers" *) logic [ORD_AW:0] c2_ct [0:2*N_SYM-1];    // cnt_t
     (* ram_style = "registers" *) logic [LQ_W-1:0] c3_sz [0:2*N_SYM-1];
+    (* ram_style = "registers" *) logic [ORD_AW:0] c3_ct [0:2*N_SYM-1];    // cnt_t
     (* ram_style = "registers" *) logic [LQ_W:0]   c_tot [0:N_SYM-1];    // best bid size + best ask size (meaningful when both exist)
 
     // RD -> WR registers: the top of book after the step
     logic              n_bid_vld, n_ask_vld;
     logic [LVL_W-1:0]  n_bid_lvl, n_ask_lvl;
     logic [LQ_W-1:0]   n_bid_sz, n_ask_sz;
+    cnt_t              n_bid_ct, n_ask_ct;
     logic [LQ_W:0]     n_tot;
     (* max_fanout = 20 *) logic [LVL_W:0] n_spr;          // selects 35-bit rows in WR
 
+    // Cached state of the symbol in RD, read in two steps: symbol first, for both sides, then side.  Both sides are needed anyway (the
+    // touched one and the other one), so this takes half the multiplexers of two reads by {symbol, side}, and the
+    // side select fits into the LUT that follows.  keep: otherwise Vivado builds the 2*N_SYM:1 multiplexers again (run 16).
+    //   rb*, ra*: bid and ask row.   q*: touched side.   p1: other side.
+    (* keep = "true" *) wire rb1_vld = c1_vld[{a_sym, 1'b0}], ra1_vld = c1_vld[{a_sym, 1'b1}];
+    (* keep = "true" *) wire rb2_vld = c2_vld[{a_sym, 1'b0}], ra2_vld = c2_vld[{a_sym, 1'b1}];
+    (* keep = "true" *) wire rb3_vld = c3_vld[{a_sym, 1'b0}], ra3_vld = c3_vld[{a_sym, 1'b1}];
+    (* keep = "true" *) wire rb4_vld = c4_vld[{a_sym, 1'b0}], ra4_vld = c4_vld[{a_sym, 1'b1}];
+    (* keep = "true" *) wire [LVL_W-1:0] rb1_lvl = c1_lvl[{a_sym, 1'b0}], ra1_lvl = c1_lvl[{a_sym, 1'b1}];
+    (* keep = "true" *) wire [LVL_W-1:0] rb2_lvl = c2_lvl[{a_sym, 1'b0}], ra2_lvl = c2_lvl[{a_sym, 1'b1}];
+    (* keep = "true" *) wire [LVL_W-1:0] rb3_lvl = c3_lvl[{a_sym, 1'b0}], ra3_lvl = c3_lvl[{a_sym, 1'b1}];
+    (* keep = "true" *) wire [LVL_W-1:0] rb4_lvl = c4_lvl[{a_sym, 1'b0}], ra4_lvl = c4_lvl[{a_sym, 1'b1}];
+    (* keep = "true" *) wire [LQ_W-1:0]  rb1_sz  = c1_sz[{a_sym, 1'b0}],  ra1_sz  = c1_sz[{a_sym, 1'b1}];
+    (* keep = "true" *) wire [LQ_W-1:0]  rb2_sz  = c2_sz[{a_sym, 1'b0}],  ra2_sz  = c2_sz[{a_sym, 1'b1}];
+    (* keep = "true" *) cnt_t rb1_ct, ra1_ct, rb2_ct, ra2_ct;
+    assign rb1_ct = c1_ct[{a_sym, 1'b0}];
+    assign ra1_ct = c1_ct[{a_sym, 1'b1}];
+    assign rb2_ct = c2_ct[{a_sym, 1'b0}];
+    assign ra2_ct = c2_ct[{a_sym, 1'b1}];
+    (* keep = "true" *) wire [LQ_W-1:0]  rb3_sz  = c3_sz[{a_sym, 1'b0}],  ra3_sz  = c3_sz[{a_sym, 1'b1}];
+    (* keep = "true" *) wire [N_LVL-1:0] rb_mask = mask[{a_sym, 1'b0}],   ra_mask = mask[{a_sym, 1'b1}];
+    wire              q1_vld = a_side ? ra1_vld : rb1_vld, q2_vld = a_side ? ra2_vld : rb2_vld;
+    wire              q3_vld = a_side ? ra3_vld : rb3_vld, q4_vld = a_side ? ra4_vld : rb4_vld;
+    wire [LVL_W-1:0]  q1_lvl = a_side ? ra1_lvl : rb1_lvl, q2_lvl = a_side ? ra2_lvl : rb2_lvl;
+    wire [LVL_W-1:0]  q3_lvl = a_side ? ra3_lvl : rb3_lvl, q4_lvl = a_side ? ra4_lvl : rb4_lvl;
+    wire [LQ_W-1:0]   q1_sz  = a_side ? ra1_sz  : rb1_sz,  q2_sz  = a_side ? ra2_sz  : rb2_sz;
+    wire cnt_t        q1_ct  = a_side ? ra1_ct  : rb1_ct,  q2_ct  = a_side ? ra2_ct  : rb2_ct;
+    wire              p1_vld = a_side ? rb1_vld : ra1_vld;
+    wire [LVL_W-1:0]  p1_lvl = a_side ? rb1_lvl : ra1_lvl;
+    wire [LQ_W-1:0]   p1_sz  = a_side ? rb1_sz  : ra1_sz;
+    wire cnt_t        p1_ct  = a_side ? rb1_ct  : ra1_ct;
+
+    // The row of the touched side as the step finds it, handed to WR in registers (k*), so that WR starts without a multiplexer.
+    logic             k1_vld, k2_vld, k3_vld, k4_vld;
+    logic [LVL_W-1:0] k1_lvl, k2_lvl, k3_lvl, k4_lvl;
+    logic [LQ_W-1:0]  k1_sz, k2_sz, k3_sz;
+    cnt_t             k1_ct, k2_ct, k3_ct;
+    logic [N_LVL-1:0] k_mask;
+
     // Top of book in front of the step in RD: from the step in WR if that is the same symbol.
     // Second best level and its size: decided in WR below, both cases.
-    wire              t1_vld = f_sym ? (a_side ? n_ask_vld : n_bid_vld) : c1_vld[t_ix];
-    wire [LVL_W-1:0]  t1_lvl = f_sym ? (a_side ? n_ask_lvl : n_bid_lvl) : c1_lvl[t_ix];
-    wire [LQ_W-1:0]   t1_sz  = f_sym ? (a_side ? n_ask_sz  : n_bid_sz)  : c1_sz[t_ix];
-    wire              o1_vld = f_sym ? (a_side ? n_bid_vld : n_ask_vld) : c1_vld[o_ix];
-    wire [LVL_W-1:0]  o1_lvl = f_sym ? (a_side ? n_bid_lvl : n_ask_lvl) : c1_lvl[o_ix];
-    wire [LQ_W-1:0]   o1_sz  = f_sym ? (a_side ? n_bid_sz  : n_ask_sz)  : c1_sz[o_ix];
+    wire              t1_vld = f_sym ? (a_side ? n_ask_vld : n_bid_vld) : q1_vld;
+    wire [LVL_W-1:0]  t1_lvl = f_sym ? (a_side ? n_ask_lvl : n_bid_lvl) : q1_lvl;
+    wire [LQ_W-1:0]   t1_sz  = f_sym ? (a_side ? n_ask_sz  : n_bid_sz)  : q1_sz;
+    wire cnt_t        t1_ct  = f_sym ? (a_side ? n_ask_ct  : n_bid_ct)  : q1_ct;
+    wire              o1_vld = f_sym ? (a_side ? n_bid_vld : n_ask_vld) : p1_vld;
+    wire [LVL_W-1:0]  o1_lvl = f_sym ? (a_side ? n_bid_lvl : n_ask_lvl) : p1_lvl;
+    wire [LQ_W-1:0]   o1_sz  = f_sym ? (a_side ? n_bid_sz  : n_ask_sz)  : p1_sz;
+    wire cnt_t        o1_ct  = f_sym ? (a_side ? n_bid_ct  : n_ask_ct)  : p1_ct;
     wire [LQ_W:0]     tot    = f_sym ? n_tot : c_tot[a_sym];
     // Second best level in front of the step in RD.  If WR touches the same side it is one of four, and which one is only
     // known late (it waits for "is the level empty now?").  So whatever RD needs from it is computed for each
@@ -455,23 +531,24 @@ module mdp_itch_book #(
     logic             eq2, in2;                            // WR: step at the second best level / becomes the second best
     logic             up2;                                 // WR: the third moves up to second
     logic [LQ_W-1:0]  s2_sz;
+    cnt_t             s2_ct;
     wire              from1  = f_side && w_better;
     wire              fromw  = f_side && in2;
     wire              from3  = f_side && up2;
-    wire [LVL_W-1:0]  q1_lvl = c1_lvl[t_ix], q2_lvl = c2_lvl[t_ix], q3_lvl = c3_lvl[t_ix];
-    wire              t2_vld = from1 ? c1_vld[t_ix] : (fromw || (from3 ? c3_vld[t_ix] : c2_vld[t_ix]));
-    wire [LVL_W-1:0]  t2_lvl = from1 ? q1_lvl : (fromw ? w_lvl : (from3 ? q3_lvl : q2_lvl));
-    wire [LQ_W-1:0]   t2_sz  = f_side ? s2_sz : c2_sz[t_ix];
+    wire              t2_vld = from1 ? k1_vld : (fromw || (from3 ? k3_vld : q2_vld));
+    wire [LVL_W-1:0]  t2_lvl = from1 ? k1_lvl : (fromw ? w_lvl : (from3 ? k3_lvl : q2_lvl));
+    wire [LQ_W-1:0]   t2_sz  = f_side ? s2_sz : q2_sz;
+    wire cnt_t        t2_ct  = f_side ? s2_ct : q2_ct;
 
     // The step in RD against that level: at it, or in front of it.  Registered for its own cycle in WR.
     function automatic logic ahead(input logic side, input logic [LVL_W-1:0] l, o);
         return side ? (l < o) : (l > o);
     endfunction
-    wire              eq2_n  = from1 ? (c1_vld[t_ix] && a_lvl == q1_lvl) : (fromw ? (a_lvl == w_lvl) :
-                               (from3 ? (c3_vld[t_ix] && a_lvl == q3_lvl) : (c2_vld[t_ix] && a_lvl == q2_lvl)));
-    wire              ah2_n  = from1 ? (!c1_vld[t_ix] || ahead(a_side, a_lvl, q1_lvl)) : (fromw ? ahead(a_side, a_lvl, w_lvl) :
-                               (from3 ? (!c3_vld[t_ix] || ahead(a_side, a_lvl, q3_lvl)) :
-                                        (!c2_vld[t_ix] || ahead(a_side, a_lvl, q2_lvl))));
+    wire              eq2_n  = from1 ? (k1_vld && a_lvl == k1_lvl) : (fromw ? (a_lvl == w_lvl) :
+                               (from3 ? (k3_vld && a_lvl == k3_lvl) : (q2_vld && a_lvl == q2_lvl)));
+    wire              ah2_n  = from1 ? (!k1_vld || ahead(a_side, a_lvl, k1_lvl)) : (fromw ? ahead(a_side, a_lvl, w_lvl) :
+                               (from3 ? (!k3_vld || ahead(a_side, a_lvl, k3_lvl)) :
+                                        (!q2_vld || ahead(a_side, a_lvl, q2_lvl))));
 
     wire [31:0]       d_c    = part ? x_shs : a_delta;                       // what this step adds or removes
     wire              whole  = a_sub && !(part && x_ne);                     // the entire order goes
@@ -483,27 +560,30 @@ module mdp_itch_book #(
     wire [LVL_W-1:0]  no_lvl   = a_side ? n_bid_lvl : n_ask_lvl;
     wire [LQ_W-1:0]   no_sz    = a_side ? n_bid_sz  : n_ask_sz;
     wire              same_f    = (nt_lvl == a_lvl);
-    wire              same_c    = (q1_lvl == a_lvl);
+    wire              same_c    = a_side ? (ra1_lvl == a_lvl) : (rb1_lvl == a_lvl);
     wire              better_f = !nt_vld       || ahead(a_side, a_lvl, nt_lvl);
-    wire              better_c = !c1_vld[t_ix] || ahead(a_side, a_lvl, q1_lvl);
+    wire              better_c = a_side ? (!ra1_vld || a_lvl < ra1_lvl) : (!rb1_vld || a_lvl > rb1_lvl);
     wire              hit    = f_sym ? same_f : same_c;
     wire              better = f_sym ? better_f : better_c;
-    wire              gone_f = same_f && whole && ((a_side ? n_ask_sz : n_bid_sz) == LQ_W'(a_delta));    // the order is the whole level
-    wire              gone_c = same_c && whole && (c1_sz[t_ix] == LQ_W'(a_delta));
+    wire              gone_f = same_f && whole && (a_side ? n_ask_ct.one : n_bid_ct.one);    // it is the only order there
+    wire              gone_c = same_c && whole && (a_side ? ra1_ct.one : rb1_ct.one);
     wire              gone   = f_sym ? gone_f : gone_c;
     wire              chg    = better || hit;                                // the touched side's best changes
 
     wire [LQ_W-1:0]   upd_sz  = a_sub ? (t1_sz - LQ_W'(d_c))   : (t1_sz + LQ_W'(d_c));
+    wire              ord_c   = !a_sub || whole;                              // a whole order comes or goes
+    wire cnt_t        upd_ct  = cnt_upd(t1_ct, a_sub, ord_c);
     (* keep = "true" *) wire [LQ_W:0] upd_tot = a_sub ? (tot - (LQ_W+1)'(d_c)) : (tot + (LQ_W+1)'(d_c));
     // opposite size + size of the new best: the added order, or the second best (candidates as above; "2" splits into its
     // size in the RAM and, if WR changes it in this cycle, the sum WR writes)
-    wire [LQ_W-1:0]   tot_op  = !a_sub ? LQ_W'(a_delta) : (from1 ? c1_sz[t_ix] : (fromw ? delta_x : c2_sz[t_ix]));
-    (* keep = "true" *) wire [LQ_W:0] tot_c   = {1'b0, c1_sz[o_ix]} + {1'b0, a_sub ? c2_sz[t_ix] : LQ_W'(a_delta)};
+    wire [LQ_W-1:0]   tot_op  = !a_sub ? LQ_W'(a_delta) : (from1 ? k1_sz : (fromw ? delta_x : q2_sz));
+    (* keep = "true" *) wire [LQ_W:0] tot_c   = {1'b0, p1_sz} + {1'b0, a_sub ? q2_sz : LQ_W'(a_delta)};
     (* keep = "true" *) wire [LQ_W:0] tot_a   = {1'b0, no_sz} + {1'b0, tot_op};
-    (* keep = "true" *) wire [LQ_W:0] tot_3   = {1'b0, no_sz} + {1'b0, c3_sz[t_ix]};
+    (* keep = "true" *) wire [LQ_W:0] tot_3   = {1'b0, no_sz} + {1'b0, k3_sz};
     (* keep = "true" *) wire [LQ_W:0] tot_w   = w_sub ? ({1'b0, no_sz} + {1'b0, lvl_rd} - {1'b0, delta_x}) : ({1'b0, no_sz} + {1'b0, lvl_rd} + {1'b0, delta_x});
     (* keep = "true" *) wire [LQ_W:0] new_tot = !f_sym ? tot_c : ((a_sub && from3) ? tot_3 : ((a_sub && f_side && eq2) ? tot_w : tot_a));
     wire [LQ_W-1:0]   chg_sz  = better ? LQ_W'(a_delta) : (gone ? t2_sz : upd_sz);
+    wire cnt_t        chg_ct  = better ? CNT_ONE : (gone ? t2_ct : upd_ct);
     wire [LVL_W-1:0]  chg_lvl = better ? a_lvl : (gone ? t2_lvl : t1_lvl);
     wire              chg_vld = !gone || t2_vld;
 
@@ -512,15 +592,14 @@ module mdp_itch_book #(
         return side ? ($signed({1'b0, l}) - $signed({1'b0, o})) : ($signed({1'b0, o}) - $signed({1'b0, l}));
     endfunction
     // keep: without it Vivado shares one subtractor or adder behind a multiplexer, which puts the late selects first (run 14)
-    wire [LVL_W-1:0]      co_lvl = c1_lvl[o_ix];
-    (* keep = "true" *) wire signed [LVL_W:0] spr_21 = spread(a_side, q1_lvl, no_lvl);
+    (* keep = "true" *) wire signed [LVL_W:0] spr_21 = spread(a_side, k1_lvl, no_lvl);
     (* keep = "true" *) wire signed [LVL_W:0] spr_2w = spread(a_side, w_lvl,  no_lvl);
-    (* keep = "true" *) wire signed [LVL_W:0] spr_23 = spread(a_side, q3_lvl, no_lvl);
+    (* keep = "true" *) wire signed [LVL_W:0] spr_23 = spread(a_side, k3_lvl, no_lvl);
     (* keep = "true" *) wire signed [LVL_W:0] spr_22 = spread(a_side, q2_lvl, no_lvl);
     (* keep = "true" *) wire signed [LVL_W:0] spr_fa = spread(a_side, a_lvl,  no_lvl);
-    (* keep = "true" *) wire signed [LVL_W:0] spr_ca = spread(a_side, a_lvl,  co_lvl);
-    (* keep = "true" *) wire signed [LVL_W:0] spr_c2 = spread(a_side, q2_lvl, co_lvl);
-    (* keep = "true" *) wire signed [LVL_W:0] spr_c1 = spread(a_side, q1_lvl, co_lvl);
+    (* keep = "true" *) wire signed [LVL_W:0] spr_ca = spread(a_side, a_lvl,  p1_lvl);
+    (* keep = "true" *) wire signed [LVL_W:0] spr_c2 = spread(a_side, q2_lvl, p1_lvl);
+    (* keep = "true" *) wire signed [LVL_W:0] spr_c1 = spread(a_side, q1_lvl, p1_lvl);
     wire signed [LVL_W:0] spr_2  = from1 ? spr_21 : (fromw ? spr_2w : (from3 ? spr_23 : spr_22));
     wire signed [LVL_W:0] spr_f  = better_f ? spr_fa : (gone_f ? spr_2 : n_spr);     // unchanged: as it is
     wire signed [LVL_W:0] spr_c  = better_c ? spr_ca : (gone_c ? spr_c2 : spr_c1);
@@ -530,9 +609,12 @@ module mdp_itch_book #(
         n_bid_vld <= a_side ? o1_vld : (chg ? chg_vld : t1_vld);
         n_bid_lvl <= a_side ? o1_lvl : (chg ? chg_lvl : t1_lvl);
         n_bid_sz  <= a_side ? o1_sz  : (chg ? chg_sz  : t1_sz);
+        n_bid_ct  <= a_side ? o1_ct  : (chg ? chg_ct  : t1_ct);
         n_ask_vld <= a_side ? (chg ? chg_vld : t1_vld) : o1_vld;
         n_ask_lvl <= a_side ? (chg ? chg_lvl : t1_lvl) : o1_lvl;
         n_ask_sz  <= a_side ? (chg ? chg_sz  : t1_sz)  : o1_sz;
+        n_ask_ct  <= a_side ? (chg ? chg_ct  : t1_ct)  : o1_ct;
+        w_ord     <= ord_c;
         n_tot     <= (better || gone) ? new_tot : (hit ? upd_tot : tot);
         n_spr     <= f_sym ? spr_f : spr_c;
         w_better  <= better;
@@ -551,30 +633,31 @@ module mdp_itch_book #(
             c1_lvl[{w_sym, 1'b1}] <= n_ask_lvl;
             c1_sz[{w_sym, 1'b0}]  <= n_bid_sz;
             c1_sz[{w_sym, 1'b1}]  <= n_ask_sz;
+            c1_ct[{w_sym, 1'b0}]  <= n_bid_ct;
+            c1_ct[{w_sym, 1'b1}]  <= n_ask_ct;
             c_tot[w_sym]          <= n_tot;
         end
     end
 
     // Second to fourth best of the side touched by the step in WR.  c1..c4, the mask and the level RAM still hold the
     // state before the step here.  A removal moves everything up by at most one place, so
-    //   - the only level that has to be searched for is the fifth best: the best occupied one behind c4.  One encoder per
-    //     side, straight from flops, and each result only goes to the register of its own side;
+    //   - the only level that has to be searched for is the fifth best: the best occupied one behind c4.  k_mask is the occupancy
+    //     of the row in WR, so one encoder per direction serves all symbols;
     //   - a size is read from the RAM when its level moves from fourth to third, one move before an adder can need it.
-    wire              k1_vld = c1_vld[w_ix], k2_vld = c2_vld[w_ix], k3_vld = c3_vld[w_ix], k4_vld = c4_vld[w_ix];
-    wire [LVL_W-1:0]  k1_lvl = c1_lvl[w_ix], k2_lvl = c2_lvl[w_ix], k3_lvl = c3_lvl[w_ix], k4_lvl = c4_lvl[w_ix];
-    logic [2*N_SYM-1:0] c5_vld;
-    logic [LVL_W-1:0]   c5_lvl [0:2*N_SYM-1];
-    for (genvar g = 0; g < 2*N_SYM; g++) begin : g_c5
-        logic [N_LVL-1:0] m;
-        logic [LVL_W-1:0] l;
-        always_comb begin
-            l = '0;
-            for (int i = 0; i < N_LVL; i++) m[i] = mask[g][i] && ahead(g[0], c4_lvl[g], LVL_W'(i));
-            if (g[0]) begin for (int i = N_LVL-1; i >= 0; i--) if (m[i]) l = LVL_W'(i); end    // asks: lowest
-            else      begin for (int i = 0; i < N_LVL; i++)    if (m[i]) l = LVL_W'(i); end    // bids: highest
+    logic             c5_vld;
+    logic [LVL_W-1:0] c5_lvl, c5_a, c5_b;
+    logic [N_LVL-1:0] m5_a, m5_b;
+    always_comb begin
+        c5_a = '0;
+        c5_b = '0;
+        for (int i = 0; i < N_LVL; i++) begin
+            m5_a[i] = k_mask[i] && (LVL_W'(i) > k4_lvl);
+            m5_b[i] = k_mask[i] && (LVL_W'(i) < k4_lvl);
         end
-        assign c5_vld[g] = c4_vld[g] && (|m);
-        assign c5_lvl[g] = l;
+        for (int i = N_LVL-1; i >= 0; i--) if (m5_a[i]) c5_a = LVL_W'(i);      // asks: lowest
+        for (int i = 0; i < N_LVL; i++)    if (m5_b[i]) c5_b = LVL_W'(i);      // bids: highest
+        c5_vld = k4_vld && (w_side ? (|m5_a) : (|m5_b));
+        c5_lvl = w_side ? c5_a : c5_b;
     end
 
     // An add behind the second best level: at c3 or c4 (only sizes change), or a new level there.  A removal that empties
@@ -592,20 +675,50 @@ module mdp_itch_book #(
     logic             s2_vld, s3_vld, s4_vld;                                // s3, s4: without the moves up, selected below
     logic [LVL_W-1:0] s2_lvl, s3_lvl, s4_lvl;
     logic [LQ_W-1:0]  s3_sz;
+    cnt_t             s3_ct;
     always_comb begin
-        if (w_better)  begin s2_vld = k1_vld; s2_lvl = k1_lvl; s2_sz = c1_sz[w_ix]; end
+        if (w_better)  begin s2_vld = k1_vld; s2_lvl = k1_lvl; s2_sz = k1_sz; end
         else if (in2)  begin s2_vld = 1'b1;   s2_lvl = w_lvl;  s2_sz = delta_x;     end
-        else if (up2)  begin s2_vld = k3_vld; s2_lvl = k3_lvl; s2_sz = c3_sz[w_ix]; end
-        else           begin s2_vld = k2_vld; s2_lvl = k2_lvl; s2_sz = eq2 ? new_q : c2_sz[w_ix]; end
-        if (down3)     begin s3_vld = k2_vld; s3_lvl = k2_lvl; s3_sz = c2_sz[w_ix]; end
+        else if (up2)  begin s2_vld = k3_vld; s2_lvl = k3_lvl; s2_sz = k3_sz; end
+        else           begin s2_vld = k2_vld; s2_lvl = k2_lvl; s2_sz = eq2 ? new_q : k2_sz; end
+        if (down3)     begin s3_vld = k2_vld; s3_lvl = k2_lvl; s3_sz = k2_sz; end
         else if (in3)  begin s3_vld = 1'b1;   s3_lvl = w_lvl;  s3_sz = delta_x;     end
-        else           begin s3_vld = k3_vld; s3_lvl = k3_lvl; s3_sz = eq3 ? new_q : c3_sz[w_ix]; end
+        else           begin s3_vld = k3_vld; s3_lvl = k3_lvl; s3_sz = eq3 ? new_q : k3_sz; end
+        s2_ct = w_better ? k1_ct : (in2 ? CNT_ONE : (up2 ? k3_ct : (eq2 ? new_ct : k2_ct)));      // the counts go with the sizes
+        s3_ct = down3    ? k2_ct : (in3 ? CNT_ONE : (eq3 ? new_ct : k3_ct));
         if (down4)     begin s4_vld = k3_vld; s4_lvl = k3_lvl; end
         else if (in4)  begin s4_vld = 1'b1;   s4_lvl = w_lvl;  end
         else           begin s4_vld = k4_vld; s4_lvl = k4_lvl; end
     end
+    // the row after the step in WR: to the cache, and to the step in RD if that touches the same side
+    wire              u3_vld = up3 ? k4_vld : s3_vld;
+    wire [LVL_W-1:0]  u3_lvl = up3 ? k4_lvl : s3_lvl;
+    wire              u4_vld = up4 ? c5_vld : s4_vld;
+    wire [LVL_W-1:0]  u4_lvl = up4 ? c5_lvl : s4_lvl;
+    logic [N_LVL-1:0] u_mask;
+    always_comb begin
+        u_mask        = k_mask;
+        u_mask[w_lvl] = lvl_nz;
+    end
+    always_ff @(posedge clk) begin
+        k1_vld <= t1_vld;
+        k1_lvl <= t1_lvl;
+        k1_sz  <= t1_sz;
+        k1_ct  <= t1_ct;
+        k2_vld <= t2_vld;
+        k2_lvl <= t2_lvl;
+        k2_sz  <= t2_sz;
+        k2_ct  <= t2_ct;
+        k3_vld <= f_side ? u3_vld : q3_vld;
+        k3_lvl <= f_side ? u3_lvl : q3_lvl;
+        k3_sz  <= f_side ? (up3 ? bk_s4[t_ix] : s3_sz) : (a_side ? ra3_sz : rb3_sz);      // f_side: t_ix is the row in WR
+        k3_ct  <= f_side ? (up3 ? bc_s4[t_ix] : s3_ct) : c3_ct[t_ix];
+        k4_vld <= f_side ? u4_vld : q4_vld;
+        k4_lvl <= f_side ? u4_lvl : q4_lvl;
+        k_mask <= f_side ? u_mask : (a_side ? ra_mask : rb_mask);
+    end
     for (genvar g = 0; g < 2*N_SYM; g++) begin : g_c234
-        wire wr = w_v && (w_ix == (SYM_W+1)'(g));
+        wire wr = w_v && w_row[g];
         always_ff @(posedge clk) begin
             if (rst) begin
                 c2_vld[g] <= 1'b0;
@@ -613,15 +726,17 @@ module mdp_itch_book #(
                 c4_vld[g] <= 1'b0;
             end else if (wr) begin
                 c2_vld[g] <= s2_vld;
-                c3_vld[g] <= up3 ? c4_vld[g] : s3_vld;
-                c4_vld[g] <= up4 ? c5_vld[g] : s4_vld;
+                c3_vld[g] <= u3_vld;
+                c4_vld[g] <= u4_vld;
             end
             if (wr) begin
                 c2_lvl[g] <= s2_lvl;
                 c2_sz[g]  <= s2_sz;
-                c3_lvl[g] <= up3 ? c4_lvl[g] : s3_lvl;
+                c2_ct[g]  <= s2_ct;
+                c3_lvl[g] <= u3_lvl;
                 c3_sz[g]  <= up3 ? bk_s4[g]  : s3_sz;
-                c4_lvl[g] <= up4 ? c5_lvl[g] : s4_lvl;
+                c3_ct[g]  <= up3 ? bc_s4[g]  : s3_ct;
+                c4_lvl[g] <= u4_lvl;
             end
         end
     end
@@ -806,6 +921,7 @@ module mdp_itch_book #(
         w_ent   <= a_ent;
         w_sym   <= a_sym;
         w_side  <= a_side;
+        for (int i = 0; i < 2*N_SYM; i++) w_row[i] <= (t_ix == (SYM_W+1)'(i));
         w_lvl   <= a_lvl;
         w_sub   <= a_sub;
         w_delta <= d_c;
@@ -849,7 +965,7 @@ module mdp_itch_book #(
             ign_valid  <= a_v && !a_ph && t_ign;
             drop_valid <= a_v && !a_ph && !t_ign && (!len_ok || dec_drop);
             tob_valid  <= w_v && !w_half;
-            if (w_v) mask[w_ix][w_lvl] <= lvl_nz;
+            for (int i = 0; i < 2*N_SYM; i++) if (w_v && w_row[i]) mask[i][w_lvl] <= lvl_nz;
         end
     end
 
@@ -870,15 +986,26 @@ module mdp_itch_book #(
         wire [LVL_W:0]   e4 = best_of(m4, g[0]);
         always_ff @(posedge clk) if (!rst && !init_busy && l_v) begin
             if (c1_vld[g] !== e1[LVL_W] || (e1[LVL_W] && (c1_lvl[g] !== e1[LVL_W-1:0] ||
-                c1_sz[g] !== g_bank[g].mem[e1[LVL_W-1:0]] || c1_sz[g] === '0)))
+                c1_sz[g] !== g_bank[g].mem[e1[LVL_W-1:0]] || c1_ct[g] !== g_bank[g].cmem[e1[LVL_W-1:0]] || c1_sz[g] === '0)))
                 $fatal(1, "mdp_itch_book: cached best of side %0d is wrong", g);
-            if (c2_vld[g] !== e2[LVL_W] || (e2[LVL_W] && (c2_lvl[g] !== e2[LVL_W-1:0] || c2_sz[g] !== g_bank[g].mem[e2[LVL_W-1:0]])))
+            if (c2_vld[g] !== e2[LVL_W] || (e2[LVL_W] && (c2_lvl[g] !== e2[LVL_W-1:0] || c2_sz[g] !== g_bank[g].mem[e2[LVL_W-1:0]] || c2_ct[g] !== g_bank[g].cmem[e2[LVL_W-1:0]])))
                 $fatal(1, "mdp_itch_book: cached second best of side %0d is wrong", g);
-            if (c3_vld[g] !== e3[LVL_W] || (e3[LVL_W] && (c3_lvl[g] !== e3[LVL_W-1:0] || c3_sz[g] !== g_bank[g].mem[e3[LVL_W-1:0]])))
+            if (c3_vld[g] !== e3[LVL_W] || (e3[LVL_W] && (c3_lvl[g] !== e3[LVL_W-1:0] || c3_sz[g] !== g_bank[g].mem[e3[LVL_W-1:0]] || c3_ct[g] !== g_bank[g].cmem[e3[LVL_W-1:0]])))
                 $fatal(1, "mdp_itch_book: cached third best of side %0d is wrong", g);
             if (c4_vld[g] !== e4[LVL_W] || (e4[LVL_W] && c4_lvl[g] !== e4[LVL_W-1:0]))
                 $fatal(1, "mdp_itch_book: cached fourth best of side %0d is wrong", g);
         end
+    end
+    // The row handed from RD to WR must be the cached one, whatever the step in front did to it.
+    wire [SYM_W:0] ck_ix = {w_sym, w_side};
+    always_ff @(posedge clk) if (!rst && w_v) begin
+        if ({k1_vld, k2_vld, k3_vld, k4_vld} !== {c1_vld[ck_ix], c2_vld[ck_ix], c3_vld[ck_ix], c4_vld[ck_ix]} || k_mask !== mask[ck_ix] ||
+            (k1_vld && (k1_lvl !== c1_lvl[ck_ix] || k1_sz !== c1_sz[ck_ix])) || (k2_vld && (k2_lvl !== c2_lvl[ck_ix] || k2_sz !== c2_sz[ck_ix])) ||
+            (k3_vld && (k3_lvl !== c3_lvl[ck_ix] || k3_sz !== c3_sz[ck_ix] || k3_ct !== c3_ct[ck_ix])) ||
+            (k1_vld && k1_ct !== c1_ct[ck_ix]) || (k2_vld && k2_ct !== c2_ct[ck_ix]) || (k4_vld && k4_lvl !== c4_lvl[ck_ix]))
+            $fatal(1, "mdp_itch_book: the row in WR is not the cached row");
+        if (lvl_nz !== (new_q != '0) || new_ct.one !== (new_ct.n == ORD_AW'(1))) $fatal(1, "mdp_itch_book: order count and level total disagree");
+        if (w_row !== (2*N_SYM)'(1) << ck_ix) $fatal(1, "mdp_itch_book: wrong row selected for writing");
     end
     always_ff @(posedge clk)
         if (!rst && w_v && n_bid_vld && n_ask_vld && n_spr !== {1'b0, n_ask_lvl} - {1'b0, n_bid_lvl})

@@ -102,7 +102,7 @@ class Bench:
         for _ in range(4):
             await RisingEdge(d.clk)
         d.rst.value = 0
-        for _ in range(4000):
+        for _ in range(I.N_ORD + 3000):
             await RisingEdge(d.clk)
             if int(d.ready.value):
                 break
@@ -248,7 +248,7 @@ async def test_hazards_random(dut):
                             max_exp=rng.choice((100 * 7, 100 * 40 + 99, 0xFFFFFFFF)), qty=100)
                 await b.start(cfg)
                 n = N_MSG // 4 if not idle else N_MSG // 8
-                msgs = hot_traffic(rng, cfg, n, slots=(2, 24, 6, 40)[part], levels=(3, 20, 8, 30)[part], syms=(1, 1, 2, 4)[(part + seed) % 4],
+                msgs = hot_traffic(rng, cfg, n, slots=(2, 24, 6, 40)[part], levels=(3, 20, 8, 30)[part], syms=(1, 1, 2, I.N_SYM)[(part + seed) % 4],
                                    crossed=part % 2 == 0, deep=part % 2 == 1)
                 used = await b.run(msgs, idle, rng)
                 m = b.model
@@ -272,7 +272,7 @@ async def test_empty_the_book(dut):
         for mode in ("best first", "worst first", "random", "refill"):
             cfg = I.Cfg(sig_en=1, sig_edge=8, buy_px=1_500_000 + 6300)
             await b.start(cfg)
-            sym = rng.randrange(4)
+            sym = rng.randrange(I.N_SYM)
             lv = list(range(1, 64) if side == S else range(63))
             other = I.pack_add(900, B + S - side, 50, cfg.watch[sym], cfg.base_px + (0 if side == S else 63) * cfg.tick)
             px = lambda l: cfg.base_px + l * cfg.tick
@@ -292,6 +292,65 @@ async def test_empty_the_book(dut):
 
 
 @cocotb.test()
+async def test_full_table(dut):
+    """Every slot of the order table and every {symbol, side, level} in use at the same time, one message per cycle.  Then every
+    order is found again by its full reference (an alias with another tag is refused in every slot) and removed, so
+    a missing address, symbol or level bit anywhere shows up."""
+    b = Bench(dut)
+    rng = random.Random(77)
+    cfg = I.Cfg(sig_en=1, sig_edge=8, buy_px=1_500_000 + 6300)
+    await b.start(cfg)
+    n = I.N_ORD
+    cells = [(s, d, l) for s in range(I.N_SYM) for d in (S, B) for l in range(I.N_LVL)]
+    use = [cells[i % len(cells)] for i in range(n)]
+    rng.shuffle(use)
+    tag = [rng.getrandbits(64 - I.ORD_AW) << I.ORD_AW for _ in range(n)]
+    adds = [I.pack_add(tag[r] | r, d, rng.randint(1, 10**6), cfg.watch[s], cfg.base_px + l * cfg.tick) for r, (s, d, l) in enumerate(use)]
+    rng.shuffle(adds)
+    await b.run(adds)
+    assert len(b.model.tbl) == n and len(b.model.tobs) == n, "the table did not fill up"
+    assert len({k for k, q in b.model.lvl.items() if q}) == len(cells)
+    slots = list(range(n))
+    rng.shuffle(slots)
+    # reset with everything in use: the clear has to reach every slot and every level total
+    await b.start(cfg)
+    await b.run([I.pack_delete(tag[r] | r) for r in slots])
+    assert b.model.drops == [I.R_UNK_REF] * n
+    b.model.drops.clear()
+    await b.run(adds)
+    alias = [I.pack_exec(tag[r] ^ (1 << rng.randrange(I.ORD_AW, 64)) | r, 1) for r in slots]
+    await b.run(alias + [I.pack_add(tag[r] | r, S, 1, cfg.watch[0], cfg.base_px) for r in slots[:64]])
+    assert b.model.drops.count(I.R_UNK_REF) == n and b.model.drops.count(I.R_DUP_REF) == 64
+    # every order gets a new reference in its own slot: all tag bits of the second reference of a replace
+    old, tag = tag, [rng.getrandbits(64 - I.ORD_AW) << I.ORD_AW for _ in range(n)]
+    lvls = {e[0] & (n - 1): e[3] for e in b.model.tbl.values()}
+    await b.run([I.pack_replace(old[r] | r, tag[r] | r, rng.randint(1, 10**6), cfg.base_px + lvls[r] * cfg.tick) for r in slots])
+    rng.shuffle(slots)
+    await b.run([I.pack_delete(tag[r] | r) for r in slots])
+    assert not b.model.tbl and not any(b.model.lvl.values()) and len(b.model.tobs) == 3 * n
+    dut._log.info(f"{n} orders on {len(cells)} levels of {I.N_SYM} symbols: added, looked up, replaced and removed without a bubble")
+
+
+@cocotb.test()
+async def test_level_total_width(dut):
+    """More than half of the table at the largest size on ONE level.  The orders that stay add up to exactly half the range of a level
+    total: with one bit less the total would read 0, the ask would look tiny next to the bid, and the microprice would fire.
+    With one bit less in the order count, the level would look empty while thousands of orders rest on it."""
+    b = Bench(dut)
+    cfg = I.Cfg(sig_en=1, sig_edge=15, buy_px=1_500_000 + 6300)
+    await b.start(cfg)
+    half, w = I.N_ORD // 2, cfg.watch[I.N_SYM - 1]
+    p = cfg.base_px + 40 * cfg.tick
+    big = [I.pack_add(r, S, 0xFFFFFFFF, w, p) for r in range(half)]
+    rest = [I.pack_add(half, S, half, w, p), I.pack_add(half + 1, S, 12345, w, p), I.pack_add(half + 9, B, 7, w, p - cfg.tick)]
+    await b.run(big + rest)
+    await b.run([I.pack_delete(half + 1), I.pack_exec(0, 1), I.pack_add(half + 2, S, 1, w, p)])
+    assert b.model.lvl[(I.N_SYM - 1, 1, 40)] == 1 << (31 + I.ORD_AW) and not b.model.orders_tx
+    await b.run([I.pack_delete(r) for r in range(half + 1)] + [I.pack_delete(half + 2)])
+    assert len(b.model.tbl) == 1 and b.model.tobs[-1].ask_vld == 0 and all(t.ask_vld for t in b.model.tobs[:-1])
+
+
+@cocotb.test()
 async def test_exposure_back_to_back(dut):
     """A symbol that fires in every second cycle hits its exposure limit at exactly the right order."""
     b = Bench(dut)
@@ -304,7 +363,7 @@ async def test_exposure_back_to_back(dut):
     # two symbols interleaved: a limit per symbol
     cfg = I.Cfg(max_exp=300, qty=100)
     await b.start(cfg)
-    msgs = [m for i in range(6) for m in (I.pack_add(1, S, 5, cfg.watch[0], cfg.base_px), I.pack_add(2, S, 5, cfg.watch[3], cfg.base_px),
+    msgs = [m for i in range(6) for m in (I.pack_add(1, S, 5, cfg.watch[0], cfg.base_px), I.pack_add(2, S, 5, cfg.watch[I.N_SYM - 1], cfg.base_px),
                                           I.pack_delete(1), I.pack_delete(2))]
     assert await b.run(msgs) == 24
     assert len(b.model.orders_tx) == 6 and len(b.model.rejects) == 6
@@ -317,7 +376,7 @@ async def test_throughput(dut):
     cfg = I.Cfg()
     n = 500
     px = lambda l: cfg.base_px + (l % 64) * cfg.tick
-    add = lambda r: I.pack_add(r, B, 1000, cfg.watch[r % 4], px(r))
+    add = lambda r: I.pack_add(r, B, 1000, cfg.watch[r % I.N_SYM], px(r))
     kinds = {"add": ([], [add(r) for r in range(1, n + 1)]),
              "execute, same order": ([I.pack_add(1, B, 1000, cfg.watch[0], px(1))], [I.pack_exec(1, 1) for _ in range(n)]),
              "delete": ([add(r) for r in range(1, n + 1)], [I.pack_delete(r) for r in range(1, n + 1)]),

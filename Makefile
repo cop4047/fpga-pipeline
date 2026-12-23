@@ -10,9 +10,11 @@
 #   make itch-sim       ITCH 5.0 framer cocotb regression (Icarus)      ~30 s
 #   make itch-pipe      full ITCH 5.0 pipeline cocotb regression         ~40 s
 #   make itch-book      book alone, one message offered per cycle (hazards, throughput)  ~45 s
+#   make itch-hist      latency histogram alone  ~30 s
 #   make itch-lint      Verilator -Wall lint of the whole ITCH design
 #   make itch-mutation  inject bugs into the framer, check the TB catches them  ~3 min
 #   make itch-book-mutation  same for the book and its forwarding paths (book tests, then pipeline tests), 16 at a time
+#   make itch-size-mutation  table sizes and widths, and the latency histogram
 #   make itch-ouch-mutation  same for the OUCH transmitter and the early start
 #   syn/sweep_par.tcl   all clock targets at once (separate Vivado processes)
 #   make itch-yosys     open-source resource ESTIMATE of the ITCH design
@@ -24,7 +26,7 @@
 PART   ?= xc7k70tfbg676-2
 PERIOD ?= 6.4
 
-.PHONY: sim lint mutation sta formal yosys vivado sweep clean itch-sim itch-book itch-pipe itch-lint itch-mutation itch-book-mutation itch-ouch-mutation itch-yosys \
+.PHONY: sim lint mutation sta formal yosys vivado sweep clean itch-sim itch-book itch-hist itch-size-mutation itch-pipe itch-lint itch-mutation itch-book-mutation itch-ouch-mutation itch-yosys \
         ptp-sim ptp-lint ptp-mutation
 
 sim:
@@ -48,10 +50,13 @@ itch-sim:
 itch-book:
 	$(MAKE) -C tb_itch TOP=book SIM_BUILD=sim_build_book
 
+itch-hist:
+	$(MAKE) -C tb_itch TOP=hist SIM_BUILD=sim_build_hist
+
 itch-pipe:
 	$(MAKE) -C tb_itch TOP=pipeline
 
-ITCH_RTL = rtl/mdp_fifo.sv rtl/mdp_sync2.sv rtl/mdp_async_fifo.sv rtl/mdp_rst_sync.sv rtl/mdp_ptp_rtc.sv rtl/mdp_lat_stats.sv \
+ITCH_RTL = rtl/mdp_fifo.sv rtl/mdp_sync2.sv rtl/mdp_async_fifo.sv rtl/mdp_rst_sync.sv rtl/mdp_ptp_rtc.sv rtl/mdp_lat_stats.sv rtl/mdp_lat_hist.sv \
            rtl/mdp_itch_unit.sv rtl/mdp_itch_frame.sv rtl/mdp_itch_book.sv rtl/mdp_ouch_tx.sv rtl/mdp_itch_top.sv
 
 itch-lint: ptp-lint
@@ -72,6 +77,10 @@ ptp-mutation:
 	python3 tb_itch/mutation_test.py --suite ts-framer
 	python3 tb_itch/mutation_test.py --suite ts-pipe
 	python3 tb_itch/mutation_test.py --suite cdc-pipe
+
+itch-size-mutation:
+	python3 tb_itch/mutation_test.py --suite hist -j 16
+	python3 tb_itch/mutation_test.py --suite size -j 16
 
 itch-ouch-mutation:
 	python3 tb_itch/mutation_test.py --suite ouch -j 16

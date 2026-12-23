@@ -20,7 +20,7 @@
 //   take                         1
 //   req_data                     valid
 module mdp_ouch_tx #(
-    parameter int SYM_W = 2
+    parameter int SYM_W = 3
 ) (
     input  logic        clk,
     input  logic        rst,

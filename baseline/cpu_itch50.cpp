@@ -35,9 +35,9 @@
 
 namespace {
 
-constexpr int SYM_W = 2, N_SYM = 1 << SYM_W;
+constexpr int SYM_W = 3, N_SYM = 1 << SYM_W;
 constexpr int LVL_W = 6, N_LVL = 1 << LVL_W;
-constexpr int ORD_AW = 10, N_ORD = 1 << ORD_AW;
+constexpr int ORD_AW = 12, N_ORD = 1 << ORD_AW;
 constexpr uint32_t TICK = 100;  // $0.01 in Price(4); the loader refuses other values
 constexpr size_t BLOCKS_OFF = 62, ORDER_FRAME_LEN = 91, MIN_BLOCK = 12;
 constexpr uint32_t OUCH_MAX_QTY = 999999, OUCH_MAX_PX = 1999999900;  // see model/itch50.py

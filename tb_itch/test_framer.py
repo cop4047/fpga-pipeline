@@ -407,3 +407,27 @@ async def test_duplicate_short_first_block(dut):
     await env.drain()
     env.check(model)
     assert env.ev["dup"] == 8 * 6 and env.ev["gap"] == 0, env.ev
+
+
+@cocotb.test()
+async def test_cut_in_last_beat(dut):
+    """Frames cut 1 to 16 bytes before the end of their last block, for every lane that block can start and end in.  When the
+    cut and the missing last byte fall into the same beat, only s_tkeep tells that the block never completed."""
+    env = Env(dut)
+    await env.start()
+    cfg = env.cfg
+    rng = random.Random(8)
+    model = I.Model(cfg)
+    same_beat = 0
+    for pad in range(12, 20):                                      # start lane of the second block
+        for ln in range(19, 27):                                   # its end lane
+            for cut in (*range(1, 9), rng.randint(9, 16)):
+                seq = int(model.expected or 1)
+                f = I.build_frame([I.pack_other(ord("S"), pad), I.pack_other(ord("D"), ln)], cfg, seq)
+                same_beat += (len(f) - 1) // 8 == (len(f) - cut - 1) // 8
+                f = f[:len(f) - cut]
+                model.process_frame(f)
+                await env.send_frame(f, rng, gap_choices=(0, 0, 1))
+    await env.drain()
+    env.check(model)
+    assert model.st["trunc"] == 8 * 8 * 9 == model.st["msgs"] and same_beat > 200

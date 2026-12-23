@@ -27,6 +27,7 @@ from cocotb.utils import get_sim_time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "model"))
 import itch50 as I  # noqa: E402
 import test_book  # noqa: E402  (its generator of dependent messages)
+import test_hist  # noqa: E402  (the bin edges of the latency histogram)
 
 PERIOD_PS = 6400                       # 156.25 MHz network clock
 # Core clock.  ASYNC=1 builds the design with an unrelated core clock and Gray-coded async FIFOs
@@ -108,6 +109,8 @@ class Env:
         d.ptp_set_en.value = 0
         d.ptp_set_time.value = 0
         d.stat_clear.value = 0
+        d.hist_rd_en.value = 0
+        d.hist_rd_bin.value = 0
 
     def apply_risk(self):
         """Signal and risk settings: static ones may only change while the pipeline is idle."""
@@ -210,7 +213,8 @@ class Env:
         await RisingEdge(d.clk)
         self._cur = bytearray()
         self._mon = [cocotb.start_soon(self._monitor_core()), cocotb.start_soon(self._monitor_net())]
-        for _ in range(4000):
+        # clearing the order table takes 2^ORD_AW cycles of the core clock
+        for _ in range(I.N_ORD * (self.core_ps if ASYNC else self.net_ps) // self.net_ps + 3000):
             await RisingEdge(d.clk)
             if int(d.o_ready.value):
                 for _ in range(20):                  # let the threshold search settle
@@ -371,6 +375,37 @@ class Env:
             assert int(d.lat_min.value) == min(self.lats)
             assert int(d.lat_max.value) == max(self.lats)
             assert int(d.lat_sum.value) == sum(self.lats)
+        assert self.hist_backdoor() == self.hist_expected(), "latency histogram differs from the per-order latencies"
+
+    def hist_expected(self):
+        want = [0] * 64
+        for v in self.lats:
+            want[test_hist.bin_of(v)] += 1
+        return want
+
+    def hist_backdoor(self):
+        """The bins straight from the memory (takes no time); test_histogram reads them through the port."""
+        h = self.dut.u_hist
+        used = int(h.used.value)
+        return [int(h.mem[b].value) if used >> b & 1 else 0 for b in range(64)]
+
+    async def hist_port(self):
+        """The bins through the host port."""
+        d = self.dut
+        out = []
+        for b in range(64):
+            d.hist_rd_en.value = 1
+            d.hist_rd_bin.value = b
+            await RisingEdge(d.clk)
+            d.hist_rd_en.value = 0
+            for _ in range(20):
+                await RisingEdge(d.clk)
+                if int(d.hist_rd_valid.value):
+                    break
+            else:
+                raise AssertionError(f"no answer for bin {b}")
+            out.append(int(d.hist_rd_cnt.value))
+        return out
 
 
 # --------------------------------------------------------------- shorthands
@@ -595,7 +630,7 @@ async def test_directed_edges(dut):
         I.pack_add(big, B, 5, A0, base + 6 * tick),
         I.pack_add(big ^ (1 << 60), B, 5, A0, base + 6 * tick),          # COLLISION
         I.pack_add(big ^ (1 << 33), B, 5, A0, base + 6 * tick),          # COLLISION
-        I.pack_add(big ^ (1 << 10), B, 5, A0, base + 6 * tick),          # COLLISION (lowest tag bit)
+        I.pack_add(big ^ (1 << I.ORD_AW), B, 5, A0, base + 6 * tick),          # COLLISION (lowest tag bit)
         I.pack_delete(big ^ (1 << 60)),                                  # UNK_REF (slot holds another tag)
         I.pack_delete(big ^ (1 << 40)),                                  # UNK_REF
         I.pack_replace(big, big ^ (1 << 50), 5, base + 7 * tick),        # same slot, new tag: allowed
@@ -788,7 +823,7 @@ async def test_microprice_boundary(dut):
         msgs = []
         for sp, a, b in vec:
             bl = rng.randint(max(0, -sp), min(63, 63 - sp))
-            sym = rng.randrange(4)
+            sym = rng.randrange(I.N_SYM)
             adds = [add(ref, I.SIDE_S, a, sym, bl + sp, cfg)] + ([add(ref + 1, I.SIDE_B, b, sym, bl, cfg)] if b else [])
             dels = [I.pack_delete(ref)] + ([I.pack_delete(ref + 1)] if b else [])
             rng.shuffle(adds)
@@ -886,13 +921,13 @@ async def test_risk_gate(dut):
     await env.change(col_lo=px(cfg, 5) + 1, col_hi=px(cfg, 12) - 1)    # off-tick limits
     for lvl, want in ((5, I.RJ_COLLAR), (6, 0), (11, 0), (12, I.RJ_COLLAR)):
         assert await trigger(lvl=lvl) == want
-    await env.change(clear=range(4), col_lo=0, col_hi=0xFFFFFFFF, max_exp=300)
+    await env.change(clear=range(I.N_SYM), col_lo=0, col_hi=0xFFFFFFFF, max_exp=300)
     assert [await trigger(1) for _ in range(5)] == [0, 0, 0, I.RJ_EXPOSURE, I.RJ_EXPOSURE]
     assert await trigger(2) == 0                                      # another symbol has its own budget
     await env.change(clear=[1])
     assert [await trigger(1) for _ in range(4)] == [0, 0, 0, I.RJ_EXPOSURE]
     assert [await trigger(2) for _ in range(3)] == [0, 0, I.RJ_EXPOSURE]
-    await env.change(clear=range(4), max_exp=299)                      # one share short of the third order
+    await env.change(clear=range(I.N_SYM), max_exp=299)                      # one share short of the third order
     assert [await trigger(3) for _ in range(3)] == [0, 0, I.RJ_EXPOSURE]
     await env.change(kill=1)
     assert await trigger(0, rearm=False) == I.RJ_KILL
@@ -903,7 +938,7 @@ async def test_risk_gate(dut):
     await env.change(kill=1, max_qty=1, max_exp=1, col_lo=0xFFFFFFFF)
     assert await trigger(1) == I.RJ_KILL | I.RJ_QTY | I.RJ_EXPOSURE | I.RJ_COLLAR
     # strategy switched off: neither an order nor a reject, and switching it on re-evaluates at the next update
-    await env.change(clear=range(4), kill=0, col_lo=0, max_qty=0xFFFFFFFF, max_exp=0xFFFFFFFF, en=0)
+    await env.change(clear=range(I.N_SYM), kill=0, col_lo=0, max_qty=0xFFFFFFFF, max_exp=0xFFFFFFFF, en=0)
     n = (len(env.model.orders_tx), len(env.model.rejects))
     await send(add(6000, I.SIDE_S, 5, 2, 9, cfg))
     assert n == (len(env.model.orders_tx), len(env.model.rejects))
@@ -911,12 +946,12 @@ async def test_risk_gate(dut):
     await send(add(6001, I.SIDE_S, 5, 2, 9, cfg))
     assert len(env.model.orders_tx) == n[0] + 1
     # a sum past 2^32 must not wrap under the limit (thousands of orders away, so the counter is set directly)
-    await env.change(clear=range(4), kill=0, col_lo=0, qty=100, max_qty=0xFFFFFFFF, max_exp=0xFFFFFFFF)
+    await env.change(clear=range(I.N_SYM), kill=0, col_lo=0, qty=100, max_qty=0xFFFFFFFF, max_exp=0xFFFFFFFF)
     dut.u_book.exposure[3].value = env.model.exposure[3] = (1 << 32) - 150
     await RisingEdge(dut.clk)
     assert [await trigger(3) for _ in range(2)] == [0, I.RJ_EXPOSURE]
     # OUCH 4.2 takes fewer than 1,000,000 shares, whatever limit the host sets
-    await env.change(clear=range(4), qty=999_999)
+    await env.change(clear=range(I.N_SYM), qty=999_999)
     assert await trigger(3) == 0
     await env.change(qty=1_000_000)
     assert await trigger(3) == I.RJ_QTY
@@ -976,13 +1011,13 @@ async def test_ouch_fields(dut):
                                (I.OUCH_MAX_PX - 6300, 999_999, 99_999, 999_999), (I.OUCH_MAX_PX - 6200, 7, 99_998, 1)):
         cfg = I.Cfg(base_px=base, buy_px=base + 6300, qty=qty, tif=tif, min_qty=mq, tok_prefix=b"aZ09 q", firm=b"WXYZ",
                     display=b"d", capacity=b"c", iso=b"i", cross=b"x", customer=b"u",
-                    watch=[b"ABCDEFGH", b"IJKLMNOP", b"QRSTUVWX", b"abcdefgh"],
+                    watch=[b"ABCDEFGH", b"IJKLMNOP", b"QRSTUVWX", b"abcdefgh", b"ijklmnop", b"qrstuvwx", b"01234567", b"89YZyz-+"][:I.N_SYM],
                     dst_mac=0x313233343536, src_mac=0x414243444546, src_ip=0x51525354, dst_ip=0x61626364,
                     sport=0x7172, o_dport=0x8182)
         await env.start(cfg)
         want, ref = [], 1
-        for k in range(20):
-            sym, lvl = k % 4, (0, 63, 31, 62, 1)[k % 5]
+        for k in range(40):
+            sym, lvl = k % I.N_SYM, (0, 63, 31, 62, 1)[k % 5]
             p = px(cfg, lvl)
             await env.send_frame(I.build_frame([add(ref, I.SIDE_S, 5, sym, lvl, cfg), I.pack_delete(ref)], cfg, 2 * k + 1), gap=8)
             ref += 1
@@ -997,7 +1032,7 @@ async def test_ouch_fields(dut):
             assert o[:12] == b"123456ABCDEF" and o[26:38] == bytes.fromhex("515253546162636471728182")
         seen |= {f["price"] for f in want}
         assert all(r == (k, I.RJ_COLLAR) or r[1] == I.RJ_COLLAR for k, r in enumerate(env.rejects))
-        assert len(env.rejects) == 20 - len(want)
+        assert len(env.rejects) == 40 - len(want)
     assert I.OUCH_MAX_PX in seen and env.rejects, "the price limit was not reached from both sides"
 
 
@@ -1048,10 +1083,10 @@ async def test_random_signal(dut):
             for k, f in enumerate(gen(random.Random(1000 + seed), cfg, n)):
                 if k and k % 50 == 0:
                     lo, hi = sorted((rng.randint(0, 40), rng.randint(0, 40)))
-                    await env.change(clear=[s for s in range(4) if rng.random() < 0.5],
+                    await env.change(clear=[s for s in range(I.N_SYM) if rng.random() < 0.5],
                                      sig_edge=rng.randint(1, 15), qty=rng.randint(1, 500),
                                      max_qty=rng.choice((400, 10**6)),
-                                     max_exp=rng.choice((1500, 0xFFFFFFFF)), kill=int(rng.random() < 0.1),
+                                     max_exp=rng.choice((1500, 0xFFFFFFFF)), kill=int(rng.random() < 0.25),
                                      col_lo=px(cfg, lo) if rng.random() < 0.3 else 0,
                                      col_hi=px(cfg, hi) if rng.random() < 0.3 else 0xFFFFFFFF)
                 await env.send_frame(f, rng, idle_in_frame=0.03, gap=rng.choice((0, 0, 1, 3, 10)))
@@ -1153,7 +1188,7 @@ async def test_burst_and_overflow(dut):
     cfg = env.cfg
     rng = random.Random(5)
     # 35 Adds in one frame (38 bytes each)
-    msgs = [add(r, rng.choice((I.SIDE_B, I.SIDE_S)), rng.randint(1, 900), rng.randrange(4),
+    msgs = [add(r, rng.choice((I.SIDE_B, I.SIDE_S)), rng.randint(1, 900), rng.randrange(I.N_SYM),
                 rng.randint(0, 40), cfg) for r in range(1, 36)]
     f = I.build_frame(msgs, cfg, 1)
     assert len(f) <= 1500
@@ -1214,7 +1249,7 @@ def burst_mixes(cfg):
     while len(ms) < 1200:
         if len(ms) % 24 == 22:
             ref += 1
-            sym = n_fire % 4
+            sym = n_fire % I.N_SYM
             if n_fire % 3 == 2:                                    # an earlier ask, moved to the threshold
                 ms[-1] = add(ref, S, 50, sym, 50, cfg)
                 ref += 1
@@ -1229,7 +1264,7 @@ def burst_mixes(cfg):
             ref += 1
             side = rng.choice((S, B))
             live[ref] = side
-            ms.append(add(ref, side, rng.randint(1, 900), rng.randrange(4), rng.randint(30, 60) if side == S else rng.randint(0, 24), cfg))
+            ms.append(add(ref, side, rng.randint(1, 900), rng.randrange(I.N_SYM), rng.randint(30, 60) if side == S else rng.randint(0, 24), cfg))
             continue
         r = rng.choice(list(live))
         if k < 0.7:
@@ -1335,7 +1370,7 @@ async def test_duplicate_watch_entries(dut):
     """Two watchlist slots with the same name: the lowest index wins (model: list.index)."""
     env = Env(dut)
     cfg = I.Cfg()
-    cfg.watch = [b"AAPL    ", b"MSFT    ", b"AAPL    ", b"NVDA    "]
+    cfg.watch = [b"AAPL    ", b"MSFT    ", b"AAPL    ", b"NVDA    "] * (I.N_SYM // 4)
     await env.start(cfg)
     base, tick = cfg.base_px, cfg.tick
     msgs = [I.pack_add(1, I.SIDE_S, 10, b"AAPL    ", base + 40 * tick),
@@ -1382,6 +1417,84 @@ async def test_latency_hw(dut):
     key = "latency_hw" if not ASYNC else f"latency_hw_async_core{CORE_PERIOD_PS}ps"
     _save(key, {"ns_by_start_lane": {str(k): round(v, 3) for k, v in sorted(res.items())},
                 "best_ns": round(best, 3), "worst_ns": round(worst, 3)})
+
+
+@cocotb.test()
+async def test_histogram(dut):
+    """The on-chip histogram of a run with queueing orders: read through the port while orders arrive and afterwards, equal
+    to the per-order latencies, cleared together with the other statistics, percentiles within one bin."""
+    env = Env(dut)
+    await env.start()
+    cfg = env.cfg
+    rng = random.Random(21)
+    ref, seq = 1, 1
+
+    async def orders(groups):
+        """Bursts of 1 to 8 symbols that trigger together, so that orders wait for the transmitter."""
+        nonlocal ref, seq
+        for _ in range(groups):
+            syms = rng.sample(range(I.N_SYM), rng.choice((1, 1, 1, 2, 3, I.N_SYM)))
+            ms = [add(ref + i, I.SIDE_S, 10, s, 5, cfg) for i, s in enumerate(syms)] + [I.pack_delete(ref + i) for i in range(len(syms))]
+            ref += len(syms)
+            await env.send_frame(I.build_frame(ms, cfg, seq), gap=rng.randint(0, 40) + 10 * len(syms))
+            seq += len(ms)
+    await orders(60)
+    await env.drain()
+    env.check()
+    assert await env.hist_port() == env.hist_expected()
+    # the port in use while orders arrive: counts only grow and end at the right values
+    task = cocotb.start_soon(orders(60))
+    prev, reads = env.hist_expected(), 0
+    while not task.done():
+        now = await env.hist_port()
+        assert all(a <= b for a, b in zip(prev, now)), "a count went down"
+        prev, reads = now, reads + 1
+    await env.drain()
+    env.check()
+    h = await env.hist_port()
+    assert h == env.hist_expected() and sum(h) == int(dut.lat_cnt.value) == len(env.orders) and reads > 2
+    v, res = sorted(env.lats), {}
+    for p in (50, 90, 99, 100):
+        k, acc = -(-len(v) * p // 100), 0
+        for b in range(64):                               # what software would do with the 64 counts
+            acc += h[b]
+            if acc >= k:
+                break
+        lo, hi = test_hist.EDGES[b], test_hist.EDGES[b + 1]
+        assert lo <= v[k - 1] < hi, f"p{p}: {v[k - 1]} outside its bin"
+        res[f"p{p}"] = dict(exact_ns=round(v[k - 1] / 256, 1), bin_ns=[lo / 256, hi / 256])
+    dut._log.info(f"histogram of {len(v)} orders: { {f'{test_hist.edge_ns(b):g} ns': c for b, c in enumerate(h) if c} }, {res}")
+    assert sum(c > 0 for c in h) >= I.N_SYM                 # one per place in the queue
+    if not ASYNC:
+        _save("latency_histogram", {"orders": len(v), "percentiles": res,
+                                    "bins_from_ns": {f"{test_hist.edge_ns(b):g}": c for b, c in enumerate(h) if c}})
+    # cleared with the other statistics, in the same cycle
+    dut.stat_clear.value = 1
+    await RisingEdge(dut.clk)
+    dut.stat_clear.value = 0
+    await RisingEdge(dut.clk)
+    assert await env.hist_port() == [0] * 64 and int(dut.lat_cnt.value) == 0
+    # a clear at every phase of an order's way through the statistics: both keep or both discard it
+    kept = 0
+    for phase in range(24):
+        env.lats.clear()
+        dut.stat_clear.value = 1
+        await RisingEdge(dut.clk)
+        dut.stat_clear.value = 0
+        ms = [add(ref, I.SIDE_S, 10, 0, 5, cfg), I.pack_delete(ref)]
+        ref += 1
+        await env.send_frame(I.build_frame(ms, cfg, seq))
+        seq += 2
+        for _ in range(phase):
+            await RisingEdge(dut.clk)
+        dut.stat_clear.value = 1
+        await RisingEdge(dut.clk)
+        dut.stat_clear.value = 0
+        await env.drain()
+        n = int(dut.lat_cnt.value)
+        assert sum(env.hist_backdoor()) == n, f"phase {phase}: histogram and count disagree"
+        kept += n
+    assert 0 < kept < 24
 
 
 @cocotb.test()

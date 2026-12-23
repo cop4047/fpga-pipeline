@@ -15,6 +15,7 @@ a board (see *What is not verified*).
 | Gray-coded async FIFO | `mdp_async_fifo.sv`, `mdp_sync2.sv` | both | The two clock crossings (message path and order path) |
 | Reset synchronisers | `mdp_rst_sync.sv` | each | Asynchronous assert, synchronous release, one per domain |
 | Latency statistics | `mdp_lat_stats.sv` | network | last / min / max / sum / count of (egress time − ingress stamp), plus a per-order stream |
+| Latency histogram | `mdp_lat_hist.sv` | network | 64 log-linear bins of the same values in one block RAM, read by the host one bin at a time |
 
 ```
         network clock `clk` (156.25 MHz)            core clock `clk_core`          network clock
@@ -44,6 +45,24 @@ the stamp travels as ordinary data through both FIFOs. That is the point of the 
 a latency measurement across a CDC would otherwise need two synchronised clocks.
 
 Carried timestamp width: 40 bits = 32 bits of ns + 8 fractional bits (1/256 ns).
+
+### Histogram (`mdp_lat_hist`)
+
+Minimum, maximum and mean say nothing about the tail, so every latency is also counted in one of 64 bins:
+
+| Latency | Bins | Width |
+|---|---|---|
+| 0 to 64 ns | 0 to 15 | 4 ns, less than one 6.4 ns clock cycle, so every cycle count has its own bin |
+| 64 to 4,096 ns | 16 to 63 | 8 bins per octave, at most 12.5 % of the value |
+| above | 63 | nothing is left out |
+
+- Input is the registered `lat_value`, so nothing is added to the order path or to the 40-bit subtract.
+- It takes an event in every cycle: the read-modify-write forwards the last two counts (d = 1, 2). Orders are at least 12 cycles apart,
+  so in this design the forwarding is never needed; the unit test drives it at full rate.
+- `stat_clear` clears it in one cycle (a valid bit per bin instead of a 64-cycle sweep) and drops exactly the events that the other
+  statistics drop. When traffic has stopped, the bins add up to `lat_cnt`.
+- Host read: pulse `hist_rd_en` with `hist_rd_bin`; `hist_rd_valid` and `hist_rd_cnt` follow 4 cycles later, or later if an event needs the port.
+  Bins are read one after the other, so stop the traffic for a consistent snapshot.
 
 ## 3. The clock (`mdp_ptp_rtc`)
 

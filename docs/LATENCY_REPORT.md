@@ -13,6 +13,7 @@ numbers are saved in `tb_itch/results_pipeline.json` under `line_rate_burst`.
 - **Wire to book**: from the edge that captures the last byte of a message to the edge at which the updated best bid and ask are
   registered. That is also the edge at which an order starts on `m_axis`. Drops and ignored messages have no such value.
 - Percentiles are nearest-rank over all messages of the burst. Every result is also checked bit-exactly against `model/itch50.py`.
+- "After" was measured with 1,024 orders and 4 symbols, and again on 2026-12-23 with 4,096 orders and 8 symbols: every number is the same.
 - "Before" is the book of commit `bd9f519` (one message in flight) under the same stimulus. Lost messages are counted by the design itself
   (`cnt_ovf`). No percentiles are given for bursts in which messages were lost, because they would only describe the survivors.
 
@@ -53,6 +54,18 @@ for any wait, and that no message ever waits longer.
 |---|---|---|---|---|
 | Before | 4 | 6 | 13 | 13 |
 | After | **4** | **4** | **5** | **5** |
+
+## Distribution from the on-chip histogram (`mdp_lat_hist`)
+
+`test_histogram`: 359 orders in bursts of 1 to 8 symbols that trigger together, so that orders wait for the 12-cycle transmitter. Not a market
+model; it shows that the 64 counts read from the design give the right percentiles. One clock, simulated.
+
+| | p50 | p90 | p99 | max |
+|---|---|---|---|---|
+| Exact, from the per-order latencies | 121.6 ns | 307.2 ns | 352.0 ns | 352.0 ns |
+| Bin found from the 64 counts | 120 to 128 | 288 to 320 | 352 to 384 | 352 to 384 |
+
+120 of the 359 orders took the idle-pipeline 25.6 ns. The rest is queueing behind other order frames (backlog item 8).
 
 ## Why the queue cannot build up
 

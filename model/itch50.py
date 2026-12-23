@@ -10,6 +10,7 @@ Orders: Ethernet 14 | IPv4 20 | UDP 8 | OUCH 4.2 Enter Order 49
 """
 from __future__ import annotations
 
+import os
 import random
 import struct
 from dataclasses import dataclass, field
@@ -18,11 +19,12 @@ from typing import Dict, List, Optional, Tuple
 import mdp_model as L  # legacy ITCH-lite model: Cfg, Tob
 
 # ----------------------------------------------------------------- parameters
-SYM_W = 2
+# SYM_W and ORD_AW follow the RTL parameters; the environment selects another size (the testbench Makefile sets both)
+SYM_W = int(os.environ.get("SYM_W", "3"))
 N_SYM = 1 << SYM_W
 LVL_W = 6
 N_LVL = 1 << LVL_W
-ORD_AW = 10
+ORD_AW = int(os.environ.get("ORD_AW", "12"))
 N_ORD = 1 << ORD_AW
 
 MOLD_OFF = 42          # MoldUDP64 header
@@ -55,7 +57,7 @@ OUCH_MAX_QTY = 999_999         # shares must be below 1,000,000
 OUCH_MAX_PX = 1_999_999_900    # $199,999.9900; from $200,000 on an order is treated as a market order
 ORDER_FRAME_LEN = 91
 
-STOCKS = [b"AAPL    ", b"MSFT    ", b"NVDA    ", b"TSLA    "]
+STOCKS = [b"AAPL    ", b"MSFT    ", b"NVDA    ", b"TSLA    ", b"AMZN    ", b"META    ", b"GOOGL   ", b"AVGO    "][:N_SYM]
 OTHER_STOCKS = [b"IBM     ", b"ORCL    ", b"AMD     ", b"INTC    ", b"F       "]
 
 
@@ -470,7 +472,7 @@ def gen_traffic(rng: random.Random, cfg: Cfg, nframes: int, max_msgs: int = 10) 
 
     def pick_msg() -> bytes:
         # Keep the live-order count bounded (like a real feed, orders leave the
-        # book); otherwise the 1024-slot table fills and everything collides.
+        # book); otherwise the order table fills and everything collides.
         if len(gm.tbl) > 100 and rng.random() < 0.8:
             lr = live_refs()
             ref = rng.choice(lr)

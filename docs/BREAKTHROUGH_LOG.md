@@ -278,3 +278,68 @@ Accept a message in every cycle, whatever it depends on, without a stall, an ext
 - **It costs slack and area.** About 0.3 ns less than run 12 at each target, and 29 % more LUTs. One run per target with +/-0.5 ns placement noise, so 200 and 222 MHz
   are met without real margin. 156.25 MHz, the clock behind all latency figures, has +0.500 ns.
 - **250 MHz is further away** (-0.347 ns; -0.081 before), so the simulated two-clock figures with a 250 MHz core are not backed by timing.
+
+## Item 5 (2026-12-23): 4,096 orders, 8 symbols and a latency histogram, with more slack than before
+
+| | Before (`deea6a5`) | After |
+|---|---|---|
+| Orders / symbols | 1,024 / 4 | **4,096 / 8** (`ORD_AW`, `SYM_W`; the old size still passes) |
+| Tick-to-trade, idle, all 8 start lanes [sim] | 4 cycles, 25.6 ns | 4 cycles, 25.6 ns |
+| Messages per cycle, line-rate burst figures [sim] | 1, see `LATENCY_REPORT.md` | the same, every number |
+| Latency statistics on the chip | last, min, max, sum, count | the same and a **64-bin histogram** |
+| WNS at 200 / 222 / 250 MHz [Vivado] | +0.089 / +0.045 / -0.347 ns | **+0.227 / +0.134** / -0.320 ns (250 MHz still missed) |
+| WNS at 156.25 MHz [Vivado] | +0.500 ns | +0.629 ns |
+| LUT / FF / RAMB36 / RAMB18 / DSP, whole design [Vivado, 6.4 ns] | 10,162 / 6,973 / 3 / 0 / 0 | 14,164 / 10,366 / 11 / 1 / 0 |
+
+### Target
+Four times the orders and twice the symbols at the same cycle count and without losing slack; the latency distribution measured on the chip at no cost to the order path.
+
+### Falsify: what stands in the way
+1. **Not the order table.** 4,096 x 95 bits is 11 block RAMs in their native 4K x 9 shape: no output multiplexer, no extra logic level. Only routing to 11 instead of 3 RAMs.
+2. **The book sides.** 8 symbols are 16 sides. Selecting "the cached row of this side" goes from 8:1 to 16:1, 44 bits wide, at the *start* of RD and again at the start of WR, in front of everything else.
+   Run 16 (only the parameters changed) confirmed it: 222 MHz lost (-0.123 ns), 250 MHz -0.485 ns, LUTs +46 %.
+3. **The search for the fifth-best level** exists once per side: 16 encoders over 64 levels.
+4. **"Does this order empty the level?"** compares the order with a level total that is now 44 bits wide, and the answer drives every select of the new best level.
+5. **The histogram** is a read-modify-write on a block RAM: two events in a row into the same bin lose a count. And clearing 64 bins takes 64 cycles in which events would be lost.
+
+### Disprove: what was built
+- **Symbol first, then side.** RD needs both sides of the symbol anyway (the touched one and the other one). Two 8:1 reads replace two 16:1 reads, and the side select fits into the LUT that already chose between
+  cached and forwarded values. So 8 symbols cost the depth that 4 symbols had.
+- **The row is handed over, not read again.** RD passes the touched row (levels, sizes, occupancy bits) to WR in registers, with d = 1 forwarding. WR starts without a multiplexer, and one pair of encoders serves all symbols.
+- **An order count per level instead of a 44-bit compare.** "This removal empties the level" = "a whole order goes, and it was the only one": one LUT on a registered flag. Exact, because every order holds at
+  least one share. The count travels through the same RAM and caches as the size.
+- **Price field selected at capture**, so the 64-way price match starts from a register.
+- **Histogram (`mdp_lat_hist`)**: log-linear bins, 4 ns wide up to 64 ns (each 6.4 ns cycle count has its own bin), then at most 12.5 % wide up to 4,096 ns. Fed by the registered latency, so nothing hangs on the order
+  path. Counts are forwarded over d = 1 and 2; a valid bit per bin makes the clear take one cycle. 1 RAMB18, 178 LUTs, 203 flops.
+
+### Vivado iterations
+| Run | 200 / 222 / 250 MHz, WNS in ns | LUTs | Limit found | Change |
+|---|---|---|---|---|
+| 16, parameters only | +0.036 / -0.123 / -0.485 | 14,866 | 16:1 row selects in RD and WR | symbol first, row handed over |
+| 17 | +0.148 / -0.182 / -0.695 | 12,617 | 44-bit "level empty" compare -> all selects of the new best level | order count per level |
+| 18 | +0.175 / -0.365 / -0.549 | 13,599 | price field select -> price match -> level encode; third size read in WR | price selected at capture; third size handed over too |
+| 19 (final) | **+0.227 / +0.134** / -0.320 | 14,164 | 250 MHz: symbol register -> row select -> new best level (9 levels, 83 % routing) | none: 250 MHz is backlog item 9 |
+
+### Evidence
+- [sim] All suites pass on the committed RTL: pipeline 26 tests with one clock and 26 with two, book 6, histogram 2, framer 8, RTC 5, async FIFO 5. Pipeline (one clock) and book also pass with `SYM_W=2 ORD_AW=10`.
+- `test_full_table`: all 4,096 slots and all 1,024 {symbol, side, level} totals in use at once; looked up with wrong tags, replaced, removed, and cleared by a reset, one message per slot, each result in its exact cycle.
+- `test_level_total_width`: more than 2,048 orders of 2^32 - 1 shares on one level; one bit less in the total or in the order count fails.
+- `test_hist.py`: both ends of all 64 bins; 60,000 cycles of random events, clears and host reads against a model without a pipeline. `test_histogram`: the bins read through the port equal the per-order latencies. Every other pipeline test that checks latency compares the bins as well.
+- New simulation assertions: the handed-over row equals the cached row, and the order count agrees with the level total on every update.
+- C++ port: bit-exact at the new size on the 20,000-frame vectors (regenerated) and on three 5,000-frame signal and risk sets.
+- Mutation, every suite re-run: book and risk 122/122, forwarding and cached levels 122 of 123 (1 equivalent), table sizes and widths 13/13 (new), histogram 30 of 31 (1 equivalent, new), OUCH 35/35, timestamps in the
+  pipeline 16 of 17 (1 equivalent), framer 22 of 23 (1 equivalent), clock wiring 5/5, RTC 8/8, async FIFO 13/13, timestamps in the framer 5/5.
+- The mutants found two test gaps, now closed: the top tag bit of a replace's *new* reference was never used, and a framer fault (frame cut inside the beat in which its last message would have ended) had only ever been caught
+  by luck in the random traffic. `test_cut_in_last_beat` now covers it. Neither was a design fault.
+- Verilator `-Wall`: clean in both clock configurations.
+
+### Limits of the claim
+- **The timing gain is inside the noise.** One run per target with +/-0.5 ns placement noise: read it as "no regression", not as "faster". Runs 16 to 19 scatter by as much as they differ at 250 MHz. The structural evidence
+  is that the row selects and the wide compare are no longer the worst paths.
+- **39 % more LUTs** than the 4-symbol design. The order counts account for about 1,000 of them (run 17 against run 18, post-route).
+- The table is still direct-mapped: an Add into an occupied slot is dropped as `COLLISION`. More slots make that rarer; how much rarer on real order references was not measured.
+- 8 symbols still share one base price and one 64-tick window.
+- The histogram's block RAM is almost empty (64 of 512 words); distributed RAM would have been cheaper. It is a block RAM because the backlog asked for one. Counts wrap at 2^32, and there is no register bus yet: the read port is a pair of wires.
+- After reset the design needs 4,096 cycles (26 us) to clear the order table, four times as long as before.
+- No independent `agy` review, as instructed. The two-clock build was simulated but not run through Vivado.
+- Orders can still be lost at the transmitter (35 of 120 in `test_order_queue`, counted): backlog item 8.

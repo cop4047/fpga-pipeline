@@ -24,9 +24,9 @@
 // Statistics counters sit in the domain of the event they count and are meant to be read
 // when traffic has stopped.
 module mdp_itch_top #(
-    parameter int SYM_W      = 2,
+    parameter int SYM_W      = 3,        // 8 symbols
     parameter int LVL_W      = 6,
-    parameter int ORD_AW     = 10,
+    parameter int ORD_AW     = 12,       // 4,096 orders
     parameter int TICK       = 100,
     parameter int MSGQ_AW    = 6,
     parameter int ORDQ_AW    = 3,
@@ -107,6 +107,11 @@ module mdp_itch_top #(
     output logic [TS_W-1:0] lat_max,
     output logic [63:0] lat_sum,
     output logic [31:0] lat_cnt,
+    // latency histogram readout (network domain): pulse hist_rd_en, take the count with hist_rd_valid; see mdp_lat_hist
+    input  logic        hist_rd_en,
+    input  logic [5:0]  hist_rd_bin,
+    output logic        hist_rd_valid,
+    output logic [31:0] hist_rd_cnt,
     // statistics counters
     output logic [31:0] cnt_frm_good,
     output logic [31:0] cnt_frm_bad,
@@ -322,6 +327,13 @@ module mdp_itch_top #(
         .valid(tx_take), .lat(ts_prev - tx_req_word[OWD-1:80]),
         .o_valid(lat_valid), .o_lat(lat_value),
         .s_last(lat_last), .s_min(lat_min), .s_max(lat_max), .s_sum(lat_sum), .s_cnt(lat_cnt)
+    );
+
+    // Histogram of the same latencies: fed by the registered copy, so it adds nothing to the subtract or the order path.
+    mdp_lat_hist #(.W(TS_W), .UNIT_SH(TS_W - 30)) u_hist (       // unit 4 ns = 2^(TS_W-32+2) timestamp units
+        .clk(clk), .rst(rst_n), .clear(stat_clear),
+        .valid(lat_valid), .lat(lat_value),
+        .rd_en(hist_rd_en), .rd_bin(hist_rd_bin), .rd_valid(hist_rd_valid), .rd_cnt(hist_rd_cnt)
     );
 
     // ---- statistics ----------------------------------------------------------------
