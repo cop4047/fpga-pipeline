@@ -33,7 +33,7 @@ export CORE_PHASE_PS
 RTL_DIR = $(abspath $(CURDIR)/../rtl)
 VERILOG_SOURCES = $(RTL_DIR)/mdp_itch_unit.sv $(RTL_DIR)/mdp_itch_frame.sv
 ifeq ($(TOP),pipeline)
-VERILOG_SOURCES += $(RTL_DIR)/mdp_fifo.sv $(RTL_DIR)/mdp_itch_book.sv $(RTL_DIR)/mdp_order_tx.sv \
+VERILOG_SOURCES += $(RTL_DIR)/mdp_fifo.sv $(RTL_DIR)/mdp_itch_book.sv $(RTL_DIR)/mdp_ouch_tx.sv \
                    $(RTL_DIR)/mdp_sync2.sv $(RTL_DIR)/mdp_async_fifo.sv $(RTL_DIR)/mdp_rst_sync.sv \
                    $(RTL_DIR)/mdp_ptp_rtc.sv $(RTL_DIR)/mdp_lat_stats.sv $(RTL_DIR)/mdp_itch_top.sv
 endif

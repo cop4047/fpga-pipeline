@@ -6,6 +6,7 @@ the C++ baseline (baseline/cpu_itch50.cpp) and, later, the RTL testbench.
 
 Frame:  Ethernet 14 | IPv4 20 | UDP 8 | MoldUDP64 20 | blocks
 Block:  length[2] + message[length]            (big-endian, packed back to back)
+Orders: Ethernet 14 | IPv4 20 | UDP 8 | OUCH 4.2 Enter Order 49
 """
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ import struct
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
-import mdp_model as L  # legacy ITCH-lite model: Cfg, Tob, order-frame builder
+import mdp_model as L  # legacy ITCH-lite model: Cfg, Tob
 
 # ----------------------------------------------------------------- parameters
 SYM_W = 2
@@ -49,6 +50,11 @@ RJ_QTY, RJ_COLLAR, RJ_EXPOSURE, RJ_KILL = 1, 2, 4, 8
 SIG_MAX_SPREAD = 31            # ticks; a wider (or locked / crossed) book gives no microprice signal
 SIG_QW = 24                    # best bid + best ask size must be below 2^SIG_QW shares, else no signal
 
+# limits of OUCH 4.2, enforced on top of the configured risk limits
+OUCH_MAX_QTY = 999_999         # shares must be below 1,000,000
+OUCH_MAX_PX = 1_999_999_900    # $199,999.9900; from $200,000 on an order is treated as a market order
+ORDER_FRAME_LEN = 91
+
 STOCKS = [b"AAPL    ", b"MSFT    ", b"NVDA    ", b"TSLA    "]
 OTHER_STOCKS = [b"IBM     ", b"ORCL    ", b"AMD     ", b"INTC    ", b"F       "]
 
@@ -74,6 +80,24 @@ class Cfg(L.Cfg):
     col_lo: int = 0                    # price collar, inclusive
     col_hi: int = 0xFFFFFFFF
     kill: int = 0
+    # OUCH 4.2 Enter Order fields that are the same for every order
+    tok_prefix: bytes = b"MDPIPE"      # 6 characters; must change whenever the order counter restarts within a day
+    tif: int = 0                       # 0 = immediate or cancel
+    firm: bytes = b"    "              # blank = default firm of the OUCH account
+    display: bytes = b"Y"              # anonymous, price to comply
+    capacity: bytes = b"P"             # principal
+    iso: bytes = b"N"
+    min_qty: int = 0
+    cross: bytes = b"N"                # continuous market
+    customer: bytes = b"N"
+
+    def ip_csum(self) -> int:
+        """IPv4 header checksum of the (constant) outbound header."""
+        h = struct.pack(">BBHHHBBHII", 0x45, 0, ORDER_FRAME_LEN - 14, 0, 0x4000, 64, 17, 0, self.src_ip, self.dst_ip)
+        s = sum(struct.unpack(">10H", h))
+        while s >> 16:
+            s = (s & 0xFFFF) + (s >> 16)
+        return ~s & 0xFFFF
 
 
 # ------------------------------------------------------------ message packers
@@ -129,6 +153,17 @@ def build_frame(msgs: List[bytes], cfg: Cfg, seq: int, *, count: Optional[int] =
     f += payload
     if len(f) < 60:
         f += bytes(60 - len(f))
+    return f
+
+
+def build_order_frame(cfg: Cfg, sym: int, px: int, qty: int, cid: int) -> bytes:
+    """Ethernet+IPv4+UDP frame with one OUCH 4.2 Enter Order; the token is the prefix plus `cid` as 8 hex digits."""
+    f = cfg.dst_mac.to_bytes(6, "big") + cfg.src_mac.to_bytes(6, "big") + b"\x08\x00"
+    f += struct.pack(">BBHHHBBHII", 0x45, 0, ORDER_FRAME_LEN - 14, 0, 0x4000, 64, 17, cfg.ip_csum(), cfg.src_ip, cfg.dst_ip)
+    f += struct.pack(">HHHH", cfg.sport, cfg.o_dport, ORDER_FRAME_LEN - 34, 0)
+    f += struct.pack(">c14scI8sII4scccIcc", b"O", cfg.tok_prefix + b"%08X" % cid, b"B", qty, cfg.watch[sym], px,
+                     cfg.tif, cfg.firm, cfg.display, cfg.capacity, cfg.iso, cfg.min_qty, cfg.cross, cfg.customer)
+    assert len(f) == ORDER_FRAME_LEN
     return f
 
 
@@ -320,8 +355,8 @@ class Model:
     def risk(self, sym: int, px: int) -> int:
         """Pre-trade checks; 0 = send, otherwise the mask of every limit the order breaks."""
         c = self.cfg
-        return ((RJ_QTY if c.qty == 0 or c.qty > c.max_qty else 0)
-                | (RJ_COLLAR if not c.col_lo <= px <= c.col_hi else 0)
+        return ((RJ_QTY if c.qty == 0 or c.qty > min(c.max_qty, OUCH_MAX_QTY) else 0)
+                | (RJ_COLLAR if not c.col_lo <= px <= min(c.col_hi, OUCH_MAX_PX) else 0)
                 | (RJ_EXPOSURE if self.exposure[sym] + c.qty > c.max_exp else 0)
                 | (RJ_KILL if c.kill else 0))
 
@@ -343,7 +378,7 @@ class Model:
                 self.rejects.append((sym, why))
                 return
             self.exposure[sym] += self.cfg.qty
-            self.orders_tx.append(L.build_order_frame(self.cfg, sym, ap, self.cfg.qty, self.cid))
+            self.orders_tx.append(build_order_frame(self.cfg, sym, ap, self.cfg.qty, self.cid))
             self.order_msg.append(len(self.emitted) - 1)
             self.cid += 1
         elif not cond:

@@ -6,7 +6,7 @@
 // offsets, ITCH 5.0 Add/Add-MPID/Executed/Executed-with-price/Cancel/Delete/
 // Replace, a 64-bit-tagged direct-mapped order table, a 64-level book per
 // {symbol, side} with an occupancy bit mask, the edge-armed price trigger and
-// the exact 60-byte order frame.
+// the exact 91-byte OUCH 4.2 order frame.
 //
 //   cpu_itch50 --check  vectors_itch/        bit-exact against the Python model
 //   cpu_itch50 --bench  vectors_itch/ [--pin N] [--passes N]
@@ -39,7 +39,8 @@ constexpr int SYM_W = 2, N_SYM = 1 << SYM_W;
 constexpr int LVL_W = 6, N_LVL = 1 << LVL_W;
 constexpr int ORD_AW = 10, N_ORD = 1 << ORD_AW;
 constexpr uint32_t TICK = 100;  // $0.01 in Price(4); the loader refuses other values
-constexpr size_t BLOCKS_OFF = 62, ORDER_FRAME_LEN = 60, MIN_BLOCK = 12;
+constexpr size_t BLOCKS_OFF = 62, ORDER_FRAME_LEN = 91, MIN_BLOCK = 12;
+constexpr uint32_t OUCH_MAX_QTY = 999999, OUCH_MAX_PX = 1999999900;  // see model/itch50.py
 constexpr uint16_t EOS_COUNT = 0xFFFF;
 constexpr int SIG_MAX_SPREAD = 31, SIG_QW = 24;
 constexpr uint8_t SIDE_B = 0x42, SIDE_S = 0x53;
@@ -53,6 +54,8 @@ struct Cfg {
     // microprice signal and pre-trade risk limits, see model/itch50.py
     bool sig_en = false, kill = false;
     uint32_t sig_edge = 8, max_qty = 0xFFFFFFFF, max_exp = 0xFFFFFFFF, col_lo = 0, col_hi = 0xFFFFFFFF;
+    uint32_t tif = 0, min_qty = 0;
+    uint8_t ouch[15] = {};  // token prefix 6, firm 4, display, capacity, intermarket sweep, cross type, customer type
     uint16_t md_dport = 26400, sport = 40000, o_dport = 9000;
     uint64_t dst_mac = 0x020000000002ULL, src_mac = 0x020000000001ULL;
     uint32_t src_ip = 0x0A000001, dst_ip = 0x0A000002;
@@ -60,7 +63,7 @@ struct Cfg {
     uint64_t watch[N_SYM] = {};
 
     uint16_t ip_csum() const {
-        uint32_t w[] = {0x4500, 0x002C, 0x0000, 0x4000, 0x4011, 0x0000,
+        uint32_t w[] = {0x4500, ORDER_FRAME_LEN - 14, 0x0000, 0x4000, 0x4011, 0x0000,
                         src_ip >> 16, src_ip & 0xFFFF, dst_ip >> 16, dst_ip & 0xFFFF};
         uint32_t s = 0;
         for (uint32_t x : w) s += x;
@@ -102,11 +105,14 @@ public:
         for (int i = 0; i < 6; i++) f[i] = (c_.dst_mac >> (8 * (5 - i))) & 0xFF;
         for (int i = 0; i < 6; i++) f[6 + i] = (c_.src_mac >> (8 * (5 - i))) & 0xFF;
         put16(f + 12, 0x0800);
-        f[14] = 0x45; f[15] = 0; put16(f + 16, 44); put16(f + 18, 0); put16(f + 20, 0x4000);
+        f[14] = 0x45; f[15] = 0; put16(f + 16, ORDER_FRAME_LEN - 14); put16(f + 18, 0); put16(f + 20, 0x4000);
         f[22] = 64; f[23] = 17; put16(f + 24, c_.ip_csum());
         put32(f + 26, c_.src_ip); put32(f + 30, c_.dst_ip);
-        put16(f + 34, c_.sport); put16(f + 36, c_.o_dport); put16(f + 38, 24); put16(f + 40, 0);
-        f[42] = 'O'; f[43] = 'B';
+        put16(f + 34, c_.sport); put16(f + 36, c_.o_dport); put16(f + 38, ORDER_FRAME_LEN - 34); put16(f + 40, 0);
+        uint8_t* o = f + 42;  // OUCH 4.2 Enter Order; token digits, shares, stock and price are filled in per order
+        o[0] = 'O'; std::memcpy(o + 1, c_.ouch, 6); o[15] = 'B';
+        put32(o + 32, c_.tif); std::memcpy(o + 36, c_.ouch + 6, 7);  // firm, display, capacity, intermarket sweep
+        put32(o + 43, c_.min_qty); o[47] = c_.ouch[13]; o[48] = c_.ouch[14];
     }
 
     // `n` is the true frame length (no padding assumed).
@@ -242,7 +248,7 @@ private:
     }
 
     uint8_t risk(uint8_t sym, uint32_t px) const {
-        return uint8_t((c_.qty == 0 || c_.qty > c_.max_qty ? 1 : 0) | (px < c_.col_lo || px > c_.col_hi ? 2 : 0) |
+        return uint8_t((c_.qty == 0 || c_.qty > std::min(c_.max_qty, OUCH_MAX_QTY) ? 1 : 0) | (px < c_.col_lo || px > std::min(c_.col_hi, OUCH_MAX_PX) ? 2 : 0) |
                        (uint64_t(exposure_[sym]) + c_.qty > c_.max_exp ? 4 : 0) | (c_.kill ? 8 : 0));
     }
 
@@ -259,10 +265,11 @@ private:
             exposure_[sym] += c_.qty;
             uint8_t out[ORDER_FRAME_LEN];
             std::memcpy(out, tmpl_, ORDER_FRAME_LEN);
-            put16(out + 44, sym);
-            put32(out + 46, cid_++);
-            put32(out + 50, ap);
-            put32(out + 54, c_.qty);
+            for (int i = 0; i < 8; i++) out[49 + i] = "0123456789ABCDEF"[(cid_ >> (28 - 4 * i)) & 15];
+            cid_++;
+            put32(out + 58, c_.qty);
+            put32(out + 62, uint32_t(c_.watch[sym] >> 32)); put32(out + 66, uint32_t(c_.watch[sym]));
+            put32(out + 70, ap);
             k.orders++;
             s.on_order(out);
         } else if (!cond) {
@@ -306,8 +313,8 @@ struct BenchSink {
     inline void on_drop(unsigned r) { sum += r; }
     inline void on_reject(unsigned sym, unsigned why) { sum += sym + why; }
     inline void on_order(const uint8_t* f) {
-        uint64_t x; std::memcpy(&x, f + 44, 8); sum ^= x;
-        std::memcpy(&x, f + 52, 8); sum ^= x;
+        uint64_t x; std::memcpy(&x, f + 49, 8); sum ^= x;
+        std::memcpy(&x, f + 66, 8); sum ^= x;
     }
 };
 
@@ -365,7 +372,11 @@ bool load(const std::string& dir, Vectors& v) {
             else if (k == "dst_ip") v.cfg.dst_ip = num();
             else if (k == "sport") v.cfg.sport = num();
             else if (k == "o_dport") v.cfg.o_dport = num();
-            else if (k == "session") {
+            else if (k == "tif") v.cfg.tif = num();
+            else if (k == "min_qty") v.cfg.min_qty = num();
+            else if (k == "ouch") {
+                for (int i = 0; i < 15; i++) v.cfg.ouch[i] = hexval(val[2 * i]) * 16 + hexval(val[2 * i + 1]);
+            } else if (k == "session") {
                 for (int i = 0; i < 10; i++) v.cfg.session[i] = hexval(val[2 * i]) * 16 + hexval(val[2 * i + 1]);
             } else if (k.rfind("watch", 0) == 0) {
                 uint64_t w = 0;

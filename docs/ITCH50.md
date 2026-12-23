@@ -124,8 +124,8 @@ Not yet done: timing (Vivado) for the framer, and any claim about its Fmax or ar
 ## Book and pipeline (step 3): what was built and how it was checked
 
 `rtl/mdp_itch_book.sv` applies the rules above to one framed message at a time; `rtl/mdp_itch_top.sv`
-wires framer -> message FIFO (bypassed when empty) -> book -> order FIFO -> `mdp_order_tx`.
-The older `mdp_top` (ITCH-lite) is untouched so v1/v2 stay reproducible.
+wires framer -> message FIFO (bypassed when empty) -> book -> order FIFO -> `mdp_ouch_tx`.
+The older `mdp_top` (ITCH-lite) and its transmitter `mdp_order_tx` are untouched so v1/v2 stay reproducible.
 
 Book pipeline (cycle 0 = the cycle the message is accepted):
 
@@ -156,16 +156,17 @@ Results (simulation, Icarus + cocotb, bit-exact against `model/itch50.py`):
 
 | Check | Result |
 |---|---|
-| Full-pipeline tests | 22 tests (three of them apply to one clock configuration only): directed trigger / drops / replace / width and boundary cases / base near 2^32 / duplicate watchlist names / threshold sweep / base-price sweep / book cycle counts / latency / burst and overload / microprice boundary / risk limits / live kill switch, plus constrained-random (3 seeds x 1,500 frames, about 24 k messages, 8 drop reasons all exercised) |
+| Full-pipeline tests | 24 tests (some apply to one clock configuration only): directed trigger / drops / replace / width and boundary cases / base near 2^32 / duplicate watchlist names / threshold sweep / base-price sweep / book cycle counts / latency / burst and overload / microprice boundary / risk limits / live kill switch / OUCH field decode / order queue and overflow, plus constrained-random (3 seeds x 1,500 frames, about 24 k messages, 8 drop reasons all exercised) |
 | Scoreboards | top-of-book events, drop reasons in order, exact bytes of every order frame, 12 counters |
 | Mutation testing, book and risk gate | 120 injected bugs: 120 killed |
+| Mutation testing, OUCH transmitter and early start | 35 injected bugs: 35 killed |
 | Mutation testing, framer | 23 bugs: 22 killed, 1 equivalent |
 | Verilator `-Wall` | clean |
 | Yosys xc7 estimate (whole ITCH design, before the 5-cycle book and the signal) | about 4,300 LUT, 3,000 FF, 3 x RAMB36 + 1 x RAMB18, 116 distributed-RAM cells (estimate only) |
-| **Tick-to-trade, idle pipeline (simulated)** | **5 cycles = 32.0 ns at 156.25 MHz**, for every byte lane where the Add message can start. An order fired by a replace takes 7 (the book runs RD/WR twice) |
+| **Tick-to-trade, idle pipeline (simulated)** | **4 cycles = 25.6 ns at 156.25 MHz** to the first beat of the order frame, for every byte lane where the Add message can start. An order fired by a replace takes 2 more (the book runs RD/WR twice) |
 
-Where the cycles go: the framer presents the message in the cycle after the last byte is captured, the book takes 4 cycles from accept (accept, DX, RD, WR) to the order request, and the transmitter launches the first
-beat one cycle after that. That equals ITCH-lite, in spite of variable-length unaligned messages, 64-bit references
+Where the cycles go: the framer presents the message in the cycle after the last byte is captured, and the book decides in its fourth cycle (accept, DX, RD, WR). The edge that ends that cycle launches the first beat of the
+order frame, because the header does not depend on the order (next section but one). That is one less than ITCH-lite, in spite of variable-length unaligned messages, 64-bit references
 with tag compare and an exact price-to-level conversion. The book had two more states until 2026-12-22; how they
 were removed, and what it did to timing, is in [BREAKTHROUGH_LOG.md](BREAKTHROUGH_LOG.md).
 
@@ -173,7 +174,7 @@ Not yet done: Vivado timing of the two-clock build, step 5 (real Nasdaq sample d
 
 ## Microprice signal and pre-trade risk gate
 
-All of this happens in the existing RD and WR cycles, so tick-to-trade is still 5 cycles.
+All of this happens in the existing RD and WR cycles, so it adds nothing to tick-to-trade.
 
 **Signal** (`cfg_sig_en`, `cfg_sig_edge` = E, 0 to 15 sixteenths of a tick). In addition to `best ask <= cfg_buy_px`,
 the best ask must be within E/16 tick of the size-weighted microprice:
@@ -207,6 +208,46 @@ the two best sizes add up to 2^24 shares or more, or E = 0. With `cfg_sig_en = 0
 - With a separate core clock, `risk_kill` reaches the book through a two-flop synchroniser; the transmitter sees it one
   network clock after it is raised. Hold it until traffic has drained (at least about 20 network clocks): a pulse shorter
   than that could end before an order that is still inside the clock crossing reaches the transmitter.
+
+## Order output: OUCH 4.2 Enter Order
+
+`rtl/mdp_ouch_tx.sv` sends one 91-byte frame per order: Ethernet 14, IPv4 20, UDP 8, and the 49-byte Enter Order of Nasdaq's
+"O\*U\*C\*H Version 4.2" (section 2.1). On the 64-bit stream that is 12 consecutive beats, the last with 3 bytes.
+
+| Message offset | Length | Field | Value |
+|---|---|---|---|
+| 0 | 1 | Type | `O` |
+| 1 | 14 | Order token | `cfg_tok_prefix` (6 characters) + order counter as 8 hex digits |
+| 15 | 1 | Buy/sell | `B` (the strategy only buys) |
+| 16 | 4 | Shares | `cfg_qty` |
+| 20 | 8 | Stock | watchlist name of the symbol |
+| 28 | 4 | Price | best ask, Price(4) |
+| 32 | 4 | Time in force | `cfg_tif` (0 = immediate or cancel) |
+| 36 | 4 | Firm | `cfg_firm` (blank = the account's default) |
+| 40, 41, 42 | 1 each | Display, capacity, intermarket sweep | `cfg_display`, `cfg_capacity`, `cfg_iso` |
+| 43 | 4 | Minimum quantity | `cfg_min_qty` |
+| 47, 48 | 1 each | Cross type, customer type | `cfg_cross`, `cfg_customer` |
+
+**Early start.** The first 42 bytes are the same for every order. While the transmitter is idle, beat 0 already waits in the
+output register, and the book's fire decision raises `m_tvalid` directly instead of being registered as an order request
+first. The order is read one cycle later and first needed in beat 7. A frame starts only for an order that has passed the
+trigger and the risk gate: nothing is sent on speculation and nothing is ever aborted. The gain is one cycle for the
+whole frame, first beat and last. With a separate core clock the order crosses a FIFO first and nothing is gained.
+
+**Limits enforced in hardware.** The specification requires fewer than 1,000,000 shares, and treats a price of $200,000 or more
+as a **market order**. Both are cut off by tightening the risk gate's own limits (999,999 shares, $199,999.99), whatever
+the host configures; such orders are refused with the size or collar reason.
+
+**What the host has to do.** Change `cfg_tok_prefix` after every reset (tokens must be unique per day, and the counter
+restarts at 1), supply the IPv4 checksum for total length 77, and set the character fields to values the specification allows.
+
+**What is missing for a real session.** Nasdaq carries OUCH inside SoupBinTCP or UFO; there is no login, no session header
+and no TCP here, and answers from the exchange (accepted, executed, rejected) are not read.
+
+**Order rate.** A frame takes 12 cycles, but the book can decide an order every 8 (add, delete, add, ...). Bursts
+queue in the 8-entry order FIFO; beyond that the newest order is lost and counted in `cnt_ovf` (`test_order_queue`). It stays counted in
+the exposure. The old 60-byte frame took 8 cycles and could not overflow. The output has no `tready`: the MAC must accept
+12 beats in a row and buffer for preamble, checksum and inter-frame gap.
 
 ## Hardware timestamps and clock crossing (step 4)
 

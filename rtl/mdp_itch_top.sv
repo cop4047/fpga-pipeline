@@ -1,12 +1,13 @@
 // mdp_itch_top -- ITCH 5.0 / MoldUDP64 market-data -> order pipeline, with a PTP-style
 // hardware timestamp clock and an optional clock-domain crossing into the core.
 //
-//   s_axis -> mdp_itch_frame -> msg FIFO -> mdp_itch_book -> order FIFO -> mdp_order_tx -> m_axis
+//   s_axis -> mdp_itch_frame -> msg FIFO -> mdp_itch_book -> order FIFO -> mdp_ouch_tx -> m_axis
 //   |_______ network clock `clk` ______|  |__ core clock __|  |______ network clock `clk` ______|
 //
 // ASYNC_CORE = 0  everything runs on `clk`; both FIFOs are synchronous and bypassed when
 //                 empty, so an idle pipeline adds no queueing delay (the v3 behaviour;
-//                 `clk_core` is ignored).
+//                 `clk_core` is ignored).  An idle transmitter starts the constant header in the cycle
+//                 in which the book decides, one cycle before the order request is registered.
 // ASYNC_CORE = 1  the book and trigger run on `clk_core`, unrelated to `clk`.  The two FIFOs
 //                 become Gray-coded asynchronous FIFOs (mdp_async_fifo) -- the only places
 //                 data crosses clocks -- and each domain gets its own reset synchroniser.
@@ -14,8 +15,8 @@
 // Timestamps: one free-running real-time clock (mdp_ptp_rtc) lives in the network domain.
 // Each message is stamped when its last byte is presented on s_axis; the stamp rides with the
 // message through the book into the order request and across both FIFOs as ordinary data,
-// so no timestamp ever needs a clock crossing.  When the order transmitter accepts the
-// request, the latency is (clock now) - (stamp), both from the same clock, and is
+// so no timestamp ever needs a clock crossing.  When the order transmitter starts a frame,
+// the latency is (clock at that edge) - (stamp), both from the same clock, and is
 // accumulated by mdp_lat_stats.  Latency therefore includes the CDC cost, in real time.
 //
 // Static configuration (cfg_*) is quasi-static: written while the pipeline is idle and
@@ -58,7 +59,17 @@ module mdp_itch_top #(
     input  logic [31:0] cfg_dst_ip,
     input  logic [15:0] cfg_sport,
     input  logic [15:0] cfg_odport,
-    input  logic [15:0] cfg_ip_csum,
+    input  logic [15:0] cfg_ip_csum,    // IPv4 header checksum for total length 77
+    // OUCH 4.2 Enter Order fields that are the same for every order (see mdp_ouch_tx)
+    input  logic [47:0] cfg_tok_prefix,
+    input  logic [31:0] cfg_tif,
+    input  logic [31:0] cfg_firm,
+    input  logic [7:0]  cfg_display,
+    input  logic [7:0]  cfg_capacity,
+    input  logic [7:0]  cfg_iso,
+    input  logic [31:0] cfg_min_qty,
+    input  logic [7:0]  cfg_cross,
+    input  logic [7:0]  cfg_customer,
     // hardware clock control (network domain)
     input  logic [39:0] cfg_ptp_inc,    // ns per clock, 8.32 fixed point (156.25 MHz: 0x666666666)
     input  logic signed [31:0] cfg_ptp_trim,   // rate trim, 2^-32 ns per clock
@@ -202,7 +213,16 @@ module mdp_itch_top #(
     /* verilator lint_on PINCONNECTEMPTY */
 
     // ---- book + trigger (core domain) -----------------------------------------------
-    logic        ord_valid, ign_valid;
+    // Limits of the OUCH 4.2 message, enforced whatever the host configures: shares must be below 1,000,000, and a
+    // price of $200,000 or more would be executed as a MARKET order.  They tighten the risk gate's own limits.
+    localparam logic [31:0] OUCH_MAX_QTY = 32'd999_999, OUCH_MAX_PX = 32'd1_999_999_900;
+    logic [31:0] max_qty_q, col_hi_q;
+    always_ff @(posedge clk_c) begin
+        max_qty_q <= (cfg_max_qty > OUCH_MAX_QTY) ? OUCH_MAX_QTY : cfg_max_qty;
+        col_hi_q  <= (cfg_col_hi  > OUCH_MAX_PX)  ? OUCH_MAX_PX  : cfg_col_hi;
+    end
+
+    logic        fire_px, fire_sig, fire_neg, ord_valid, ign_valid;
     logic [15:0] ord_sym;
     logic [LVL_W-1:0] ord_lvl;
     logic [31:0] ord_qty;
@@ -216,9 +236,10 @@ module mdp_itch_top #(
         .cfg_base_px(cfg_base_px), .cfg_buy_px(cfg_buy_px),
         .cfg_qty(cfg_qty), .cfg_en(cfg_en), .cfg_watch(cfg_watch),
         .cfg_sig_en(cfg_sig_en), .cfg_sig_edge(cfg_sig_edge),
-        .cfg_max_qty(cfg_max_qty), .cfg_max_exp(cfg_max_exp), .cfg_col_lo(cfg_col_lo), .cfg_col_hi(cfg_col_hi),
+        .cfg_max_qty(max_qty_q), .cfg_max_exp(cfg_max_exp), .cfg_col_lo(cfg_col_lo), .cfg_col_hi(col_hi_q),
         .kill(kill_c), .exp_clr(clr_c),
         .rej_valid(tap_rej_valid), .rej_sym(tap_rej_sym), .rej_reason(tap_rej_reason),
+        .fire_px(fire_px), .fire_sig(fire_sig), .fire_neg(fire_neg),
         .ord_valid(ord_valid), .ord_sym(ord_sym), .ord_lvl(ord_lvl), .ord_qty(ord_qty), .ord_ts(ord_ts),
         .drop_valid(tap_drop_valid), .drop_reason(tap_drop_reason), .ign_valid(ign_valid),
         .tob_valid(tap_tob_valid), .tob_sym(tap_tob_sym),
@@ -233,10 +254,15 @@ module mdp_itch_top #(
 
     logic           oq_empty, oq_rd, oq_ovf;
     logic [OWD-1:0] oq_data;
-    logic           tx_req_valid, tx_req_ready;
-    // The kill switch also acts here, at the last point before the wire: a waiting order is taken and discarded.
-    // A frame that has already started is finished, never cut.
-    wire            tx_take = tx_req_ready || kill_n;
+    // The transmitter takes an order one cycle after it started the frame (tx_take).  The kill switch also acts here, at
+    // the last point before the wire: no waiting order starts a frame, and each one is taken and discarded.  A frame
+    // that has already started is finished, never cut, so tx_take goes first.
+    logic           tx_req_valid, tx_take;
+    wire            tx_drop = kill_n && !tx_take;
+    wire            oq_take = tx_take || tx_drop;
+    // One clock only: start on the decision itself.  No kill_n here: the book sees the same bit and does not fire.
+    wire            tx_fire_px  = (ASYNC_CORE == 0) && fire_px;
+    wire            tx_fire_sig = (ASYNC_CORE == 0) && fire_sig;
     logic [OWD-1:0] tx_req_word;
 
     /* verilator lint_off PINCONNECTEMPTY */
@@ -250,13 +276,13 @@ module mdp_itch_top #(
         );
         assign tx_req_valid = !oq_empty;
         assign tx_req_word  = oq_data;
-        assign oq_rd        = !oq_empty && tx_take;
+        assign oq_rd        = !oq_empty && oq_take;
     end else begin : g_oq
         logic oq_wr;
         assign tx_req_valid = !oq_empty || ord_valid;
         assign tx_req_word  = oq_empty ? ord_word : oq_data;
-        assign oq_rd        = !oq_empty && tx_take;
-        assign oq_wr        = ord_valid && !(oq_empty && tx_take);
+        assign oq_rd        = !oq_empty && oq_take;
+        assign oq_wr        = ord_valid && !(oq_empty && oq_take);
         mdp_fifo #(.W(OWD), .AW(ORDQ_AW)) u_ord_fifo (
             .clk(clk), .rst(rst_n),
             .wr_en(oq_wr), .wr_data(ord_word),
@@ -268,24 +294,29 @@ module mdp_itch_top #(
     /* verilator lint_on PINCONNECTEMPTY */
 
     // ---- order transmitter (network domain) -----------------------------------------
-    mdp_order_tx u_tx (
+    mdp_ouch_tx #(.SYM_W(SYM_W)) u_tx (
         .clk(clk), .rst(rst_n),
-        .req_valid(tx_req_valid && !kill_n), .req_data(tx_req_word[79:0]), .req_ready(tx_req_ready),
+        
+        .fire_px(tx_fire_px), .fire_sig(tx_fire_sig), .fire_neg(fire_neg), .start(tx_req_valid && !kill_n), .take(tx_take), .req_data(tx_req_word[79:0]),
         .cfg_dst_mac(cfg_dst_mac), .cfg_src_mac(cfg_src_mac),
         .cfg_src_ip(cfg_src_ip), .cfg_dst_ip(cfg_dst_ip),
-        .cfg_sport(cfg_sport), .cfg_odport(cfg_odport), .cfg_ip_csum(cfg_ip_csum),
+        .cfg_sport(cfg_sport), .cfg_odport(cfg_odport), .cfg_ip_csum(cfg_ip_csum), .cfg_watch(cfg_watch),
+        .cfg_tok_prefix(cfg_tok_prefix), .cfg_tif(cfg_tif), .cfg_firm(cfg_firm), .cfg_display(cfg_display),
+        .cfg_capacity(cfg_capacity), .cfg_iso(cfg_iso), .cfg_min_qty(cfg_min_qty), .cfg_cross(cfg_cross),
+        .cfg_customer(cfg_customer),
         .m_tdata(m_tdata), .m_tkeep(m_tkeep), .m_tvalid(m_tvalid), .m_tlast(m_tlast)
     );
 
     // ---- hardware latency: egress time - ingress stamp, same clock ---------------------
-    // Taken in the cycle in which the transmitter accepts the request (the edge that follows
-    // launches beat 0).  Ingress is stamped in the cycle the message's last byte is presented
-    // (the edge that follows captures it), so the difference is exactly "capture edge of the
-    // last input byte -> launch edge of the first output beat".
-    wire tx_start = tx_req_valid && tx_req_ready && !kill_n;
+    // Egress is the clock value in the cycle whose closing edge launches beat 0.  The order and its stamp are only at
+    // hand one cycle later (tx_take), so the clock value is kept for one cycle; `fire` never reaches this logic.
+    // Ingress is stamped in the cycle the message's last byte is presented (the edge that follows captures it), so
+    // the difference is exactly "capture edge of the last input byte -> launch edge of the first output beat".
+    logic [TS_W-1:0] ts_prev;
+    always_ff @(posedge clk) ts_prev <= ts_now;
     mdp_lat_stats #(.W(TS_W)) u_lat (
         .clk(clk), .rst(rst_n), .clear(stat_clear),
-        .valid(tx_start), .lat(ts_now - tx_req_word[OWD-1:80]),
+        .valid(tx_take), .lat(ts_prev - tx_req_word[OWD-1:80]),
         .o_valid(lat_valid), .o_lat(lat_value),
         .s_last(lat_last), .s_min(lat_min), .s_max(lat_max), .s_sum(lat_sum), .s_cnt(lat_cnt)
     );
@@ -306,7 +337,7 @@ module mdp_itch_top #(
             if (ev_dup)         cnt_dup      <= cnt_dup      + 32'd1;
             if (ev_trunc)       cnt_trunc    <= cnt_trunc    + 32'd1;
             if (f_valid)        cnt_msg      <= cnt_msg      + 32'd1;
-            if (tx_req_valid && kill_n) cnt_kill <= cnt_kill + 32'd1;
+            if (tx_req_valid && tx_drop) cnt_kill <= cnt_kill + 32'd1;
             if (mq_ovf)         cnt_ovf_n    <= cnt_ovf_n    + 32'd1;
         end
     end
@@ -324,4 +355,10 @@ module mdp_itch_top #(
         end
     end
     assign cnt_ovf = cnt_ovf_n + cnt_ovf_c;       // read when quiescent
+
+`ifndef SYNTHESIS
+    // A frame that was started on the bare decision must find its order one cycle later.
+    always_ff @(posedge clk)
+        if (!rst_n && tx_take && !tx_req_valid) $fatal(1, "mdp_itch_top: frame started without an order");
+`endif
 endmodule

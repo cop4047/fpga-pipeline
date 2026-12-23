@@ -2,21 +2,21 @@
 
 SystemVerilog pipeline that receives Nasdaq **ITCH 5.0 over MoldUDP64** on a 64-bit
 AXI-Stream (10 Gb/s at 156.25 MHz), maintains a price-level order book in hardware,
-emits an order frame when a per-symbol price trigger fires, and timestamps every
+emits a Nasdaq **OUCH 4.2** Enter Order in a UDP frame when a per-symbol price trigger fires, and timestamps every
 message with an on-chip IEEE 1588-style clock so that latency is measured by the
 design itself. The book can run on a separate core clock behind Gray-coded
 asynchronous FIFOs.
 
 Verified in simulation with cocotb against a Python golden model and a C++ software
 baseline, with mutation testing. Implemented in Vivado (out-of-context) at 200 and
-222 MHz on a Kintex-7 (250 MHz missed by 0.013 ns). **There is no board bring-up yet: all latency figures are
+222 MHz on a Kintex-7 (250 MHz missed by 0.081 ns). **There is no board bring-up yet: all latency figures are
 from RTL simulation.**
 
 ## Architecture
 
 ```
-s_axis -> itch_frame -> [FIFO] -> itch_book + trigger -> [FIFO] -> order_tx -> m_axis
-          eth/ip/udp    bypass    decode, order table,     bypass     60B frame
+s_axis -> itch_frame -> [FIFO] -> itch_book + trigger -> [FIFO] -> ouch_tx -> m_axis
+          eth/ip/udp    bypass    decode, order table,     bypass     91B frame
           MoldUDP64      or       level RAM, occupancy      or            |
           seq tracking,  async    (core clock when          async     lat = rtc - stamp
           message framer FIFO      ASYNC_CORE=1)            FIFO      -> mdp_lat_stats
@@ -32,7 +32,9 @@ s_axis -> itch_frame -> [FIFO] -> itch_book + trigger -> [FIFO] -> order_tx -> m
   edge-armed trigger on price and (optionally) size-weighted microprice, computed exactly
   without a divider or DSP, behind a pre-trade risk gate (size, collar, exposure, kill switch). Handles `A F E C X D U`; other message types are parsed, skipped and
   counted.
-- **Order transmitter** (`mdp_order_tx`): 60-byte order frame.
+- **Order transmitter** (`mdp_ouch_tx`): OUCH 4.2 Enter Order (49 bytes) in a 91-byte Ethernet/IPv4/UDP frame. The header is the
+  same for every order, so an idle transmitter starts on the fire decision itself, before the order request is registered.
+  Only decided orders start a frame; nothing is aborted.
 - **Timestamping and CDC** (`mdp_ptp_rtc`, `mdp_lat_stats`, `mdp_async_fifo`): described
   in [docs/PTP_CDC.md](docs/PTP_CDC.md).
 
@@ -42,15 +44,15 @@ Protocol rules and design decisions: [docs/ITCH50.md](docs/ITCH50.md).
 
 | | |
 |---|---|
-| Tick-to-trade (RTL simulation, idle pipeline) | **5 cycles = 32.0 ns at 156.25 MHz**, the same for all 8 byte lanes a message can start in, with the microprice signal and all risk limits active. Measured from the clock edge where the triggering message's last byte is on `s_axis` to the launch of the order on `m_axis`. Excludes MAC, PCS and PHY. |
-| With a separate core clock (`ASYNC_CORE=1`, 250 MHz) | 9 to 10 cycles = 58 to 64 ns on an idle pipeline, for the clock phases the tests hit. The two crossings cost about 26 to 32 ns. Core clocks slower than the network clock queue messages, so latency there includes waiting (see [docs/PTP_CDC.md](docs/PTP_CDC.md)). |
+| Tick-to-trade (RTL simulation, idle pipeline) | **4 cycles = 25.6 ns at 156.25 MHz**, the same for all 8 byte lanes a message can start in, with the microprice signal and all risk limits active. Measured from the clock edge where the triggering message's last byte is on `s_axis` to the launch of the **first** beat of the order on `m_axis`; the last of its 12 beats is launched 11 cycles later. Excludes MAC, PCS and PHY. |
+| With a separate core clock (`ASYNC_CORE=1`, 250 MHz) | 9 to 10 cycles = 58 to 64 ns on an idle pipeline, for the clock phases the tests hit. The two crossings and the lost early start cost about 32 to 38 ns. Core clocks slower than the network clock queue messages, so latency there includes waiting (see [docs/PTP_CDC.md](docs/PTP_CDC.md)). |
 | Hardware timestamps | 64-bit RTC (32.32 ns format) in the network domain; every message is stamped when its last byte arrives and the stamp travels with the message into the order. In simulation, the latency the design reports for every order equals the simulator's own timeline, in both clock configurations. |
-| Regression | RTC 5/5, async FIFO 5/5, pipeline 22/22 in both clock configurations, framer 7/7. Constrained-random traffic checked bit-exactly against the Python model (top of book, drop reasons, order bytes, counters). |
-| Mutation testing | Framer 22/22 non-equivalent bugs caught (23 injected); book and risk gate 120/120; timestamp, clock and CDC additions 43/43 (44 injected). Each equivalent mutant is explained in the script. |
+| Regression | RTC 5/5, async FIFO 5/5, pipeline 24/24 in both clock configurations, framer 7/7. Constrained-random traffic checked bit-exactly against the Python model (top of book, drop reasons, order bytes, counters). |
+| Mutation testing | Framer 22/22 non-equivalent bugs caught (23 injected); book and risk gate 120/120; OUCH transmitter and early start 35/35; timestamp, clock and CDC additions 43/43 (44 injected). Each equivalent mutant is explained in the script. |
 | Lint | Verilator `-Wall` clean |
-| Vivado timing (post-route, out-of-context, `xc7k70tfbg676-2`, one clock) | WNS +0.299 ns at 200 MHz, **+0.221 ns at 222 MHz**, -0.013 ns at 250 MHz (missed; one run each). Placement noise is about ±0.5 ns, so read this as "about 250 MHz". Full history, with the change behind each run and the limiting path: [docs/TIMING_LOG.md](docs/TIMING_LOG.md). |
-| Vivado utilisation (156.25 MHz run) | 7,703 LUTs (6,375 logic + 1,328 LUTRAM; 18.8 % of the device), 6,481 FF, 3 RAMB36, 0 DSP. Book: 5,129 LUTs. |
-| Software baseline | C++ port of the same rules, bit-exact with the model: 30.6 M messages/s on one core; about 100 ns from frame to order built (±20 ns; laptop under WSL, not isolated). Measured before the microprice signal was added. In a later session on the same laptop, running slower, the old build gave 21.4 to 23.0 M and the current one 21.1 to 22.1 M. |
+| Vivado timing (post-route, out-of-context, `xc7k70tfbg676-2`, one clock) | WNS +0.388 ns at 200 MHz, **+0.304 ns at 222 MHz**, -0.081 ns at 250 MHz (missed; one run each). Placement noise is about ±0.5 ns, so read this as "about 250 MHz". Full history, with the change behind each run and the limiting path: [docs/TIMING_LOG.md](docs/TIMING_LOG.md). |
+| Vivado utilisation (156.25 MHz run) | 7,850 LUTs (6,522 logic + 1,328 LUTRAM; 19.1 % of the device), 6,459 FF, 3 RAMB36, 0 DSP. Book: 5,130 LUTs, order transmitter: 316. |
+| Software baseline | C++ port of the same rules, bit-exact with the model: 30.6 M messages/s on one core; about 100 ns from frame to order built (±20 ns; laptop under WSL, not isolated). Measured before the microprice signal and the OUCH message were added. In a later session on the same laptop, running slower, the old build gave 21.4 to 23.0 M and the current one 21.1 to 22.1 M. |
 | Hardware | None. |
 
 Timing is out-of-context: no MAC, no I/O constraints, and no `HD.CLK_SRC`, so clock
@@ -65,7 +67,9 @@ skew is not estimated. The two-clock build has not been run through Vivado and
   messages arrive at line rate (4.75 cycles). Replaces take 6.
 - Risk checks cover order size, a fixed price collar, gross shares sent per symbol and a kill switch. There is no
   position or fill tracking: exposure only falls when the host clears it. No matching logic.
-- No back-pressure: overflow is counted, not prevented.
+- No back-pressure: overflow is counted, not prevented. An order frame takes 12 cycles and orders can be decided every 8,
+  so a long burst of triggers overflows the 8-entry order FIFO.
+- OUCH is sent as a bare UDP payload: no SoupBinTCP or UFO session, no login, and exchange responses are not read.
 - Sequence gaps are detected but not recovered. Only the first 36 bytes of a message are used.
 - Verification is simulation against a model of the specification written for this
   project. Real Nasdaq capture data has not been replayed.
@@ -77,11 +81,12 @@ Details: [docs/ITCH50.md](docs/ITCH50.md), [docs/SPEC.md](docs/SPEC.md) sections
 
 ```
 rtl/       ITCH 5.0:  mdp_itch_frame  mdp_itch_unit  mdp_itch_book  mdp_itch_top
-           shared:    mdp_fifo  mdp_order_tx
+                      mdp_ouch_tx
+           shared:    mdp_fifo
            timestamp + CDC: mdp_ptp_rtc  mdp_lat_stats  mdp_async_fifo  mdp_sync2  mdp_rst_sync
-           ITCH-lite: mdp_hdr_parse  mdp_msg_asm  mdp_book  mdp_top
+           ITCH-lite: mdp_hdr_parse  mdp_msg_asm  mdp_book  mdp_order_tx  mdp_top
 model/     itch50.py   ITCH 5.0 / MoldUDP64 golden model, frame builders, generator
-           mdp_model.py   ITCH-lite model (also supplies the order-frame builder)
+           mdp_model.py   ITCH-lite model
 baseline/  cpu_itch50.cpp  gen_itch_vectors.py   C++ software baseline, bit-exact check + benchmark
 tb_itch/   test_framer.py  test_pipeline.py  test_rtc.py  test_async_fifo.py  mutation_test.py  Makefile
 tb/        ITCH-lite testbench and mutation test
@@ -107,6 +112,7 @@ make itch-pipe ASYNC=1 CORE_PERIOD_PS=4000    # pipeline with a 250 MHz core clo
 make ptp-mutation         # inject bugs into clock / FIFO / timestamp path / CDC wiring
 make itch-mutation        # framer: inject 23 bugs, ~3 min
 make itch-book-mutation   # book: inject 120 bugs, 16 at a time, ~10 min
+make itch-ouch-mutation   # OUCH transmitter and early start: inject 35 bugs
 make itch-yosys           # open-source resource estimate
 make sim lint mutation    # the same for the earlier ITCH-lite design
 # software baseline (bit-exact check against the model, then benchmark)
@@ -151,7 +157,7 @@ its closure history is in [docs/TIMING_LOG.md](docs/TIMING_LOG.md).
 
 ## Roadmap
 
-1. **Timing.** 250 MHz is missed by 0.013 ns; the limits are the microprice sum and the price-to-level
+1. **Timing.** 250 MHz is missed by 0.081 ns; the limits are the microprice sum (now also into the order transmitter) and the price-to-level
    match in the book's decode stage. Run `report_cdc` and a two-clock Vivado build.
 2. **Hardware.** Integrate a 10G MAC (for example Forencich `verilog-ethernet`) and
    cross clocks with the existing Gray-coded FIFOs. A board needs SFP+ and 10G-capable

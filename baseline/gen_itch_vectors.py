@@ -43,9 +43,11 @@ def main():
     with open(os.path.join(a.out, "expected.txt"), "w") as fh:
         for k in ("base_px", "buy_px", "qty", "en", "md_dport", "dst_mac", "src_mac",
                   "src_ip", "dst_ip", "sport", "o_dport", "tick",
-                  "sig_en", "sig_edge", "max_qty", "max_exp", "col_lo", "col_hi", "kill"):
+                  "sig_en", "sig_edge", "max_qty", "max_exp", "col_lo", "col_hi", "kill", "tif", "min_qty"):
             fh.write(f"CFG {k} {getattr(cfg, k)}\n")
         fh.write(f"CFG session {cfg.session.hex()}\n")
+        ouch = cfg.tok_prefix + cfg.firm + cfg.display + cfg.capacity + cfg.iso + cfg.cross + cfg.customer
+        fh.write(f"CFG ouch {ouch.hex()}\n")
         for i, w in enumerate(cfg.watch):
             fh.write(f"CFG watch{i} {w.hex()}\n")
         for t in m.tobs:

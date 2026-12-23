@@ -5,7 +5,7 @@ RTL observation points are scoreboarded against it:
   * top-of-book tap  -> after every message the book applies
   * drop tap         -> every rejected message with its 4-bit reason
   * risk-reject tap  -> every order the pre-trade gate refused, with its reason mask
-  * order AXI-Stream -> the exact bytes of every transmitted order frame
+  * order AXI-Stream -> the exact bytes of every transmitted order frame, 12 consecutive beats, legal tkeep / tlast
   * statistics counters (frames, heartbeats, gaps, duplicates, messages, ignored, ...)
   * hardware timestamps: the latency the RTL measures for every order must equal what the
     testbench derives, from the simulator's own clock, as (launch edge of the order) minus
@@ -41,6 +41,8 @@ def now_ps():
 
 
 RESULTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results_pipeline.json")
+TTT = 4                                # tick-to-trade, one clock, idle pipeline (cycles)
+FRAME_BEATS = 12
 
 
 def _save(key, value):
@@ -91,6 +93,15 @@ class Env:
         d.cfg_sport.value = c.sport
         d.cfg_odport.value = c.o_dport
         d.cfg_ip_csum.value = c.ip_csum()
+        d.cfg_tok_prefix.value = int.from_bytes(c.tok_prefix, "big")
+        d.cfg_tif.value = c.tif
+        d.cfg_firm.value = int.from_bytes(c.firm, "big")
+        d.cfg_display.value = c.display[0]
+        d.cfg_capacity.value = c.capacity[0]
+        d.cfg_iso.value = c.iso[0]
+        d.cfg_min_qty.value = c.min_qty
+        d.cfg_cross.value = c.cross[0]
+        d.cfg_customer.value = c.customer[0]
         d.cfg_ptp_inc.value = round(self.net_ps / 1000 * 2**32)
         d.cfg_ptp_trim.value = 0
         d.ptp_set_en.value = 0
@@ -252,13 +263,18 @@ class Env:
                 self.lats.append(int(d.lat_value.value))
             if int(d.m_tvalid.value):
                 data = int(d.m_tdata.value).to_bytes(8, "little")
-                keep = int(d.m_tkeep.value)
+                keep, last = int(d.m_tkeep.value), int(d.m_tlast.value)
                 if not self._cur:
                     self.order_first_t.append(t)
+                beat = len(self._cur) // 8
+                assert last == (beat == FRAME_BEATS - 1), f"tlast={last} in beat {beat}"
+                assert keep == (0x07 if last else 0xFF), f"tkeep={keep:02x} in beat {beat}"
                 self._cur += bytes(data[i] for i in range(8) if (keep >> i) & 1)
                 if int(d.m_tlast.value):
                     self.orders.append(bytes(self._cur))
                     self._cur = bytearray()
+            else:
+                assert not self._cur, f"gap inside an order frame after {len(self._cur)} bytes"
 
     async def send_frame(self, f, rng=None, gap=0, idle_in_frame=0.0, flow_ctl=True, feed_model=True):
         """Drive one frame; returns the time (ps) of the edge that captured its last beat."""
@@ -373,6 +389,34 @@ def frames_of(msgs_per_frame, cfg, seq=1):
     return out
 
 
+# Enter Order as printed in "O*U*C*H Version 4.2", section 2.1: name, offset, length.  Written from the document and
+# deliberately not shared with the model, so that a wrong offset in the model cannot confirm itself.
+OUCH_ENTER_ORDER = [("type", 0, 1), ("token", 1, 14), ("side", 15, 1), ("shares", 16, 4), ("stock", 20, 8), ("price", 28, 4),
+                    ("tif", 32, 4), ("firm", 36, 4), ("display", 40, 1), ("capacity", 41, 1), ("iso", 42, 1),
+                    ("min_qty", 43, 4), ("cross", 47, 1), ("customer", 48, 1)]
+
+
+def parse_ouch(f):
+    """Check the headers of an order frame against its own length and decode the OUCH message by the table above."""
+    be = lambda b: int.from_bytes(b, "big")
+    assert f[12:14] == b"\x08\x00" and f[14] == 0x45 and f[23] == 17, "not a plain IPv4/UDP frame"
+    assert be(f[16:18]) == len(f) - 14, "IPv4 total length"
+    s = sum(be(f[i:i + 2]) for i in range(14, 34, 2))
+    while s >> 16:
+        s = (s & 0xFFFF) + (s >> 16)
+    assert s == 0xFFFF, "IPv4 header checksum"
+    assert be(f[38:40]) == len(f) - 34 and be(f[40:42]) == 0, "UDP length / checksum"
+    m = f[42:]
+    assert len(m) == 49, "Enter Order is 49 bytes"
+    d = {n: m[o:o + ln] for n, o, ln in OUCH_ENTER_ORDER}
+    for n in ("shares", "price", "tif", "min_qty"):
+        d[n] = be(d[n])
+    assert d["type"] == b"O" and d["side"] in (b"B", b"S", b"T", b"E")
+    assert 0 < d["shares"] < 1_000_000 and d["price"] <= 1_999_999_900
+    assert all(c == 32 or chr(c).isascii() and chr(c).isalnum() for c in d["token"]), "token must be alphanumeric"
+    return d
+
+
 # ===================================================================== tests
 @cocotb.test()
 async def test_reset_state(dut):
@@ -410,10 +454,9 @@ async def test_directed_trigger(dut):
     env.check()
     assert len(env.orders) == 4, f"expected 4 orders, got {len(env.orders)}"
     o = env.orders[0]
-    assert o[42:44] == b"OB" and int.from_bytes(o[46:50], "big") == 1
-    assert int.from_bytes(o[50:54], "big") == px(cfg, 20)       # price = best ask
-    assert int.from_bytes(o[54:58], "big") == cfg.qty
-    assert [int.from_bytes(x[46:50], "big") for x in env.orders] == [1, 2, 3, 4]
+    f = parse_ouch(o)
+    assert f["price"] == px(cfg, 20) and f["shares"] == cfg.qty and f["stock"] == cfg.watch[1]   # price = best ask
+    assert [parse_ouch(x)["token"] for x in env.orders] == [cfg.tok_prefix + b"0000000%d" % i for i in (1, 2, 3, 4)]
 
 
 @cocotb.test()
@@ -866,9 +909,18 @@ async def test_risk_gate(dut):
     await env.change(en=1)
     await send(add(6001, I.SIDE_S, 5, 2, 9, cfg))
     assert len(env.model.orders_tx) == n[0] + 1
-    # a sum past 2^32 must not wrap under the limit
-    await env.change(clear=range(4), kill=0, col_lo=0, qty=0xC0000000, max_qty=0xFFFFFFFF, max_exp=0xFFFFFFFF)
+    # a sum past 2^32 must not wrap under the limit (thousands of orders away, so the counter is set directly)
+    await env.change(clear=range(4), kill=0, col_lo=0, qty=100, max_qty=0xFFFFFFFF, max_exp=0xFFFFFFFF)
+    dut.u_book.exposure[3].value = env.model.exposure[3] = (1 << 32) - 150
+    await RisingEdge(dut.clk)
     assert [await trigger(3) for _ in range(2)] == [0, I.RJ_EXPOSURE]
+    # OUCH 4.2 takes fewer than 1,000,000 shares, whatever limit the host sets
+    await env.change(clear=range(4), qty=999_999)
+    assert await trigger(3) == 0
+    await env.change(qty=1_000_000)
+    assert await trigger(3) == I.RJ_QTY
+    await env.change(qty=1_000_000, max_qty=1_000_000)
+    assert await trigger(3) == I.RJ_QTY
     await env.drain()
     env.check()
 
@@ -881,7 +933,7 @@ async def test_kill_switch_live(dut):
     await env.start()
     cfg = env.cfg
     discarded = 0
-    for wait in range(1, 26, 2):                          # raise it at different points of the burst
+    for wait in (*range(1, 32), *range(33, 60, 3)):       # raise it at different points of the burst
         await env.start(cfg)
         cfg.kill = 0
         t_kill = None
@@ -896,7 +948,7 @@ async def test_kill_switch_live(dut):
         sent, rej, disc = len(env.orders), int(dut.cnt_rej.value), int(dut.cnt_kill.value)
         assert sent + rej + disc == 4, (sent, rej, disc)
         assert all(r[1] == I.RJ_KILL for r in env.rejects) and rej == len(env.rejects)
-        assert all(len(o) == 60 for o in env.orders), "a frame was cut"
+        assert all(len(o) == 91 for o in env.orders), "a frame was cut"
         assert env.orders == env.model.orders_tx[:sent]
         # beat 0 launched at the edge that registers the kill is the last one allowed (seen one edge later)
         assert all(t <= t_kill + PERIOD_PS for t in env.order_first_t), "an order started after the kill"
@@ -911,6 +963,72 @@ async def test_kill_switch_live(dut):
             await RisingEdge(dut.clk)
         assert len(env.orders) == sent + 1, "a new trigger must fire after release"
     assert discarded > 0, "no order was ever queued when the switch was raised"
+
+
+@cocotb.test()
+async def test_ouch_fields(dut):
+    """Every byte of the Enter Order, decoded by the table from the specification: all symbols, the lowest and highest
+    price and size, constant fields with a different value in every byte, and token digits 0-9 and A-F."""
+    env = Env(dut)
+    seen = set()
+    for base, qty, tif, mq in ((1_500_000, 1, 0, 0), (0x01020304, 0x000A0B0C, 0x11121314, 0x15161718),
+                               (I.OUCH_MAX_PX - 6300, 999_999, 99_999, 999_999), (I.OUCH_MAX_PX - 6200, 7, 99_998, 1)):
+        cfg = I.Cfg(base_px=base, buy_px=base + 6300, qty=qty, tif=tif, min_qty=mq, tok_prefix=b"aZ09 q", firm=b"WXYZ",
+                    display=b"d", capacity=b"c", iso=b"i", cross=b"x", customer=b"u",
+                    watch=[b"ABCDEFGH", b"IJKLMNOP", b"QRSTUVWX", b"abcdefgh"],
+                    dst_mac=0x313233343536, src_mac=0x414243444546, src_ip=0x51525354, dst_ip=0x61626364,
+                    sport=0x7172, o_dport=0x8182)
+        await env.start(cfg)
+        want, ref = [], 1
+        for k in range(20):
+            sym, lvl = k % 4, (0, 63, 31, 62, 1)[k % 5]
+            p = px(cfg, lvl)
+            await env.send_frame(I.build_frame([add(ref, I.SIDE_S, 5, sym, lvl, cfg), I.pack_delete(ref)], cfg, 2 * k + 1), gap=8)
+            ref += 1
+            if p <= 1_999_999_900:
+                want.append(dict(type=b"O", token=b"aZ09 q%08X" % (len(want) + 1), side=b"B", shares=qty, stock=cfg.watch[sym],
+                                 price=p, tif=tif, firm=b"WXYZ", display=b"d", capacity=b"c", iso=b"i", min_qty=mq,
+                                 cross=b"x", customer=b"u"))
+        await env.drain()
+        env.check()
+        assert [parse_ouch(o) for o in env.orders] == want
+        for o in env.orders:
+            assert o[:12] == b"123456ABCDEF" and o[26:38] == bytes.fromhex("515253546162636471728182")
+        seen |= {f["price"] for f in want}
+        assert all(r == (k, I.RJ_COLLAR) or r[1] == I.RJ_COLLAR for k, r in enumerate(env.rejects))
+        assert len(env.rejects) == 20 - len(want)
+    assert I.OUCH_MAX_PX in seen and env.rejects, "the price limit was not reached from both sides"
+
+
+@cocotb.test()
+async def test_order_queue(dut):
+    """Orders decided while a frame is on the wire: back-to-back frames without an idle beat, and, when one symbol fires
+    every 8 cycles for long enough, an overflow that is counted while every frame that leaves is still whole."""
+    env = Env(dut)
+    await env.start()
+    cfg = env.cfg
+    for shift in range(14):                               # second burst meets every phase of the first burst's last frame
+        await env.start(cfg)
+        await env.send_frame(I.build_frame([add(1, I.SIDE_S, 10, 0, 5, cfg)], cfg, 1))
+        for _ in range(shift):
+            await RisingEdge(dut.clk)
+        await env.send_frame(I.build_frame([add(i + 2, I.SIDE_S, 10, i + 1, 5, cfg) for i in range(3)], cfg, 2))
+        await env.drain()
+        env.check()
+        t = [round((b - a) / PERIOD_PS) for a, b in zip(env.order_first_t, env.order_first_t[1:])]
+        assert len(t) == 3 and all(x >= FRAME_BEATS for x in t) and t[1:] == [FRAME_BEATS] * 2, t
+    await env.start(cfg)
+    n, seq = 120, 1
+    for k in range(0, n, 20):
+        ms = [m for r in range(k + 1, k + 21) for m in (add(r, I.SIDE_S, 10, 0, 5, cfg), I.pack_delete(r))]
+        await env.send_frame(I.build_frame(ms, cfg, seq), flow_ctl=False)
+        seq += len(ms)
+    await env.drain()
+    ovf, sent = int(dut.cnt_ovf.value), len(env.orders)
+    dut._log.info(f"{n} orders decided at 1 per 8 cycles or slower: {sent} sent, {ovf} counted as overflow")
+    assert int(dut.cnt_ord.value) == n == sent + ovf and ovf > 0
+    assert int(dut.lat_cnt.value) == sent
+    assert [parse_ouch(o)["token"][6:] for o in env.orders] == [b"%08X" % (i + 1) for i in range(sent)]
 
 
 @cocotb.test()
@@ -949,7 +1067,7 @@ async def test_random_signal(dut):
 
 @cocotb.test()
 async def test_latency_signal(dut):
-    """Tick-to-trade is still 5 cycles in every start lane with the microprice signal and all risk limits active,
+    """Tick-to-trade is the same in every start lane with the microprice signal and all risk limits active,
     whether the update that fires is an ask Add, a bid Add or an Execute of the ask."""
     if ASYNC:
         return
@@ -972,7 +1090,7 @@ async def test_latency_signal(dut):
             assert len(env.orders) == 1
             res.setdefault(name, {})[(64 + padlen) % 8] = round((env.order_first_t[0] - t) / PERIOD_PS) - 1
     dut._log.info(f"tick-to-trade with signal and risk gate (simulated), by start lane: {res}")
-    assert all(len(v) == 8 and set(v.values()) == {5} for v in res.values()), res
+    assert all(len(v) == 8 and set(v.values()) == {TTT} for v in res.values()), res
     _save("latency_signal", {k: {str(l): c for l, c in sorted(v.items())} for k, v in res.items()})
 
 
@@ -1016,7 +1134,7 @@ async def test_latency(dut):
     dut._log.info(f"stage last-seen for lane {max(lat, key=lat.get)} (worst): {results[max(lat, key=lat.get)][1]}")
     best, worst = min(lat.values()), max(lat.values())
     if not ASYNC:                                     # with two clocks the crossings add phase-dependent cycles
-        assert len(lat) == 8 and best == worst == 5, f"tick-to-trade must be 5 cycles for every start lane: {lat}"
+        assert len(lat) == 8 and best == worst == TTT, f"tick-to-trade must be {TTT} cycles for every start lane: {lat}"
     _save("latency" if not ASYNC else "latency_async_cycles_of_net_clock", {"cycles_by_start_lane": {str(k): v for k, v in sorted(lat.items())},
                       "best_cycles": best, "worst_cycles": worst,
                       "best_ns_at_156p25MHz": round(best * 6.4, 1), "worst_ns_at_156p25MHz": round(worst * 6.4, 1),
@@ -1117,7 +1235,7 @@ async def test_latency_hw(dut):
         for lane, v in res.items():
             cyc = v / (PERIOD_PS / 1000)
             assert abs(cyc - round(cyc)) < 0.005, f"lane {lane}: {v} ns is not a whole number of cycles"
-        assert {round(v / (PERIOD_PS / 1000)) for v in res.values()} == {5}, f"must be 5 cycles for every lane: {res}"
+        assert {round(v / (PERIOD_PS / 1000)) for v in res.values()} == {TTT}, f"must be {TTT} cycles for every lane: {res}"
     best, worst = min(res.values()), max(res.values())
     dut._log.info(f"hardware-measured tick-to-trade ({'two clocks' if ASYNC else 'one clock'}), "
                   f"by start lane: { {k: round(v, 2) for k, v in sorted(res.items())} } ns")

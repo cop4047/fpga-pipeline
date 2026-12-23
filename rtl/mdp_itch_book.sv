@@ -69,6 +69,9 @@ module mdp_itch_book #(
     input  logic [(1<<SYM_W)-1:0] exp_clr,   // rising edge: open exposure of symbol i back to 0
     input  logic [(1<<SYM_W)*64-1:0] cfg_watch,   // 8-byte stock names, symbol i at [64*i +: 64]
     // order request out (one-cycle pulse); price = cfg_base_px + ord_lvl * TICK
+    // the same decision one cycle earlier, NOT registered: ord_valid rises at the next edge if
+    // fire_px || (fire_sig && fire_neg).  Kept in parts because fire_neg, the microprice sign, arrives last.
+    output logic         fire_px, fire_sig, fire_neg,
     output logic         ord_valid,
     output logic [15:0]  ord_sym,
     output logic [LVL_W-1:0] ord_lvl,
@@ -616,6 +619,9 @@ module mdp_itch_book #(
     (* keep = "true" *) wire cond_sig = c_sig;
     (* keep = "true" *) logic [N_SYM-1:0] fin_sym;
     always_comb for (int i = 0; i < N_SYM; i++) fin_sym[i] = fin && (w_sym == SYM_W'(i));
+    assign fire_px  = go_px;
+    assign fire_sig = go_sig;
+    assign fire_neg = z_neg;
     always_ff @(posedge clk) begin
         if (rst) begin
             ord_valid <= 1'b0;

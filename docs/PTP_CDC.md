@@ -18,7 +18,7 @@ a board (see *What is not verified*).
 
 ```
         network clock `clk` (156.25 MHz)            core clock `clk_core`          network clock
- s_axis -> itch_frame --stamp--> msg FIFO ==CDC==> itch_book + trigger --> order FIFO ==CDC==> order_tx -> m_axis
+ s_axis -> itch_frame --stamp--> msg FIFO ==CDC==> itch_book + trigger --> order FIFO ==CDC==> ouch_tx -> m_axis
               ^                  {ts,len,36B}        carries ts to the      {ts,sym,px,qty}      |
    mdp_ptp_rtc (one clock, one place)                  order request                         lat = rtc - ts
                                                                                           -> mdp_lat_stats
@@ -32,8 +32,9 @@ FIFOs, so the single-clock numbers are unchanged. `ASYNC_CORE = 1` puts the book
 
 * **Ingress stamp** = RTC value in the cycle in which the beat that holds the message's *last
   byte* is presented on `s_axis`. (The edge that ends that cycle captures the byte.)
-* **Egress** = RTC value in the cycle in which `mdp_order_tx` accepts the order request. (The
-  edge that ends that cycle launches beat 0 of the order frame on `m_axis`.)
+* **Egress** = RTC value in the cycle in which `mdp_ouch_tx` starts the frame. (The
+  edge that ends that cycle launches beat 0 of the order frame on `m_axis`. The order and its stamp are read one
+  cycle later, so the RTC value is held for one cycle before the subtraction.)
 * **Latency** = egress − ingress (modulo 2^40, so a wrapped clock still subtracts correctly)
   = *capture edge of the last market-data byte → launch edge of the first order beat*.
   It excludes the MAC/PCS/PHY on both sides.
@@ -118,9 +119,9 @@ The equivalent mutant is unobservable by construction: a latency above 2^32 unit
 | RTC servo test | a 58 ns uncorrected drift is held to under 0.001 ns over the last 200 updates |
 | Async FIFO crossing delay | empty flag falls 2.06 to 3.19 read cycles after the write edge |
 | FIFO random traffic | 7 clock pairs, about 2,500 words each, every dropped word reported, none lost silently |
-| Tick-to-trade, one clock | 32.0 ns (5 cycles) for every start lane |
+| Tick-to-trade, one clock | 25.6 ns (4 cycles) for every start lane |
 | Tick-to-trade, two clocks (core 250 MHz) | 57.6 ns best, 64.0 ns worst (idle pipeline, the eight clock phases of `test_latency_hw`) |
-| Cost of CDC | about +26 to +32 ns (two crossings) |
+| Cost of CDC | about +32 to +38 ns (two crossings, and no early start of the order frame) |
 | Yosys estimate, one clock | about 4,630 LUT, 3,600 FF, 4 block RAMs |
 | Yosys estimate, two clocks | about 4,250 LUT, 3,660 FF, 4 block RAMs |
 

@@ -5,6 +5,7 @@ mutation -- inspect it).
 
     python3 tb_itch/mutation_test.py                  framer suite  (tb_itch/test_framer.py)
     python3 tb_itch/mutation_test.py --suite book     book suite    (tb_itch/test_pipeline.py, whole pipeline)
+    python3 tb_itch/mutation_test.py --suite ouch     OUCH transmitter and early start (whole pipeline)
     python3 tb_itch/mutation_test.py --suite rtc      hardware clock           (tb_itch/test_rtc.py)
     python3 tb_itch/mutation_test.py --suite fifo     async FIFO / CDC         (tb_itch/test_async_fifo.py)
     python3 tb_itch/mutation_test.py --suite ts-framer  timestamp capture in the framer
@@ -185,9 +186,9 @@ BOOK_MUTANTS = [
     (BOOK, "rj_c = {kill, ", "rj_c = {1'b0, ", "risk: kill switch ignored by the book"),
     (BOOK, "wire pass  = (rj_c == 4'd0);", "wire pass  = 1'b1;", "risk: refused order sent anyway"),
     (BOOK, "if (fin_sym[i]) fired[i]", "if (fin_sym[i] && pass) fired[i]", "risk: refused trigger fires later"),
-    (TOP, "wire            tx_take = tx_req_ready || kill_n;", "wire            tx_take = tx_req_ready;", "kill: queued orders wait instead of being discarded"),
-    (TOP, ".req_valid(tx_req_valid && !kill_n)", ".req_valid(tx_req_valid)", "kill: transmitter still starts queued orders"),
-    (TOP, "if (tx_req_valid && kill_n) cnt_kill", "if (kill_n) cnt_kill", "kill: discard counter runs freely"),
+    (TOP, "wire            oq_take = tx_take || tx_drop;", "wire            oq_take = tx_take;", "kill: queued orders wait instead of being discarded"),
+    (TOP, ".start(tx_req_valid && !kill_n)", ".start(tx_req_valid)", "kill: transmitter still starts queued orders"),
+    (TOP, "if (tx_req_valid && tx_drop) cnt_kill", "if (tx_drop) cnt_kill", "kill: discard counter runs freely"),
     (BOOK, "(LVL_W'(k) <= thr_lvl);", "(LVL_W'(k) < thr_lvl);", "trigger: < instead of <="),
     (BOOK, "wire               thr_ok   = (32'(thr_cand) * 32'(TICK) <= thr_diff_q);", "wire               thr_ok   = (32'(thr_cand) * 32'(TICK) < thr_diff_q);", "threshold search off by one"),
     (BOOK, "thr_never <= !thr_ge_q;", "thr_never <= 1'b0;", "threshold below window not handled"),
@@ -244,8 +245,8 @@ STATS = "mdp_lat_stats.sv"
 TS_PIPE_MUTANTS = [
     (BOOK, "raw_ts  <= in_ts;", "raw_ts  <= '0;", "book drops the stamp"),
     (BOOK, "ord_ts       <= raw_ts;", "ord_ts       <= in_ts;", "order carries the NEXT message's stamp"),
-    (TOP, ".lat(ts_now - tx_req_word[OWD-1:80])", ".lat(tx_req_word[OWD-1:80] - ts_now)", "latency sign reversed"),
-    (TOP, "wire tx_start = tx_req_valid && tx_req_ready && !kill_n;", "wire tx_start = tx_req_valid && !kill_n;", "latency counted every waiting cycle"),
+    (TOP, ".lat(ts_prev - tx_req_word[OWD-1:80])", ".lat(tx_req_word[OWD-1:80] - ts_prev)", "latency sign reversed"),
+    (TOP, ".valid(tx_take), .lat(", ".valid(tx_req_valid), .lat(", "latency counted every waiting cycle"),
     (TOP, "wire [TS_W-1:0] ts_now = ptp_time[63 -: TS_W];", "wire [TS_W-1:0] ts_now = ptp_time[55 -: TS_W];", "timestamp from the wrong clock bits"),
     (TOP, "wire [OWD-1:0]  ord_word = {ord_ts, ord_sym, ord_px, ord_qty};", "wire [OWD-1:0]  ord_word = {ts_now, ord_sym, ord_px, ord_qty};", "order stamped at issue time, not ingress time"),
     (TOP, "assign f_word = {f_ts, f_len, f_data[319:32]};", "assign f_word = {f_ts[TS_W-1:1], 1'b0, f_len, f_data[319:32]};", "message FIFO drops the stamp LSB"),
@@ -267,10 +268,50 @@ CDC_PIPE_MUTANTS = [
     (TOP, ".rclk(clk), .rrst(rst_n), .rd_en(oq_rd)", ".rclk(clk_core), .rrst(rst_n), .rd_en(oq_rd)", "order FIFO read side on the core clock"),
 ]
 
+OUCH = "mdp_ouch_tx.sv"
+OUCH_MUTANTS = [
+    (OUCH, "vld_a  = !idle || start || fire_px;", "vld_a  = !idle || start;", "early start loses beat 0 (price)"),
+    (OUCH, "m_tvalid <= vld_a || (fire_sig && fire_neg);", "m_tvalid <= vld_a;", "early start loses beat 0 (microprice)"),
+    (OUCH, "m_tvalid <= vld_a || (fire_sig && fire_neg);", "m_tvalid <= vld_a || fire_sig;", "beat 0 sent before the microprice has decided"),
+    (OUCH, "idle ? (start || fire_px)", "idle ? start", "early start sends beat 0 twice (price)"),
+    (OUCH, "cnt0_a || (cnt0_b && fire_neg);", "cnt0_a;", "early start sends beat 0 twice (microprice)"),
+    (OUCH, "cnt0_b = idle && fire_sig;", "cnt0_b = fire_sig;", "a decision during a frame disturbs the beat counter"),
+    (OUCH, "assign take = (cnt == 4'd1);", "assign take = (cnt == 4'd2);", "order taken a cycle late"),
+    (OUCH, "assign take = (cnt == 4'd1);", "assign take = idle && (start || fire_px || (fire_sig && fire_neg));", "order taken in the launch cycle"),
+    (OUCH, "        if (take) begin\n", "        if (1'b1) begin\n", "order registers follow the queue during a frame"),
+    (OUCH, "LAST = 4'd11;", "LAST = 4'd10;", "frame one beat short"),
+    (OUCH, "? 8'h07 : 8'hFF;", "? 8'h0F : 8'hFF;", "last beat has 4 bytes"),
+    (OUCH, "if (cnt == LAST) seq <= seq + 32'd1;", "if (idle) seq <= seq + 32'd1;", "token counts idle cycles"),
+    (OUCH, "if (cnt == LAST) seq <= seq + 32'd1;", "if (cnt == 4'd3) seq <= seq + 32'd1;", "token advanced before it is sent"),
+    (OUCH, "seq      <= 32'd1;", "seq      <= 32'd0;", "first token is 0"),
+    (OUCH, "(8'h37 + 8'(n))", "(8'h57 + 8'(n))", "token digits in lower case"),
+    (OUCH, "(n < 4'd10)", "(n < 4'd11)", "token digit A is a colon"),
+    (OUCH, "for (int i = 0; i < 8; i++) seq_hex", "for (int i = 0; i < 1; i++) seq_hex", "upper token digits missing"),
+    (OUCH, "8'h42, o_qty,", "8'h53, o_qty,", "sell instead of buy"),
+    (OUCH, "o_qty, o_stock, o_px, cfg_tif", "o_px, o_stock, o_qty, cfg_tif", "shares and price swapped"),
+    (OUCH, "cfg_tif, cfg_firm,", "cfg_firm, cfg_tif,", "time in force and firm swapped"),
+    (OUCH, "cfg_display, cfg_capacity, cfg_iso,", "cfg_capacity, cfg_display, cfg_iso,", "display and capacity swapped"),
+    (OUCH, "cfg_iso, cfg_min_qty,", "cfg_min_qty, cfg_iso,", "minimum quantity off by a byte"),
+    (OUCH, "cfg_cross, cfg_customer,", "cfg_customer, cfg_cross,", "cross and customer type swapped"),
+    (OUCH, "16'd77,", "16'd44,", "old IPv4 length"),
+    (OUCH, "16'd57,", "16'd24,", "old UDP length"),
+    (OUCH, "cfg_watch[64*o_sym +: 64];", "cfg_watch[63:0];", "always the first stock"),
+    (TOP, "(ASYNC_CORE == 0) && fire_px;", "1'b0;", "no early start on price (one cycle slower)"),
+    (TOP, "(ASYNC_CORE == 0) && fire_sig;", "1'b0;", "no early start on microprice (one cycle slower)"),
+    (TOP, "wire            tx_drop = kill_n && !tx_take;", "wire            tx_drop = kill_n;", "kill in the first beat counted as a discard"),
+    (TOP, "ts_prev <= ts_now;", "ts_prev <= ptp_time[62 -: TS_W];", "egress stamp from the wrong bits"),
+    (TOP, ".lat(ts_prev -", ".lat(ts_now -", "egress stamped a cycle late"),
+    (TOP, "(cfg_max_qty > OUCH_MAX_QTY) ? OUCH_MAX_QTY : cfg_max_qty;", "cfg_max_qty;", "OUCH share limit not enforced"),
+    (TOP, "OUCH_MAX_QTY = 32'd999_999", "OUCH_MAX_QTY = 32'd1_000_000", "OUCH share limit off by one"),
+    (TOP, "(cfg_col_hi  > OUCH_MAX_PX)  ? OUCH_MAX_PX  : cfg_col_hi;", "cfg_col_hi;", "OUCH price limit not enforced"),
+    (TOP, "OUCH_MAX_PX = 32'd1_999_999_900;", "OUCH_MAX_PX = 32'd1_999_999_899;", "OUCH price limit off by one"),
+]
+
 # suite -> (mutants, extra make arguments, strict: the pattern must occur exactly once)
 SUITES = {
     "framer": (FRAMER_MUTANTS, [], False),
     "book": (BOOK_MUTANTS, ["TOP=pipeline"], False),
+    "ouch": (OUCH_MUTANTS, ["TOP=pipeline"], True),
     "rtc": (RTC_MUTANTS, ["TOP=rtc"], True),
     "fifo": (FIFO_MUTANTS, ["TOP=fifo"], True),
     "ts-framer": (TS_FRAMER_MUTANTS, ["TOP=frame"], True),

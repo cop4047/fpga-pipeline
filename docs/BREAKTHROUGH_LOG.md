@@ -139,3 +139,72 @@ Decide on the size-weighted microprice and pass a risk gate in the existing RD a
   the honest reading is "about 250 MHz" for both. 156.25 MHz, the clock behind the 32 ns figure, has +0.637 ns.
 - Area grew by 2,327 LUTs and 1,673 flops, mostly the cached levels and sizes and the second read port of the level RAM.
 - Mutation counts recorded for earlier items were made with the old runner and were not re-checked.
+
+## Item 3 (2026-12-23): OUCH 4.2 Enter Order, and the frame starts on the decision itself: 5 -> 4 cycles
+
+| | Before (`5de27dc`) | After |
+|---|---|---|
+| Order message | own 16-byte format, 60-byte frame, 8 beats | **Nasdaq OUCH 4.2 Enter Order** (49 bytes), 91-byte frame, 12 beats |
+| Tick-to-trade to the first beat, idle, all 8 start lanes [sim] | 5 cycles, 32.0 ns at 156.25 MHz | **4 cycles, 25.6 ns**, with signal and all limits active |
+| Launch of the last beat, same reference [sim] | 12 cycles | 15 cycles (would be 16 without the early start) |
+| Two clocks, core 250 MHz, idle, 8 phases hit by the test [sim] | 57.6 to 64.0 ns | 57.6 to 64.0 ns (no gain: the order crosses a FIFO first) |
+| WNS at 200 / 222 / 250 MHz [Vivado] | +0.299 / +0.221 / -0.013 ns | +0.388 / +0.304 / -0.081 ns |
+| LUT / FF / block RAM / DSP, whole design [Vivado, 6.4 ns] | 7,703 / 6,481 / 3 / 0 | 7,850 / 6,459 / 3 / 0 |
+
+### Target
+A real order message instead of a private one, and the first beat on the wire one cycle earlier.
+
+### Falsify: what stands in the way
+1. **The late decision.** The microprice sign was already the worst path at 250 MHz. Starting a frame in the same cycle
+   hangs the transmitter on that path: naively a valid bit, a busy flag, a 4-bit counter, a 64-bit data register and the timestamp logic.
+2. **The order is not there yet.** Symbol, price and stamp are registered at the same edge that has to launch beat 0.
+3. **The kill switch and the order FIFO.** An early start must not overtake a queued order, lose one, or slip past the kill switch.
+4. **A longer message.** 12 beats instead of 8, while the book can decide an order every 8 cycles.
+5. **The message has its own rules.** From the specification: shares below 1,000,000; a price of $200,000 or more is executed as
+   a *market order*; tokens unique per day and alphanumeric.
+
+### Disprove: what was built
+- **Beat 0 waits in the output register.** The first 42 bytes never change, so while idle the data register always holds beat 0 and only
+  `m_tvalid` and one counter bit depend on the decision. No data, enable or timestamp logic hangs on the late path.
+- **The order is taken one cycle after the start**, through the unchanged FIFO bypass, and is first needed in beat 7. Stock lookup and
+  binary-to-ASCII conversion get their own registered stages in the meantime.
+- **Not speculative.** Starting before the decision and aborting would save more, at the price of deliberately broken frames on an
+  exchange line. Here a frame starts only for an order that has passed the trigger and the risk gate.
+- **Kill switch:** the book sees the same registered bit in the same cycle and does not fire; the transmitter discards queued orders.
+  An order whose frame has started always gets its data.
+- **OUCH limits enforced in hardware** by tightening the risk gate's own limits (999,999 shares, $199,999.99), whatever the host sets.
+- **New module `mdp_ouch_tx`.** The backlog said to upgrade `mdp_order_tx`, but the older `mdp_top` shares it and has to stay reproducible.
+
+### Vivado iterations
+| Run | Limit found | Change |
+|---|---|---|
+| 11, 250 MHz: -0.103 ns | item 1's price match; third, at -0.066 ns, microprice sum -> `m_tvalid` with **two** LUTs in series after the sign (one in the book, one in the transmitter) | the late sign goes to the transmitter on its own wire, everything else is combined first |
+| 12 (final), 250 MHz: -0.081 ns | microprice sum -> `cnt[0]` of the transmitter (one LUT after the sign, 11 levels); next, at -0.049 and -0.040 ns, paths inside the book from items 1 and 2 | none |
+
+### Evidence
+- [sim] Pipeline 24 tests in each clock configuration (some apply to one of them only), framer 7, clock 5, async FIFO 5, ITCH-lite 10. All pass.
+  `test_latency` counts edges and `test_latency_hw` reads the design's own timestamps; both require 4 cycles in every lane.
+- **Offsets checked against the published document** ("O\*U\*C\*H Version 4.2", updated October 2025), not against memory. The testbench decodes every
+  field with its own table typed from section 2.1, separate from the model's packer, and recomputes the IPv4 checksum and both lengths.
+  `test_ouch_fields` uses a different value in every configuration byte and hits both limits from both sides.
+- Every order frame in every test: 12 consecutive beats, `tkeep` full except 3 bytes in the last, `tlast` only there.
+- `test_order_queue`: a second burst at 14 phases of the first one's frame; queued frames follow each other without an idle beat.
+  `test_kill_switch_live` now raises the switch at 40 points of a burst instead of 13.
+- C++ port: bit-exact on the 20,000-frame vectors and on three 5,000-frame signal and risk sets.
+- Mutation: OUCH and early start 35 of 35 caught (new suite), book and risk 120 of 120, `ts-pipe` 12 of 13 (1 equivalent), `cdc-pipe` 5 of 5. Framer, clock
+  and FIFO mutants were not re-run; that RTL is unchanged.
+- Verilator `-Wall`: clean in both clock configurations, and for the older design.
+
+### Limits of the claim
+- **25.6 ns is to the first beat.** That beat is header, the same for every order. The exchange can act only on the whole frame, whose last
+  beat now leaves 3 cycles later than the old private format's did, because the real message is 31 bytes longer. The early start itself is a real one-cycle gain for the whole frame.
+- The independent `agy` check of the byte offsets **did not happen**: quota exhausted (429, about 138 h to reset). The published specification, the separate decoder
+  and the mutants stood in for it.
+- **The order FIFO can now overflow.** Orders can be decided every 8 cycles and leave every 12: in the test 32 of 120 were lost, all counted in `cnt_ovf`,
+  and they stay counted in the exposure. The old frame took 8 cycles and could not overflow. Queueing also raises the worst latency under load.
+- A bare UDP payload is not a Nasdaq session: no SoupBinTCP or UFO, no login, no exchange responses. The order counter restarts at reset, so the
+  host has to change the token prefix.
+- The output has no `tready`; the MAC has to accept 12 beats in a row.
+- The two-clock build was simulated but not run through Vivado.
+- **250 MHz is not met** (-0.081 ns; -0.013 before). The difference is far inside the +/-0.5 ns placement noise, but the worst path does end in the new
+  early start. 156.25 MHz, the clock behind the 25.6 ns figure, has +0.230 ns (the router stops once timing is met).

@@ -12,6 +12,7 @@
 #   make itch-lint      Verilator -Wall lint of the whole ITCH design
 #   make itch-mutation  inject bugs into the framer, check the TB catches them  ~3 min
 #   make itch-book-mutation  same for the book (whole-pipeline tests), 16 at a time  ~10 min
+#   make itch-ouch-mutation  same for the OUCH transmitter and the early start
 #   syn/sweep_par.tcl   all clock targets at once (separate Vivado processes)
 #   make itch-yosys     open-source resource ESTIMATE of the ITCH design
 #   make ptp-sim        hardware clock + async FIFO unit tests, then the whole pipeline with one clock
@@ -22,7 +23,7 @@
 PART   ?= xc7k70tfbg676-2
 PERIOD ?= 6.4
 
-.PHONY: sim lint mutation sta formal yosys vivado sweep clean itch-sim itch-pipe itch-lint itch-mutation itch-book-mutation itch-yosys \
+.PHONY: sim lint mutation sta formal yosys vivado sweep clean itch-sim itch-pipe itch-lint itch-mutation itch-book-mutation itch-ouch-mutation itch-yosys \
         ptp-sim ptp-lint ptp-mutation
 
 sim:
@@ -47,7 +48,7 @@ itch-pipe:
 	$(MAKE) -C tb_itch TOP=pipeline
 
 ITCH_RTL = rtl/mdp_fifo.sv rtl/mdp_sync2.sv rtl/mdp_async_fifo.sv rtl/mdp_rst_sync.sv rtl/mdp_ptp_rtc.sv rtl/mdp_lat_stats.sv \
-           rtl/mdp_itch_unit.sv rtl/mdp_itch_frame.sv rtl/mdp_itch_book.sv rtl/mdp_order_tx.sv rtl/mdp_itch_top.sv
+           rtl/mdp_itch_unit.sv rtl/mdp_itch_frame.sv rtl/mdp_itch_book.sv rtl/mdp_ouch_tx.sv rtl/mdp_itch_top.sv
 
 itch-lint: ptp-lint
 
@@ -67,6 +68,9 @@ ptp-mutation:
 	python3 tb_itch/mutation_test.py --suite ts-framer
 	python3 tb_itch/mutation_test.py --suite ts-pipe
 	python3 tb_itch/mutation_test.py --suite cdc-pipe
+
+itch-ouch-mutation:
+	python3 tb_itch/mutation_test.py --suite ouch -j 16
 
 itch-mutation:
 	python3 tb_itch/mutation_test.py
