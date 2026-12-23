@@ -128,26 +128,27 @@ module mdp_itch_frame #(
     end
     wire learn_ok = learn && !dead;
 
+    wire [2:0] lk      = pend_q ? 3'd7 : (3'd6 - nbc_q[2:0]);              // 6 - jstart
     logic signed [17:0] nb_n;
     always_comb begin
-        if (dead)          nb_n = -18'sd8;
-        else if (learn)    nb_n = jstart + $signed({2'b00, len_n}) - 18'sd6;
+        // After a dead block nothing looks at nb_q or left_q until the frame ends (left_nz_q, pend_q and infl_q are 0), so the
+        // late `dead` stays out of both.
+        if (learn)         nb_n = $signed({2'b00, len_n}) - $signed({15'd0, lk});      // jstart + len - 6
         else if (nb_eff <= -18'sd16) nb_n = nb_eff;
         else               nb_n = nb_eff - 18'sd8;
     end
 
     // nb_n in 0..15, without the adder.  Learning: nb_n = len - k with k = 6 - jstart (0..7), and len >= 12
     // makes it non-negative, so only len < 16 + k matters.  Otherwise nb_n = nb - 8: nb must be in 8..23.
-    wire [2:0] lk      = pend_q ? 3'd7 : (3'd6 - nbc_q[2:0]);
     wire nb_z_learn    = (len_n[15:5] == '0) && (!len_n[4] || (len_n[3:0] < {1'b0, lk}));
     wire nb_z_step     = (nb_q[17:5] == '0) && (nb_q[4] ^ nb_q[3]);
-    wire nb_z_n        = !dead && (learn ? nb_z_learn : nb_z_step);
+    wire nb_z_n        = learn ? nb_z_learn : nb_z_step;
 
     // ---- a block's last byte is in this beat (and it is a valid lane)
     // (s_tkeep is contiguous from lane 0, so "nb <= number of valid lanes" is "lane nb-1 is valid")
     wire end_ev = in_blk && infl_q && nb_1_8 && s_tkeep[nb_m1];
     wire infl_n = learn_ok || (infl_q && !end_ev);
-    wire [15:0] left_n = dead ? 16'd0 : (learn_ok ? left_eff - 16'd1 : left_eff);
+    wire [15:0] left_n = learn ? left_eff - 16'd1 : left_eff;
     wire        left_nz_n = !dead && (learn ? (left_eff != 16'd1) : left_nz);         // left_n != 0
 
     // block -> unit parameters
@@ -270,7 +271,7 @@ module mdp_itch_frame #(
                 pend_q  <= pend_set;
                 if (pend_set) hi_q <= lane(s_tdata, 3'd7);
                 infl_q  <= infl_n;
-                if (learn_ok) kcnt_q <= kcnt_q + 16'd1;
+                if (learn)    kcnt_q <= kcnt_q + 16'd1;             // after a dead block nothing reads it
                 if (end_ev)   endu_q <= !endu_q;
                 if (dead) begin
                     ev_trunc     <= 1'b1;
@@ -295,8 +296,10 @@ module mdp_itch_frame #(
     // the precomputed copies must always equal what they stand for
     always_ff @(posedge clk) begin
         if (!rst && !$isunknown(nb_q)) begin
-            if (nbc_q != nb_q[3:0] || nb_z_q != (nb_q[17:4] == '0) || left_nz_q != (left_q != 16'd0))
+            if (!trunc_done_q && (nbc_q != nb_q[3:0] || nb_z_q != (nb_q[17:4] == '0) || left_nz_q != (left_q != 16'd0)))
                 $fatal(1, "mdp_itch_frame: precomputed tracker flags disagree with nb_q / left_q");
+            if (trunc_done_q && (left_nz_q || infl_q || pend_q))
+                $fatal(1, "mdp_itch_frame: the tracker is still active after a dead block");
         end
     end
 `endif

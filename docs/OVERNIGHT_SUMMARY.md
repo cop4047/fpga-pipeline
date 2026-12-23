@@ -57,11 +57,11 @@ A replace is two steps (remove, add) and takes one slot and one cycle more. Haza
 | Problem | Solution | Cost |
 |---|---|---|
 | Messages start at any byte | two units take turns, each rotates the beat once and writes the word in progress and the next one | second rotator |
-| Price to level needs subtract and compare | table of the 64 level prices, equality only | about 900 flops |
+| Price to level needs subtract and compare | table of the 64 level prices, equality only | about 1,200 flops |
 | Microprice needs a division | cross-multiplied, 9 partial products in compressors, one ternary add; exact | LUTs, 0 DSP |
-| Block RAM reads take a cycle | forwarding over 1, 2 and 3 messages instead of stalls | 122 non-equivalent mutants to test it |
+| Block RAM reads take a cycle | forwarding over 1, 2 and 3 messages instead of stalls | 155 non-equivalent mutants to test it |
 | "Is the level empty?" is a 44-bit compare | order count per level, one LUT | about 1,000 LUTs |
-| Waiting for the order before sending | constant header starts on the fire decision | the 250 MHz critical path (item 9) |
+| Waiting for the order before sending | constant header starts on the fire decision | one LUT after the microprice sign, the worst path until item 4 |
 | Two clocks | Gray-coded FIFOs, bus skew and delay bounds that are checked after routing | 32 to 38 ns [sim] |
 
 ## Benchmarks
@@ -136,19 +136,20 @@ collide in the pipeline. The synthetic bursts caught both. Real data checks the 
 
 | Clock target | 156.25 MHz | 200 MHz | 222 MHz | 250 MHz |
 |---|---|---|---|---|
-| One clock, WNS (run 22) | +0.583 ns | +0.151 ns | **-0.076 ns** | **-0.238 ns** |
+| One clock, WNS, synthesis at 4.0 ns and high-effort flow (run 25) | | | | **+0.070 ns** |
+| One clock, WNS, default flow (run 23, same RTL) | +0.694 ns | +0.298 ns | +0.011 ns | **-0.093 ns** |
 | Two clocks (run 20) | network +0.980 ns | | | core **-0.521 ns** |
 
-One clock: 14,358 LUTs (35.0 %), 10,384 FF, 11 RAMB36, 1 RAMB18, 0 DSP. All latency figures use 156.25 MHz, the clock of a 64-bit 10G data path, which is met. Run 20 is
-from before the deeper order queue of item 8. **There is no Alveo U50 result**: the part is not installed.
+One clock, 156.25 / 250 MHz run: 14,685 / 15,229 LUTs (35.8 / 37.1 %), 10,699 / 10,686 FF, 11 RAMB36, 1 RAMB18, 0 DSP. All latency figures use 156.25 MHz, the clock of a 64-bit 10G data path, which is met.
++0.070 ns is less than the placement noise (+/-0.5 ns): 250 MHz is reached, not reached with reserve. Run 20 is from before the order queue of item 8 and the timing work of item 9. **There is no Alveo U50 result**: the part is not installed.
 
 ### Verification
 
 | | |
 |---|---|
-| cocotb | RTC 5, async FIFO 5, one-clock FIFO 1, histogram 2, book 6, framer 8, pipeline 29 with one clock and 29 with two; ITCH-lite 10 |
+| cocotb | RTC 5, async FIFO 5, one-clock FIFO 1, histogram 2, book 7, framer 9, pipeline 29 with one clock and 29 with two; ITCH-lite 10 |
 | Replay tools | 19 unit tests: file formats, cut-off downloads, wire timing, window cut without look-ahead, reference book |
-| Mutation | every suite re-run for item 7; all non-equivalent faults caught, see `BREAKTHROUGH_LOG.md` |
+| Mutation | every suite re-run for item 9; all non-equivalent faults caught, see `BREAKTHROUGH_LOG.md` |
 | Lint | Verilator `-Wall` clean, both clock configurations |
 
 ## Reproduce
@@ -171,7 +172,7 @@ python3 scripts/replay_itch_pcap.py report replay/low09*              # several 
 python3 scripts/replay_itch_pcap.py pcap capture.pcapng --port 26400 --base-px 1780000 -o replay/cap     # a capture of your own
 ```
 
-Vivado (Tcl console; the settings stay set until they are changed or the console is closed):
+Vivado (Tcl console; `build.tcl` forgets the settings at the end, so set them before every build):
 
 ```tcl
 cd C:/path/to/fpga-pipeline/syn
@@ -182,19 +183,25 @@ set RUN 22-short-name
 source build.tcl                      ;# reports in syn/runs/22-short-name
 # then, from a command prompt, 200 / 222 / 250 / 286 MHz in parallel:   syn\run_sweep_par.bat 22-short-name
 
+# 1b. The 250 MHz build: synthesis at 4.0 ns too, exploring directives, 0.1 ns extra uncertainty that is removed before reporting
+close_project
+set PERIOD 4.0
+set EFFORT high
+set RUN 25-short-name
+source build.tcl
+
 # 2. Two clocks: network 156.25 MHz, book 250 MHz; checks every crossing after routing
 close_project
 set ASYNC_CORE 1
 set CORE_PERIOD 4.0
 set RUN 23-short-name-async
 source build.tcl
-report_cdc -details -file runs/$RUN/cdc_details.rpt
-report_clock_interaction -file runs/$RUN/clock_interaction.rpt
+report_cdc -details -file runs/23-short-name-async/cdc_details.rpt
+report_clock_interaction -file runs/23-short-name-async/clock_interaction.rpt
 
 # 3. Alveo U50 at 322.265625 MHz: needs the xcu50 part, never run
 close_project
 set ASYNC_CORE 0
-unset RUN
 source build_u50.tcl                  ;# reports in syn/runs/u50-322
 ```
 
@@ -204,5 +211,5 @@ source build_u50.tcl                  ;# reports in syn/runs/u50-322
    A replace whose add half fails has to become a delete, which the two-slot pipeline already executes as its first half. The table needs more slots, or two ways, or both.
 2. One base price per symbol and a window that follows the market.
 3. Order bursts: up to 220 orders at the densest rate are held without a loss (item 8), a longer burst still loses some, and queued orders are up to 10 us old. There is no age limit on a queued order.
-4. 250 MHz is missed (items 9 and 10).
+4. 250 MHz is met with one clock only, by less than the placement noise. The two-clock build has not been repeated since (item 10).
 5. Sequence gaps are detected but not repaired; no OUCH session; no hardware.

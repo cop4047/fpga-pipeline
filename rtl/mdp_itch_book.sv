@@ -110,6 +110,10 @@ module mdp_itch_book #(
     localparam int LAW    = SYM_W + 1 + LVL_W;                    // level-RAM address
     localparam int DW     = $clog2(N_LVL * TICK);                 // bits of (px - base) that matter
     localparam int LQ_W   = 32 + ORD_AW;                          // level total: every order at 2^32-1 still fits
+    // T = best bid size + best ask size, kept modulo 2^SIG_QW; the full 45-bit sum was the worst path of run 22.  Only the
+    // microprice reads it.  No signal is allowed for T >= 2^SIG_QW, and none can come out: sig_usable requires both sizes below
+    // 2^SIG_QW, so a sum that wraps reads T' = T - 2^SIG_QW < ask size A, and E*T' < 16*A <= 16*S*A because E <= 15 and S >= 1.
+    localparam int TQ_W   = SIG_QW;
 
     // How many orders rest on a level, kept next to its total and moved together with it.  "This removal empties the level" is then
     // "a whole order goes, and `one` was set": one LUT.  Comparing the order with the 44-bit total gives the same answer
@@ -197,7 +201,6 @@ module mdp_itch_book #(
                  (is_u && raw_len == 16'd35);
 
     wire [7:0]  r_side = raw[135:128];
-    wire [63:0] r_stk  = raw[95:32];
     wire [31:0] r_shs_a = raw[127:96];     // A/F  bytes 20..23
     wire [31:0] r_shs_r = raw[135:104];    // E/C/X bytes 19..22
     wire [31:0] r_shs_u = raw[71:40];      // U    bytes 27..30
@@ -227,16 +230,24 @@ module mdp_itch_book #(
     end
 
     // Only A, F and U carry a price that is used: bytes 32..35 of an A or F, 31..34 of a U.  Type bit 4 alone tells U (0x55) from
-    // A (0x41) and F (0x46).  Selected while the message is captured, so the match below starts from a register.
-    logic [31:0] px_c;
-    always_ff @(posedge clk) if (accept) px_c <= in_data[284] ? in_data[39:8] : in_data[31:0];
-    wire        px_hi0 = (px_c[31:DW] == base_hi);
-    wire        px_hi1 = (px_c[31:DW] == base_hi1) && !base_top;
+    // A (0x41) and F (0x46).  Selected while the message is captured, and the low part is already compared with the table there, 3 bits
+    // per LUT: DX only ANDs the results (run 22 with better placement: price register -> match -> encode -> a_lvl, -0.116 ns).
+    localparam int PXC = (DW + 2) / 3;                         // 3-bit pieces of the low part
+    wire  [31:0]  in_px = in_data[284] ? in_data[39:8] : in_data[31:0];
+    logic [31:DW] px_c;
+    always_ff @(posedge clk) if (accept) px_c <= in_px[31:DW];
+    wire        px_hi0 = (px_c == base_hi);
+    wire        px_hi1 = (px_c == base_hi1) && !base_top;
     logic [N_LVL-1:0] px_lo, px_hit;
     logic             px_ok_c;
     logic [LVL_W-1:0] lvl_c;                 // meaningful only when px_ok_c
     for (genvar k = 0; k < N_LVL; k++) begin : g_px
-        assign px_lo[k]  = (px_c[DW-1:0] == lvl_tab[k][DW-1:0]);
+        wire  [3*PXC-1:0] diff = (3*PXC)'(in_px[DW-1:0] ^ lvl_tab[k][DW-1:0]);
+        logic [PXC-1:0]   eq;
+        for (genvar c = 0; c < PXC; c++) begin : g_eq
+            always_ff @(posedge clk) if (accept) eq[c] <= (diff[3*c +: 3] == 3'd0);
+        end
+        assign px_lo[k]  = &eq;
         assign px_hit[k] = px_lo[k] && (lvl_tab[k][DW] ? px_hi1 : px_hi0);
     end
     always_comb begin
@@ -245,9 +256,16 @@ module mdp_itch_book #(
         px_ok_c = |px_hit;
     end
 
+    // Stock name against the watch list, split over the capture edge: 3 name bits against 3 list bits are one LUT in front of a
+    // register, DX only ANDs the 22 results (run 22: a carry-chain compare in DX, then the encoder, then the loads of a_sym).
     logic [N_SYM-1:0] hit_c;
-    always_comb begin
-        for (int i = 0; i < N_SYM; i++) hit_c[i] = (r_stk == cfg_watch[64*i +: 64]);
+    for (genvar i = 0; i < N_SYM; i++) begin : g_stk
+        wire  [65:0] diff = {2'b00, in_data[95:32] ^ cfg_watch[64*i +: 64]};
+        logic [21:0] eq;
+        for (genvar k = 0; k < 22; k++) begin : g_eq
+            always_ff @(posedge clk) if (accept) eq[k] <= (diff[3*k +: 3] == 3'd0);
+        end
+        assign hit_c[i] = &eq;
     end
     logic [SYM_W-1:0] idx_c;
     always_comb begin
@@ -296,8 +314,13 @@ module mdp_itch_book #(
     /* verilator lint_on UNUSEDSIGNAL */
     assign o_old = f_w ? w_ent : (f_l ? l_ent : ord_q);
     assign o_ent = f_a ? a_ent : o_old;
-    wire [32:0]        diff_old = {1'b0, o_old.rem} - {1'b0, r_shs_r};      // bit 32: shares > remaining
-    wire [32:0]        diff_a   = {1'b0, a_ent.rem} - {1'b0, r_shs_r};
+    // remaining - shares, bit 32: shares > remaining.  One subtractor per source; that of the block RAM (1.8 ns clock to out) has no
+    // select in front of it and one LUT behind it.
+    (* keep = "true" *) wire [32:0] diff_q = {1'b0, ord_q.rem} - {1'b0, r_shs_r};
+    (* keep = "true" *) wire [32:0] diff_w = {1'b0, f_w ? w_ent.rem : l_ent.rem} - {1'b0, r_shs_r};
+    (* keep = "true" *) wire [32:0] diff_a = {1'b0, a_ent.rem} - {1'b0, r_shs_r};
+    wire               f_q  = !f_a && !f_w && !f_l;
+    wire [32:0]        diff_fw = ({33{f_a}} & diff_a) | ({33{!f_a && !f_q}} & diff_w);
 
     // The new slot of a replace is looked up one cycle later (ord_q in RD).  By then RD has moved to WR and WR to the copy.
     logic              same_slot, f2_w, f2_l, f2_w_tag, f2_l_tag;
@@ -316,8 +339,7 @@ module mdp_itch_book #(
         n_shs_z   <= (shs_c == 32'd0);
         e_occ     <= o_ent.vld;
         e_tag_eq  <= f_a ? (a_tag == r_tag1) : (f_w ? (w_ent.tag == r_tag1) : (f_l ? (l_ent.tag == r_tag1) : (ord_q.tag == r_tag1)));
-        x_diff    <= f_a ? diff_a[31:0] : diff_old[31:0];
-        x_borrow  <= f_a ? diff_a[32]   : diff_old[32];
+        {x_borrow, x_diff} <= diff_fw | ({33{f_q}} & diff_q);
         x_ne      <= f_a ? (a_ent.rem != r_shs_r) : (o_old.rem != r_shs_r);
         x_shs     <= r_shs_r;
         a_idx     <= dx_ph ? r_idx2 : r_idx1;
@@ -349,7 +371,7 @@ module mdp_itch_book #(
     end
 
     // ------------------------------------------------------- final decision (RD)
-    logic       dec_drop;
+    logic       dec_drop, dec_new;                         // dec_new: the reason depends on the tag in the replace's new slot
     logic [3:0] dec_reason;
     wire        hit_old  = e_occ && e_tag_eq;
     wire        fw2      = f2_w && w_v;
@@ -358,6 +380,7 @@ module mdp_itch_book #(
     wire        tag_new  = fw2 ? f2_w_tag : (fl2 ? f2_l_tag : (ord_q.tag == a_tag2));
     always_comb begin
         dec_drop   = 1'b0;
+        dec_new    = 1'b0;
         dec_reason = 4'd0;
         if (!a_ph) begin
             if (t_add) begin
@@ -375,7 +398,7 @@ module mdp_itch_book #(
                 if      (!px_ok_r)  begin dec_drop = 1'b1; dec_reason = R_BAD_PRICE;   end
                 else if (n_shs_z)   begin dec_drop = 1'b1; dec_reason = R_BAD_QTY;     end
                 else if (!hit_old)  begin dec_drop = 1'b1; dec_reason = R_UNK_REF;     end
-                else if (occ_new)   begin dec_drop = 1'b1; dec_reason = tag_new ? R_DUP_REF : R_COLLISION; end
+                else if (occ_new)   begin dec_drop = 1'b1; dec_reason = R_COLLISION; dec_new = 1'b1; end
             end
         end
     end
@@ -388,7 +411,8 @@ module mdp_itch_book #(
 
     // ------------------------------------------------------------- level RAM
     // One bank per {symbol, side}, distributed RAM: one read port for the update, one for the size of c4.
-    logic [LQ_W-1:0]  lvl_rd, new_q;
+    logic [LQ_W-1:0]  lvl_rd;
+    (* keep = "true" *) logic [LQ_W-1:0] new_q;
     cnt_t             lvl_ct, new_ct;
     logic             w_ord;                               // WR: a whole order comes or goes
     logic [SYM_W-1:0] w_sym;
@@ -429,6 +453,7 @@ module mdp_itch_book #(
     end
 
     wire [LQ_W-1:0] delta_x = LQ_W'(w_delta);
+    // keep: Vivado moved the forwarding select of lvl_rd in front of this carry chain
     assign          new_q   = w_sub ? (lvl_rd - delta_x) : (lvl_rd + delta_x);
     assign          new_ct  = cnt_upd(lvl_ct, w_sub, w_ord);
     always_ff @(posedge clk) begin
@@ -473,14 +498,14 @@ module mdp_itch_book #(
     (* ram_style = "registers" *) logic [ORD_AW:0] c2_ct [0:2*N_SYM-1];    // cnt_t
     (* ram_style = "registers" *) logic [LQ_W-1:0] c3_sz [0:2*N_SYM-1];
     (* ram_style = "registers" *) logic [ORD_AW:0] c3_ct [0:2*N_SYM-1];    // cnt_t
-    (* ram_style = "registers" *) logic [LQ_W:0]   c_tot [0:N_SYM-1];    // best bid size + best ask size (meaningful when both exist)
+    (* ram_style = "registers" *) logic [TQ_W-1:0] c_tot [0:N_SYM-1];    // best bid size + best ask size mod 2^TQ_W (meaningful when both exist)
 
     // RD -> WR registers: the top of book after the step
     logic              n_bid_vld, n_ask_vld;
     logic [LVL_W-1:0]  n_bid_lvl, n_ask_lvl;
     logic [LQ_W-1:0]   n_bid_sz, n_ask_sz;
     cnt_t              n_bid_ct, n_ask_ct;
-    logic [LQ_W:0]     n_tot;
+    logic [TQ_W-1:0]   n_tot;
     (* max_fanout = 20 *) logic [LVL_W:0] n_spr;          // selects 35-bit rows in WR
 
     // Cached state of the symbol in RD, read in two steps: symbol first, for both sides, then side.  Both sides are needed anyway (the
@@ -510,10 +535,8 @@ module mdp_itch_book #(
     wire [LVL_W-1:0]  q3_lvl = a_side ? ra3_lvl : rb3_lvl, q4_lvl = a_side ? ra4_lvl : rb4_lvl;
     wire [LQ_W-1:0]   q1_sz  = a_side ? ra1_sz  : rb1_sz,  q2_sz  = a_side ? ra2_sz  : rb2_sz;
     wire cnt_t        q1_ct  = a_side ? ra1_ct  : rb1_ct,  q2_ct  = a_side ? ra2_ct  : rb2_ct;
-    wire              p1_vld = a_side ? rb1_vld : ra1_vld;
     wire [LVL_W-1:0]  p1_lvl = a_side ? rb1_lvl : ra1_lvl;
-    wire [LQ_W-1:0]   p1_sz  = a_side ? rb1_sz  : ra1_sz;
-    wire cnt_t        p1_ct  = a_side ? rb1_ct  : ra1_ct;
+    wire [TQ_W-1:0]   p1_t   = a_side ? TQ_W'(rb1_sz) : TQ_W'(ra1_sz);     // the total needs no more of the size
 
     // The row of the touched side as the step finds it, handed to WR in registers (k*), so that WR starts without a multiplexer.
     logic             k1_vld, k2_vld, k3_vld, k4_vld;
@@ -528,11 +551,7 @@ module mdp_itch_book #(
     wire [LVL_W-1:0]  t1_lvl = f_sym ? (a_side ? n_ask_lvl : n_bid_lvl) : q1_lvl;
     wire [LQ_W-1:0]   t1_sz  = f_sym ? (a_side ? n_ask_sz  : n_bid_sz)  : q1_sz;
     wire cnt_t        t1_ct  = f_sym ? (a_side ? n_ask_ct  : n_bid_ct)  : q1_ct;
-    wire              o1_vld = f_sym ? (a_side ? n_bid_vld : n_ask_vld) : p1_vld;
-    wire [LVL_W-1:0]  o1_lvl = f_sym ? (a_side ? n_bid_lvl : n_ask_lvl) : p1_lvl;
-    wire [LQ_W-1:0]   o1_sz  = f_sym ? (a_side ? n_bid_sz  : n_ask_sz)  : p1_sz;
-    wire cnt_t        o1_ct  = f_sym ? (a_side ? n_bid_ct  : n_ask_ct)  : p1_ct;
-    wire [LQ_W:0]     tot    = f_sym ? n_tot : c_tot[a_sym];
+    wire [TQ_W-1:0]   tot    = f_sym ? n_tot : c_tot[a_sym];
     // Second best level in front of the step in RD.  If WR touches the same side it is one of four, and which one is only
     // known late (it waits for "is the level empty now?").  So whatever RD needs from it is computed for each
     // candidate and selected last:  1: old best (WR adds a better one), W: the level WR adds, 3: old third, 2: unchanged.
@@ -563,37 +582,107 @@ module mdp_itch_book #(
     // Meaningful only for an accepted message: then a removal always finds its level occupied, so it is never "better",
     // and "hit" on an empty side cannot matter because an add there is always "better".
     // Everything that decides is computed for both sources, _f: forwarded from WR (n_*), _c: cached (c1_*), and f_sym selects last.
-    wire              nt_vld   = a_side ? n_ask_vld : n_bid_vld;
-    wire [LVL_W-1:0]  nt_lvl   = a_side ? n_ask_lvl : n_bid_lvl;
     wire [LVL_W-1:0]  no_lvl   = a_side ? n_bid_lvl : n_ask_lvl;
-    wire [LQ_W-1:0]   no_sz    = a_side ? n_bid_sz  : n_ask_sz;
-    wire              same_f    = (nt_lvl == a_lvl);
-    wire              same_c    = a_side ? (ra1_lvl == a_lvl) : (rb1_lvl == a_lvl);
-    wire              better_f = !nt_vld       || ahead(a_side, a_lvl, nt_lvl);
-    wire              better_c = a_side ? (!ra1_vld || a_lvl < ra1_lvl) : (!rb1_vld || a_lvl > rb1_lvl);
-    wire              hit    = f_sym ? same_f : same_c;
-    wire              better = f_sym ? better_f : better_c;
-    wire              gone_f = same_f && whole && (a_side ? n_ask_ct.one : n_bid_ct.one);    // it is the only order there
-    wire              gone_c = same_c && whole && (a_side ? ra1_ct.one : rb1_ct.one);
-    wire              gone   = f_sym ? gone_f : gone_c;
-    wire              chg    = better || hit;                                // the touched side's best changes
+    wire [TQ_W-1:0]   no_t     = a_side ? TQ_W'(n_bid_sz) : TQ_W'(n_ask_sz);
+    // a_lvl against the best level, once per side and source ([0] bid, [1] ask: cached; [2] bid, [3] ask: from WR).  In halves of three bits, one LUT
+    // each: Vivado builds a 6-bit magnitude compare as a ripple.  A side's own registers use its own compare, without a side select.
+    localparam int HL = LVL_W / 2;
+    wire [LVL_W-1:0]  s_lvl [0:3];
+    wire [3:0]        s_vld = {n_ask_vld, n_bid_vld, ra1_vld, rb1_vld};
+    wire [3:0]        s_one = {n_ask_ct.one, n_bid_ct.one, ra1_ct.one, rb1_ct.one};
+    wire [3:0]        s_better, s_same, s_chg, s_gone;                       // s_chg: better or same, the best level changes
+    assign s_lvl[0] = rb1_lvl;
+    assign s_lvl[1] = ra1_lvl;
+    assign s_lvl[2] = n_bid_lvl;
+    assign s_lvl[3] = n_ask_lvl;
+    for (genvar g = 0; g < 4; g++) begin : g_cmp
+        (* keep = "true" *) wire hi_a = (g % 2 == 1) ? (a_lvl[LVL_W-1:HL] < s_lvl[g][LVL_W-1:HL]) : (a_lvl[LVL_W-1:HL] > s_lvl[g][LVL_W-1:HL]);
+        (* keep = "true" *) wire lo_a = (g % 2 == 1) ? (a_lvl[HL-1:0] < s_lvl[g][HL-1:0]) : (a_lvl[HL-1:0] > s_lvl[g][HL-1:0]);
+        (* keep = "true" *) wire hi_e = (a_lvl[LVL_W-1:HL] == s_lvl[g][LVL_W-1:HL]);
+        (* keep = "true" *) wire lo_e = (a_lvl[HL-1:0] == s_lvl[g][HL-1:0]);
+        assign s_better[g] = !s_vld[g] || hi_a || (hi_e && lo_a);
+        assign s_same[g]   = hi_e && lo_e;
+        assign s_chg[g]    = !s_vld[g] || hi_a || (hi_e && (lo_a || lo_e));
+        assign s_gone[g]   = s_same[g] && whole && s_one[g];                 // it is the only order there
+    end
+    // the touched side
+    wire              better_f = a_side ? s_better[3] : s_better[2], better_c = a_side ? s_better[1] : s_better[0];
+    wire              gone_f   = a_side ? s_gone[3]   : s_gone[2],   gone_c   = a_side ? s_gone[1]   : s_gone[0];
+    wire              chg_f    = a_side ? s_chg[3]    : s_chg[2],    chg_c    = a_side ? s_chg[1]    : s_chg[0];
+    wire              hit      = f_sym ? (a_side ? s_same[3] : s_same[2]) : (a_side ? s_same[1] : s_same[0]);
+    wire              better   = f_sym ? better_f : better_c;
+    wire              gone     = f_sym ? gone_f : gone_c;
 
-    wire [LQ_W-1:0]   upd_sz  = a_sub ? (t1_sz - LQ_W'(d_c))   : (t1_sz + LQ_W'(d_c));
     wire              ord_c   = !a_sub || whole;                              // a whole order comes or goes
-    wire cnt_t        upd_ct  = cnt_upd(t1_ct, a_sub, ord_c);
-    (* keep = "true" *) wire [LQ_W:0] upd_tot = a_sub ? (tot - (LQ_W+1)'(d_c)) : (tot + (LQ_W+1)'(d_c));
-    // opposite size + size of the new best: the added order, or the second best (candidates as above; "2" splits into its
-    // size in the RAM and, if WR changes it in this cycle, the sum WR writes)
-    wire [LQ_W-1:0]   tot_op  = !a_sub ? LQ_W'(a_delta) : (from1 ? k1_sz : (fromw ? delta_x : q2_sz));
-    (* keep = "true" *) wire [LQ_W:0] tot_c   = {1'b0, p1_sz} + {1'b0, a_sub ? q2_sz : LQ_W'(a_delta)};
-    (* keep = "true" *) wire [LQ_W:0] tot_a   = {1'b0, no_sz} + {1'b0, tot_op};
-    (* keep = "true" *) wire [LQ_W:0] tot_3   = {1'b0, no_sz} + {1'b0, k3_sz};
-    (* keep = "true" *) wire [LQ_W:0] tot_w   = w_sub ? ({1'b0, no_sz} + {1'b0, lvl_rd} - {1'b0, delta_x}) : ({1'b0, no_sz} + {1'b0, lvl_rd} + {1'b0, delta_x});
-    (* keep = "true" *) wire [LQ_W:0] new_tot = !f_sym ? tot_c : ((a_sub && from3) ? tot_3 : ((a_sub && f_side && eq2) ? tot_w : tot_a));
-    wire [LQ_W-1:0]   chg_sz  = better ? LQ_W'(a_delta) : (gone ? t2_sz : upd_sz);
-    wire cnt_t        chg_ct  = better ? CNT_ONE : (gone ? t2_ct : upd_ct);
-    wire [LVL_W-1:0]  chg_lvl = better ? a_lvl : (gone ? t2_lvl : t1_lvl);
-    wire              chg_vld = !gone || t2_vld;
+    // New best sizes.  One adder per side and source, each fed by a register or by the symbol multiplexer directly, so the 44-bit
+    // carry chain has no select in front of it, and the sums meet in the last LUT (run 22: two selects before and two after).
+    // keep: otherwise Vivado shares one adder behind a multiplexer again.
+    function automatic logic [LQ_W-1:0] moved(input logic sub, input logic [LQ_W-1:0] q, input logic [31:0] d);
+        return sub ? (q - LQ_W'(d)) : (q + LQ_W'(d));
+    endfunction
+    (* keep = "true" *) wire [LQ_W-1:0] upd_bc = moved(a_sub, rb1_sz,   d_c);     // bid, cached
+    (* keep = "true" *) wire [LQ_W-1:0] upd_ac = moved(a_sub, ra1_sz,   d_c);     // ask, cached
+    (* keep = "true" *) wire [LQ_W-1:0] upd_bf = moved(a_sub, n_bid_sz, d_c);     // bid, from WR
+    (* keep = "true" *) wire [LQ_W-1:0] upd_af = moved(a_sub, n_ask_sz, d_c);     // ask, from WR
+    // Which of them a side takes, one-hot.  Every select is one LUT behind better / gone / chg of the two sources, the data one more, and the
+    // sums join in the last.  In an accepted step "better" and "gone" exclude each other: a removal finds its level occupied.
+    wire              nq     = f_side && eq2 && !from3;                      // the second best is the level WR is just changing
+    wire              b_uc   = !a_side && !f_sym && s_same[0] && s_vld[0] && !s_gone[0];   // it changes, cached
+    wire              a_uc   =  a_side && !f_sym && s_same[1] && s_vld[1] && !s_gone[1];
+    wire              b_uf   = !a_side &&  f_sym && s_same[2] && s_vld[2] && !s_gone[2];   // it changes, from WR
+    wire              a_uf   =  a_side &&  f_sym && s_same[3] && s_vld[3] && !s_gone[3];
+    (* keep = "true" *) wire b_old = a_side  || !(f_sym ? s_chg[2] : s_chg[0]);            // unchanged
+    (* keep = "true" *) wire a_old = !a_side || !(f_sym ? s_chg[3] : s_chg[1]);
+    (* keep = "true" *) wire b_new = !a_side && (f_sym ? s_better[2] : s_better[0]);       // the new order
+    (* keep = "true" *) wire a_new =  a_side && (f_sym ? s_better[3] : s_better[1]);
+    (* keep = "true" *) wire b_sec = !a_side && (f_sym ? s_gone[2] : s_gone[0]) && !nq;    // the second best
+    (* keep = "true" *) wire a_sec =  a_side && (f_sym ? s_gone[3] : s_gone[1]) && !nq;
+    wire              b_nq   = !a_side && f_sym && s_gone[2] && nq;                        // it takes over with the sum of WR
+    wire              a_nq   =  a_side && f_sym && s_gone[3] && nq;
+    wire [LQ_W-1:0]   t2_szr = from1 ? k1_sz : (fromw ? delta_x : (from3 ? k3_sz : q2_sz));    // t2_sz without the sum of WR
+    wire [LQ_W-1:0]   old_b  = f_sym ? n_bid_sz : rb1_sz, old_a = f_sym ? n_ask_sz : ra1_sz;
+    (* keep = "true" *) wire [LQ_W-1:0] rest_b = ({LQ_W{b_old}} & old_b) | ({LQ_W{b_new}} & LQ_W'(a_delta)) | ({LQ_W{b_sec}} & t2_szr);
+    (* keep = "true" *) wire [LQ_W-1:0] rest_a = ({LQ_W{a_old}} & old_a) | ({LQ_W{a_new}} & LQ_W'(a_delta)) | ({LQ_W{a_sec}} & t2_szr);
+    (* keep = "true" *) wire [LQ_W-1:0] late_b = ({LQ_W{b_uf}} & upd_bf) | ({LQ_W{b_nq}} & new_q);
+    (* keep = "true" *) wire [LQ_W-1:0] late_a = ({LQ_W{a_uf}} & upd_af) | ({LQ_W{a_nq}} & new_q);
+
+    // New size total, modulo 2^TQ_W.
+    function automatic logic [TQ_W-1:0] moved_t(input logic sub, input logic [TQ_W-1:0] q, d);
+        return sub ? (q - d) : (q + d);
+    endfunction
+    (* keep = "true" *) wire [TQ_W-1:0] upd_tc = moved_t(a_sub, c_tot[a_sym], TQ_W'(d_c));    // cached
+    (* keep = "true" *) wire [TQ_W-1:0] upd_tf = moved_t(a_sub, n_tot, TQ_W'(d_c));           // from WR
+    // Otherwise: opposite size + size of the new best.  d=1: one sum per candidate for the new best, from registers wherever there is one, and
+    // the forwarding selects come after the carry chains (with them in front: -0.442 ns after synthesis).  If WR has just
+    // put a new best in front of the old one, removing it again gives the total of before that step: k_tot, no adder at all.
+    (* keep = "true" *) wire [TQ_W-1:0] tot_c = p1_t + (a_sub ? TQ_W'(q2_sz) : TQ_W'(a_delta));    // cached
+    (* keep = "true" *) wire [TQ_W-1:0] tot_a = no_t + TQ_W'(a_delta);       // the new order
+    (* keep = "true" *) wire [TQ_W-1:0] tot_x = no_t + TQ_W'(delta_x);       // the level WR is adding
+    (* keep = "true" *) wire [TQ_W-1:0] tot_3 = no_t + TQ_W'(k3_sz);         // the old third
+    (* keep = "true" *) wire [TQ_W-1:0] tot_2 = no_t + TQ_W'(q2_sz);         // the second best as it is stored, or as WR is changing it:
+    (* keep = "true" *) wire [TQ_W-1:0] tot_w = w_sub ? (no_t + TQ_W'(lvl_rd) - TQ_W'(delta_x)) : (no_t + TQ_W'(lvl_rd) + TQ_W'(delta_x));
+    logic [TQ_W-1:0]  k_tot;                                                 // total in front of the step in WR
+    // One of them, picked by what WR is doing; then one-hot: new sum cached (tt_c), size changes (tt_uc, tt_uf), unchanged (tt_o), new
+    // order (tt_a), second best takes over (tt_g).
+    (* keep = "true" *) wire [TQ_W-1:0] tot_g = from1 ? k_tot : (fromw ? tot_x : (from3 ? tot_3 : (nq ? tot_w : tot_2)));
+    wire              tt_c   = !f_sym && (better_c || gone_c);
+    wire              tt_uc  = b_uc || a_uc;
+    wire              tt_uf  = b_uf || a_uf;
+    wire              tt_o   = f_sym ? !chg_f : !chg_c;
+    wire              tt_a   = f_sym && better_f;
+    wire              tt_g   = f_sym && gone_f;
+    (* keep = "true" *) wire [TQ_W-1:0] tot_f = ({TQ_W{tt_o}} & tot) | ({TQ_W{tt_a}} & tot_a) | ({TQ_W{tt_g}} & tot_g);
+    (* keep = "true" *) wire [TQ_W-1:0] tot_u = ({TQ_W{tt_uc}} & upd_tc) | ({TQ_W{tt_uf}} & upd_tf);
+    // Level, valid bit and count of each side: the new order, the second best, or what was there.  "What was there" depends only on the
+    // register's own side, so no side multiplexer is needed; the two selects of each side meet the data in the last LUT.
+    wire              b_2nd = !a_side && (f_sym ? s_gone[2] : s_gone[0]);
+    wire              a_2nd =  a_side && (f_sym ? s_gone[3] : s_gone[1]);
+    wire              old_bv = f_sym ? n_bid_vld : rb1_vld,  old_av = f_sym ? n_ask_vld : ra1_vld;
+    wire [LVL_W-1:0]  old_bl = f_sym ? n_bid_lvl : rb1_lvl,  old_al = f_sym ? n_ask_lvl : ra1_lvl;
+    wire cnt_t        old_bc = f_sym ? n_bid_ct  : rb1_ct;
+    wire cnt_t        old_ac = f_sym ? n_ask_ct  : ra1_ct;
+    wire cnt_t        upd_bk = cnt_upd(old_bc, a_sub, ord_c && !a_side && hit);
+    wire cnt_t        upd_ak = cnt_upd(old_ac, a_sub, ord_c &&  a_side && hit);
 
     // spread in ticks (signed) for each possible new best level
     function automatic logic signed [LVL_W:0] spread(input logic side, input logic [LVL_W-1:0] l, o);
@@ -614,16 +703,16 @@ module mdp_itch_book #(
 
     logic w_new;                                           // WR: an add behind the best level
     always_ff @(posedge clk) begin
-        n_bid_vld <= a_side ? o1_vld : (chg ? chg_vld : t1_vld);
-        n_bid_lvl <= a_side ? o1_lvl : (chg ? chg_lvl : t1_lvl);
-        n_bid_sz  <= a_side ? o1_sz  : (chg ? chg_sz  : t1_sz);
-        n_bid_ct  <= a_side ? o1_ct  : (chg ? chg_ct  : t1_ct);
-        n_ask_vld <= a_side ? (chg ? chg_vld : t1_vld) : o1_vld;
-        n_ask_lvl <= a_side ? (chg ? chg_lvl : t1_lvl) : o1_lvl;
-        n_ask_sz  <= a_side ? (chg ? chg_sz  : t1_sz)  : o1_sz;
-        n_ask_ct  <= a_side ? (chg ? chg_ct  : t1_ct)  : o1_ct;
+        n_bid_vld <= b_new || (b_2nd ? t2_vld : old_bv);
+        n_bid_lvl <= b_new ? a_lvl : (b_2nd ? t2_lvl : old_bl);
+        n_bid_sz  <= rest_b | late_b | ({LQ_W{b_uc}} & upd_bc);
+        n_bid_ct  <= b_new ? CNT_ONE : (b_2nd ? t2_ct : upd_bk);
+        n_ask_vld <= a_new || (a_2nd ? t2_vld : old_av);
+        n_ask_lvl <= a_new ? a_lvl : (a_2nd ? t2_lvl : old_al);
+        n_ask_sz  <= rest_a | late_a | ({LQ_W{a_uc}} & upd_ac);
+        n_ask_ct  <= a_new ? CNT_ONE : (a_2nd ? t2_ct : upd_ak);
         w_ord     <= ord_c;
-        n_tot     <= (better || gone) ? new_tot : (hit ? upd_tot : tot);
+        n_tot     <= ({TQ_W{tt_c}} & tot_c) | tot_u | tot_f;
         n_spr     <= f_sym ? spr_f : spr_c;
         w_better  <= better;
         w_gone    <= gone;
@@ -713,6 +802,7 @@ module mdp_itch_book #(
         k1_lvl <= t1_lvl;
         k1_sz  <= t1_sz;
         k1_ct  <= t1_ct;
+        k_tot  <= tot;
         k2_vld <= t2_vld;
         k2_lvl <= t2_lvl;
         k2_sz  <= t2_sz;
@@ -841,7 +931,7 @@ module mdp_itch_book #(
     // no signal: one side empty, locked or crossed, spread over 31 ticks, sizes over the limit.  (E = 0 needs no check:
     // then Z = 16*S*A + 15, which is never negative.)
     wire sig_usable = n_bid_vld && (n_spr[LVL_W:5] == '0) && (n_spr[4:0] != 5'd0) &&
-                      (n_tot[LQ_W:SIG_QW] == '0);
+                      (n_bid_sz[LQ_W-1:SIG_QW] == '0) && (n_ask_sz[LQ_W-1:SIG_QW] == '0);
     // The sign of Z is the last thing to arrive, so the trigger condition is kept as  c_px | (c_sig & sign).
     wire px_ok      = en_q && n_ask_vld && thr_mask[n_ask_lvl];
     wire c_px       = px_ok && !sig_en_q;                  // price-only mode
@@ -908,6 +998,10 @@ module mdp_itch_book #(
     end
 
 
+    logic [3:0]       drop_reas_q;
+    logic             drop_dup_q;
+    assign drop_reason = drop_dup_q ? R_DUP_REF : drop_reas_q;
+
     // top-of-book tap: registered levels, price formed on the way out
     logic             tb_bid_vld_q, tb_ask_vld_q;
     logic [LVL_W-1:0] tb_bid_lvl_q, tb_ask_lvl_q;
@@ -936,7 +1030,8 @@ module mdp_itch_book #(
         w_half  <= t_rep && !a_ph;
         w_ts    <= a_ts;
         // results
-        drop_reason  <= len_ok ? dec_reason : R_BAD_LEN;
+        drop_reas_q  <= len_ok ? dec_reason : R_BAD_LEN;
+        drop_dup_q   <= len_ok && dec_new && tag_new;       // block RAM -> 52-bit compare ends here
         tob_sym      <= 16'(w_sym);
         tb_bid_vld_q <= n_bid_vld;
         tb_bid_lvl_q <= n_bid_lvl;
@@ -1043,12 +1138,15 @@ module mdp_itch_book #(
         if (w_row !== (2*N_SYM)'(1) << ck_ix) $fatal(1, "mdp_itch_book: wrong row selected for writing");
     end
     always_ff @(posedge clk)
+        if (!rst && w_v && sig_usable && n_ask_vld && z_neg && ({1'b0, n_bid_sz} + {1'b0, n_ask_sz} >= (LQ_W+1)'(1) << SIG_QW))
+            $fatal(1, "mdp_itch_book: microprice signal although the size total is over its limit");
+    always_ff @(posedge clk)
         if (!rst && w_v && n_bid_vld && n_ask_vld && n_spr !== {1'b0, n_ask_lvl} - {1'b0, n_bid_lvl})
             $fatal(1, "mdp_itch_book: spread is wrong");
     always_ff @(posedge clk)
         if (!rst && !init_busy && l_v)
             for (int i = 0; i < N_SYM; i++)
-                if (c1_vld[2*i] && c1_vld[2*i+1] && c_tot[i] !== {1'b0, c1_sz[2*i]} + {1'b0, c1_sz[2*i+1]})
+                if (c1_vld[2*i] && c1_vld[2*i+1] && c_tot[i] !== TQ_W'(c1_sz[2*i]) + TQ_W'(c1_sz[2*i+1]))
                     $fatal(1, "mdp_itch_book: cached size total of symbol %0d is wrong", i);
 `endif
 endmodule

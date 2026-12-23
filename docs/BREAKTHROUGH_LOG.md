@@ -510,3 +510,64 @@ Bursts of 64 and more triggered orders lose nothing, frames leave back to back, 
 - With two clocks a pulse on `risk_kill` still has to last about 20 network clocks, because orders inside the crossing are not visible to the hold.
 - 222 and 250 MHz are single runs with +/-0.5 ns placement noise. 250 MHz is item 9.
 - No `agy` review, as instructed.
+
+## Item 9 (2026-12-23): 250 MHz closed after routing, still 4 cycles
+
+| | Before (`dfad2d1`) | After |
+|---|---|---|
+| WNS at 250 MHz, synthesis at 4.0 ns and high-effort flow [Vivado] | -0.175 ns | **+0.070 ns**, 0 of 41,532 endpoints failing, WHS +0.072 ns |
+| WNS at 156 / 200 / 222 / 250 MHz, default flow [Vivado] | +0.583 / +0.151 / -0.076 / -0.238 ns | +0.694 / +0.298 / +0.011 / **-0.093 ns (missed)** |
+| WNS after synthesis at 4.0 ns, before placement [Vivado] | -0.870 ns | +0.024 ns |
+| Tick-to-trade, idle [sim] | 4 cycles | 4 cycles |
+| LUT / FF / block RAM / DSP, default flow at 6.4 ns [Vivado] | 14,358 / 10,384 / 11.5 / 0 | 14,685 / 10,699 / 11.5 / 0 |
+| The same, 250 MHz build [Vivado] | - | 15,229 / 10,686 / 11.5 / 0 |
+
+### Target
+WNS of at least +0.050 ns at 250 MHz after routing on the xc7k70t-2, with no cycle added to tick-to-trade.
+
+### Falsify: what stands in the way
+1. **The path in the backlog no longer exists.** -0.081 ns through the early start was run 12. Since the book takes one message per cycle (item 4), the limit is the book's RD stage: run 22 had
+   -0.238 ns from the symbol register through a size sum into the new best size. Registering the early-start signals would have gained nothing, and the early start cannot be registered without adding a cycle.
+2. **Better tool settings alone do not close it.** Exploring directives on the netlist of run 22: -0.132 ns. With synthesis at 4.0 ns too: -0.175 ns.
+3. **A register in RD is not available**: the next message needs the result one cycle later. What can move is work that does not depend on the message in front, and the order in which signals enter the logic.
+4. **The tools stop at zero.** One intermediate version was routed to exactly 0.000 ns. A margin has to be asked for.
+
+### Disprove: what was built
+- **Late signals select last, once more.** The new best level is compared for all sources in parallel, per side, and picked by one-hot selects. The size total has one finished sum per candidate; the select comes after the adders.
+- **Compares split across the accept edge.** Stock name and price are compared in 3-bit pieces before the capture register; DX only combines them (496 flops). No cycle, since the accept cycle had time left.
+- **The size total is 24 bits instead of 45.** The microprice signal is only used when both sizes are below 2^24. A wrapped total T' = T - 2^24 is smaller than the ask size A, so with an edge E of at most 15
+  and a spread S of at least 1, E T' < 16 S A, and the comparison cannot flip by wrapping. A simulation assertion watches the limit.
+- **Remaining shares**: three subtractors, one per source, and one LUT after them.
+- **The drop reason** no longer waits for the 52-bit tag compare: that compare ends in its own flop.
+- **Framer**: the late "runt block" signal is out of the byte counters. What they hold after a dead block is never used (new assertion).
+- **`syn/implement.tcl`**: `EFFORT high` places and routes against a clock 0.1 ns shorter, then removes the extra uncertainty and stops with an error if it is still there. Every WNS here is against the real 4.000 ns.
+
+| RTL version, after synthesis at 4.0 ns [Vivado] | WNS |
+|---|---|
+| before | -0.870 ns |
+| 24-bit total, size adders, stock compare | -0.671 ns |
+| framer counters, remaining shares | -0.513 ns |
+| price compare, best level per side (routed: 0.000 ns) | -0.442 ns |
+| one total per candidate, drop reason | -0.377 ns |
+| one-hot selects without the parallel compare | -0.497 ns (abandoned) |
+| parallel level compare (final) | **+0.024 ns** |
+
+### Evidence
+- [Vivado] `syn/runs/25-parallel-compare` (250 MHz) and `syn/runs/23-late-selects` (the same RTL, default flow, four targets).
+- [Vivado] Three placements of the same netlist at 250 MHz: **+0.070** (`Explore`), +0.018 (`ExtraTimingOpt`), +0.032 ns (`ExtraPostPlacementOpt`).
+- [sim] All suites pass: pipeline 29 with one clock, 29 with two and 29 at `SYM_W=2 ORD_AW=10`; book 7 (both sizes), framer 9, histogram 2, RTC 5, async FIFO 5, one-clock FIFO 1, ITCH-lite 10, replay tools 19.
+- Synthetic replay (200,000 messages): RTL and C++ bit-exact with the model. The real Nasdaq windows were not replayed again.
+- Mutation, every suite re-run: book and risk **150/150**, forwarding 155 of 156 (1 equivalent), OUCH 40/40, sizes 13/13, framer 24 of 25 (1 equivalent), histogram 30 of 31 (1 equivalent),
+  timestamps in the pipeline 16 of 17 (1 equivalent), clock wiring 5/5, async FIFO 13/13, RTC 8/8, timestamps in the framer 5/5, assertions 20/20.
+- **Three mutants survived at first and showed real gaps in the tests**: the top bit of the split price compare could be left out (now `test_price_single_bit`), and two faults after a runt block (now `test_runt_block`).
+- Verilator `-Wall`: clean in both clock configurations.
+
+### Limits of the claim
+- **+0.070 ns is not reserve.** It is one of three placements and far below the +/-0.5 ns noise. The structural evidence is the 0.89 ns gained after synthesis, where there is no placement noise.
+- **It needs the RTL and the high-effort flow.** With the default flow the same RTL misses 250 MHz by 0.093 ns.
+- The run 22 figures with other settings come from scratch runs, not from a folder in `syn/runs/`.
+- Out of context: ports are not constrained, clock skew is not estimated, and there is no MAC and no board.
+- **One clock only.** The two-clock build missed its 250 MHz core clock by 0.521 ns in run 20 and was not repeated (item 10).
+- Latency is still quoted at 156.25 MHz. A 64-bit 10G interface delivers data at that rate, so a 250 MHz clock does not make the 25.6 ns shorter by itself.
+- The book rules are unchanged, with the faults that item 7 found.
+- No `agy` review, as instructed.

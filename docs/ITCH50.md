@@ -132,7 +132,7 @@ Book pipeline (cycle 0 = the cycle the message is accepted):
 | Stage | Cycle | Work |
 |---|---|---|
 | accept | 0 | capture 36 bytes + length; read the order-table slot for `ref[11:0]` |
-| DX | 1 | decode type and length; side; 8-way 64-bit watchlist compare; price -> level (equality with the level-price table); order-table entry with the three messages ahead forwarded into it; valid and 52-bit tag compare; remaining - shares for execute and cancel; read the slot of a replace's new reference |
+| DX | 1 | decode type and length; side; 8-way 64-bit watchlist compare and price -> level (equality with the level-price table), both from 3-bit partial matches registered at accept; order-table entry with the three messages ahead forwarded into it; valid and 52-bit tag compare; remaining - shares for execute and cancel; read the slot of a replace's new reference |
 | RD | 2 | the single accept/drop decision, in the model's priority order; level-RAM read; clamp an execute / cancel that exceeds the remaining shares; new best bid / ask, their sizes and the spread, from the cached best and second-best levels |
 | WR | 3 | level RAM, occupancy bit, order table and cached levels written; price threshold, microprice test and risk gate -> order request (or risk reject) and top-of-book tap |
 
@@ -165,7 +165,7 @@ Decisions made while building it:
   instead of a divider. Configuration is static; it settles a few cycles after a change.
 - `TICK` is a synthesis parameter (100 here). The price-to-level step compares the price with a registered table of the
   64 level prices, so it is exact and needs neither a divider nor a subtract; the cost is 64 small comparators and
-  about 900 flops. The table refills itself within 128 cycles of a change of `cfg_base_px`.
+  about 900 flops for the table and 320 for partial matches. The table refills itself within 128 cycles of a change of `cfg_base_px`.
 - On one clock the wire cannot outrun the book: the shortest block is 14 bytes (1.75 beats) for one slot, a replace 37 bytes (4.6 beats)
   for two. A `U` with a wrong length is dropped in one slot, otherwise a stream of short ones could. A message waits at most one
   cycle, behind a replace. Until 2026-12-23 the book took 3 to 6 cycles per message and lost some in such bursts; see
@@ -175,13 +175,13 @@ Results (simulation, Icarus + cocotb, bit-exact against `model/itch50.py`):
 
 | Check | Result |
 |---|---|
-| Book on its own (`make itch-book`) | 6 tests, one message offered in every cycle: 18,000 random messages that mostly depend on the ones just in front, every result checked in its exact cycle; emptying 64 levels one per cycle; exposure limit when a symbol fires every second cycle; slots per message type; all 4,096 slots and all 1,024 {symbol, side, level} totals in use, looked up, replaced, removed, and cleared by a reset; a level total one bit short of its full width |
+| Book on its own (`make itch-book`) | 7 tests, one message offered in every cycle: 18,000 random messages that mostly depend on the ones just in front, every result checked in its exact cycle; emptying 64 levels one per cycle; exposure limit when a symbol fires every second cycle; slots per message type; all 4,096 slots and all 1,024 {symbol, side, level} totals in use, looked up, replaced, removed, and cleared by a reset; a level total one bit short of its full width; prices that differ from a level's price in a single bit |
 | Full-pipeline tests | 29 tests (some apply to one clock configuration only): directed trigger / drops / replace / width and boundary cases / base near 2^32 / duplicate watchlist names / threshold sweep / base-price sweep / book cycle counts / latency / burst and overload / line-rate bursts of 1,000 to 2,000 messages / microprice boundary / risk limits / live kill switch / OUCH field decode / order queue and overflow / densest order burst / short kill pulse / latency histogram, plus constrained-random (3 seeds x 1,500 frames, about 24 k messages, 8 drop reasons all exercised) |
 | Scoreboards | top-of-book events, drop reasons in order, exact bytes of every order frame, 12 counters |
-| Mutation testing, book and risk gate | 122 injected bugs: 122 killed |
-| Mutation testing, forwarding paths and cached levels | 88 injected bugs: 87 killed, 1 equivalent |
+| Mutation testing, book and risk gate | 150 injected bugs: 150 killed |
+| Mutation testing, forwarding paths and cached levels | 156 injected bugs: 155 killed, 1 equivalent |
 | Mutation testing, OUCH transmitter, order queue and early start | 40 injected bugs: 40 killed |
-| Mutation testing, framer | 23 bugs: 22 killed, 1 equivalent |
+| Mutation testing, framer | 25 bugs: 24 killed, 1 equivalent |
 | Verilator `-Wall` | clean |
 | Yosys xc7 estimate (whole ITCH design, before the 5-cycle book and the signal) | about 4,300 LUT, 3,000 FF, 3 x RAMB36 + 1 x RAMB18, 116 distributed-RAM cells (estimate only) |
 | **Tick-to-trade, idle pipeline (simulated)** | **4 cycles = 25.6 ns at 156.25 MHz** to the first beat of the order frame, for every byte lane where the Add message can start. An order fired by a replace takes 1 more (it is two steps) |

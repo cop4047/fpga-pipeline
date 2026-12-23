@@ -9,7 +9,7 @@ asynchronous FIFOs.
 
 Verified in simulation with cocotb against a Python golden model and a C++ software
 baseline, with mutation testing and a replay of 4.8 million messages from a real Nasdaq file. Implemented in Vivado (out-of-context) at 200 and
-222 MHz on a Kintex-7 (250 MHz missed by 0.320 ns). **There is no board bring-up yet: all latency figures are
+250 MHz on a Kintex-7 (250 MHz by +0.070 ns, with a high-effort build). **There is no board bring-up yet: all latency figures are
 from RTL simulation. The book is also not fit for the real feed yet:** in that replay its best bid and ask were the true ones after only 27.6 % of the
 messages for watched stocks, because of two table rules explained in [docs/OVERNIGHT_SUMMARY.md](docs/OVERNIGHT_SUMMARY.md).
 
@@ -52,13 +52,13 @@ Protocol rules and design decisions: [docs/ITCH50.md](docs/ITCH50.md).
 | Bursts of orders (RTL simulation, both clock configurations) | 220 orders at the densest rate line rate allows (one per 5.4 cycles, a frame takes 12): **0 lost**, frames without a gap, last order 9.3 us after its message. 300 orders: 37 lost, all counted. |
 | With a separate core clock (`ASYNC_CORE=1`, 250 MHz) | 9 to 10 cycles = 58 to 64 ns on an idle pipeline, for the clock phases the tests hit. The two crossings and the lost early start cost about 32 to 38 ns. Core clocks slower than the network clock queue messages, so latency there includes waiting (see [docs/PTP_CDC.md](docs/PTP_CDC.md)). |
 | Hardware timestamps | 64-bit RTC (32.32 ns format) in the network domain; every message is stamped when its last byte arrives and the stamp travels with the message into the order. In simulation, the latency the design reports for every order equals the simulator's own timeline, in both clock configurations. |
-| Regression | RTC 5/5, async FIFO 5/5, one-clock FIFO 1/1, latency histogram 2/2, book on its own 6/6, pipeline 29/29 in both clock configurations, framer 8/8, replay tools 19/19. Book and pipeline also at 4 symbols and 1,024 orders. Constrained-random traffic checked bit-exactly against the Python model (top of book, drop reasons, order bytes, counters). |
-| Mutation testing | Framer 22/22 non-equivalent bugs caught (23 injected); book and risk gate 122/122, its forwarding paths and cached levels 122/122 (123 injected); table sizes and widths 13/13; latency histogram 30/30 (31 injected); OUCH transmitter, order queue and early start 40/40; timestamp, clock and CDC additions 47/47 (48 injected); assertions in the RTL 20/20, where the intended assertion itself has to report the fault. Each equivalent mutant is explained in the script. |
+| Regression | RTC 5/5, async FIFO 5/5, one-clock FIFO 1/1, latency histogram 2/2, book on its own 7/7, pipeline 29/29 in both clock configurations, framer 9/9, replay tools 19/19. Book and pipeline also at 4 symbols and 1,024 orders. Constrained-random traffic checked bit-exactly against the Python model (top of book, drop reasons, order bytes, counters). |
+| Mutation testing | Framer 24/24 non-equivalent bugs caught (25 injected); book and risk gate 150/150, its forwarding paths and cached levels 155/155 (156 injected); table sizes and widths 13/13; latency histogram 30/30 (31 injected); OUCH transmitter, order queue and early start 40/40; timestamp, clock and CDC additions 47/47 (48 injected); assertions in the RTL 20/20, where the intended assertion itself has to report the fault. Each equivalent mutant is explained in the script. |
 | Lint | Verilator `-Wall` clean |
-| Vivado timing (post-route, out-of-context, `xc7k70tfbg676-2`, one clock) | WNS +0.583 ns at 156.25 MHz, +0.151 ns at 200 MHz, **-0.076 ns at 222 MHz and -0.238 ns at 250 MHz (both missed)**; one run each. Placement noise is about ±0.5 ns: run 19, with almost the same RTL, had +0.227 / +0.134 / -0.320 ns at 200 / 222 / 250 MHz. With 4 symbols and 1,024 orders the design had +0.089 / +0.045 / -0.347 ns. Full history, with the change behind each run and the limiting path: [docs/TIMING_LOG.md](docs/TIMING_LOG.md). |
-| Vivado, two clocks (`ASYNC_CORE=1`, network 156.25 MHz, core 250 MHz) | Crossings clean: all 535 endpoints bounded, 4 bus skews met, no unwaived Critical in `report_cdc`. Network clock +0.980 ns; the core clock misses 250 MHz by 0.521 ns. |
+| Vivado timing (post-route, out-of-context, `xc7k70tfbg676-2`, one clock) | **250 MHz met: WNS +0.070 ns**, 0 of 41,532 endpoints failing, with synthesis at 4.0 ns and the high-effort flow (run 25; two other placements of the same netlist: +0.018 ns and +0.032 ns). With the default flow of all earlier runs (run 23): +0.694 / +0.298 / +0.011 ns at 156.25 / 200 / 222 MHz and **-0.093 ns at 250 MHz (missed)**. Placement noise is about ±0.5 ns, so read it as "about 250 MHz", not as reserve. Full history, with the change behind each run and the limiting path: [docs/TIMING_LOG.md](docs/TIMING_LOG.md). |
+| Vivado, two clocks (`ASYNC_CORE=1`, network 156.25 MHz, core 250 MHz) | Crossings clean: all 535 endpoints bounded, 4 bus skews met, no unwaived Critical in `report_cdc`. Network clock +0.980 ns; the core clock misses 250 MHz by 0.521 ns. That build (run 20) is older than the timing work of run 25 and has not been repeated. |
 | Alveo U50 | Build script only (`syn/build_u50.tcl`, 322.27 MHz). The part is not installed here, so there are **no U50 results**. |
-| Vivado utilisation (156.25 MHz run) | 14,358 LUTs (11,262 logic + 3,096 memory; 35.0 % of the device), 10,384 FF, 11 RAMB36, 1 RAMB18, 0 DSP. |
+| Vivado utilisation | 156.25 MHz run: 14,685 LUTs (11,589 logic + 3,096 memory; 35.8 % of the device), 10,699 FF, 11 RAMB36, 1 RAMB18, 0 DSP. 250 MHz run: 15,229 LUTs (37.1 %), 10,686 FF, the same RAM. |
 | Software baseline | C++ port of the same rules, bit-exact with the model: 30.6 M messages/s on one core; about 100 ns from frame to order built (±20 ns; laptop under WSL, not isolated). Measured before the microprice signal and the OUCH message were added. In a later session on the same laptop, running slower, the old build gave 21.4 to 23.0 M and the current one 21.1 to 22.1 M. |
 | Hardware | None. |
 
@@ -187,7 +187,7 @@ its closure history is in [docs/TIMING_LOG.md](docs/TIMING_LOG.md).
 ## Roadmap
 
 1. **Book rules for the real feed.** Turn a replace that cannot be stored into a delete, and a larger or set-associative order table; then a base price per symbol.
-2. **Timing.** 250 MHz is missed by 0.586 ns (0.521 ns for the core clock of the two-clock build); the limit is the choice of the new best level and size in the book's RD stage, mostly routing. Run the U50 build.
+2. **Timing.** 250 MHz is met with one clock by +0.070 ns, less than the placement noise. The two-clock build has to be repeated with the same RTL and flow (it missed by 0.521 ns before). Run the U50 build.
 3. **Hardware.** Integrate a 10G MAC (for example Forencich `verilog-ethernet`) and
    cross clocks with the existing Gray-coded FIFOs. A board needs SFP+ and 10G-capable
    transceivers (Artix-7 GTP cannot do 10G); check that the device is supported by the

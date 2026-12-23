@@ -1,13 +1,13 @@
 # One point of the Fmax sweep, run by run_sweep_par.bat in its own batch Vivado process.
-#   vivado -mode batch -source sweep_one.tcl -tclargs <part> <period_ns> <synth.dcp> <outdir>
+#   vivado -mode batch -source sweep_one.tcl -tclargs <part> <period_ns> <synth.dcp> <outdir> ?high ?<place directive>??
 # Writes <outdir>/sweep_<period>.csv (one line) and <outdir>/worst_paths_<period>ns.rpt.
-lassign $argv part p dcp out
+lassign $argv part p dcp out effort pdir
+if {$effort ne ""} { set EFFORT $effort }
+if {$pdir ne ""} { set PLACE_DIRECTIVE $pdir }
+set here [file dirname [file normalize [info script]]]
 open_checkpoint $dcp
 create_clock -name clk -period $p [get_ports clk]
-opt_design
-place_design
-phys_opt_design
-route_design
+source [file join $here implement.tcl]
 set path [get_timing_paths -max_paths 1 -setup]
 set wns  [get_property SLACK $path]
 set tns  [get_property TNS [current_design]]

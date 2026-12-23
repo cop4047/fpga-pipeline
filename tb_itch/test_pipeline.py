@@ -819,6 +819,9 @@ async def test_microprice_boundary(dut):
             vec.append((sp, a, b))
         big = lim - 1 - 5
         vec += [(1, 5, big), (1, 5, big + 1), (1, 5, big - 1), (1, 5, 1 << 31), (1, 5, 1 << 24), (1, 1 << 24, 5),
+                # the RTL keeps the total modulo 2^24: sizes whose low bits alone would fire, and sums of two legal sizes that wrap
+                (1, 5, (1 << 24) + 4000), (1, 5, (1 << 25) + 4000), (1, (1 << 24) + 5, 4000), (1, (1 << 31) + 5, 4000),
+                (1, 5, lim - 1), (1, lim - 1, lim - 1), (1, lim - 1, 1), (1, lim // 2, lim // 2), (1, lim // 2, lim // 2 - 1),
                 (32, 1, 4000), (33, 1, 4000), (48, 1, 100000), (62, 1, 100000), (31, 1, 4000),
                 (0, 1, 4000), (-1, 1, 4000), (-31, 1, 4000), (-32, 1, 4000), (-33, 1, 4000), (-62, 1, 4000), (1, 3, 0)]
         msgs = []
