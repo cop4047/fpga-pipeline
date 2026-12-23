@@ -9,7 +9,7 @@ asynchronous FIFOs.
 
 Verified in simulation with cocotb against a Python golden model and a C++ software
 baseline, with mutation testing. Implemented in Vivado (out-of-context) at 200 and
-222 MHz on a Kintex-7 (250 MHz missed by 0.081 ns). **There is no board bring-up yet: all latency figures are
+222 MHz on a Kintex-7 (250 MHz missed by 0.347 ns). **There is no board bring-up yet: all latency figures are
 from RTL simulation.**
 
 ## Architecture
@@ -28,7 +28,8 @@ s_axis -> itch_frame -> [FIFO] -> itch_book + trigger -> [FIFO] -> ouch_tx -> m_
   sequence tracking (gap, duplicate, heartbeat, end of session), and extraction of
   unaligned, length-prefixed ITCH messages at one 64-bit word per clock.
 - **Book** (`mdp_itch_book`): order table in block RAM, per-level quantity in distributed RAM,
-  best and second-best level with their sizes cached in registers, per-symbol
+  the four best levels per side cached in registers, one message per cycle with
+  read-after-write forwarding instead of stalls, per-symbol
   edge-armed trigger on price and (optionally) size-weighted microprice, computed exactly
   without a divider or DSP, behind a pre-trade risk gate (size, collar, exposure, kill switch). Handles `A F E C X D U`; other message types are parsed, skipped and
   counted.
@@ -45,13 +46,14 @@ Protocol rules and design decisions: [docs/ITCH50.md](docs/ITCH50.md).
 | | |
 |---|---|
 | Tick-to-trade (RTL simulation, idle pipeline) | **4 cycles = 25.6 ns at 156.25 MHz**, the same for all 8 byte lanes a message can start in, with the microprice signal and all risk limits active. Measured from the clock edge where the triggering message's last byte is on `s_axis` to the launch of the **first** beat of the order on `m_axis`; the last of its 12 beats is launched 11 cycles later. Excludes MAC, PCS and PHY. |
+| Line-rate bursts (RTL simulation, 1,000 to 2,000 messages, no idle cycle) | No queue: a message waits 0 cycles, or 1 right behind a replace. Last byte to updated book 4 cycles at the median, 5 at the 99th percentile and at most (market mix; the previous book: 6, 14 and 16, and messages lost in five of the eight mixes). [docs/LATENCY_REPORT.md](docs/LATENCY_REPORT.md) |
 | With a separate core clock (`ASYNC_CORE=1`, 250 MHz) | 9 to 10 cycles = 58 to 64 ns on an idle pipeline, for the clock phases the tests hit. The two crossings and the lost early start cost about 32 to 38 ns. Core clocks slower than the network clock queue messages, so latency there includes waiting (see [docs/PTP_CDC.md](docs/PTP_CDC.md)). |
 | Hardware timestamps | 64-bit RTC (32.32 ns format) in the network domain; every message is stamped when its last byte arrives and the stamp travels with the message into the order. In simulation, the latency the design reports for every order equals the simulator's own timeline, in both clock configurations. |
-| Regression | RTC 5/5, async FIFO 5/5, pipeline 24/24 in both clock configurations, framer 7/7. Constrained-random traffic checked bit-exactly against the Python model (top of book, drop reasons, order bytes, counters). |
-| Mutation testing | Framer 22/22 non-equivalent bugs caught (23 injected); book and risk gate 120/120; OUCH transmitter and early start 35/35; timestamp, clock and CDC additions 43/43 (44 injected). Each equivalent mutant is explained in the script. |
+| Regression | RTC 5/5, async FIFO 5/5, book on its own 4/4, pipeline 25/25 in both clock configurations, framer 7/7. Constrained-random traffic checked bit-exactly against the Python model (top of book, drop reasons, order bytes, counters). |
+| Mutation testing | Framer 22/22 non-equivalent bugs caught (23 injected); book and risk gate 122/122, its forwarding paths and cached levels 87/87 (88 injected); OUCH transmitter and early start 35/35; timestamp, clock and CDC additions 43/43 (44 injected). Each equivalent mutant is explained in the script. |
 | Lint | Verilator `-Wall` clean |
-| Vivado timing (post-route, out-of-context, `xc7k70tfbg676-2`, one clock) | WNS +0.388 ns at 200 MHz, **+0.304 ns at 222 MHz**, -0.081 ns at 250 MHz (missed; one run each). Placement noise is about ±0.5 ns, so read this as "about 250 MHz". Full history, with the change behind each run and the limiting path: [docs/TIMING_LOG.md](docs/TIMING_LOG.md). |
-| Vivado utilisation (156.25 MHz run) | 7,850 LUTs (6,522 logic + 1,328 LUTRAM; 19.1 % of the device), 6,459 FF, 3 RAMB36, 0 DSP. Book: 5,130 LUTs, order transmitter: 316. |
+| Vivado timing (post-route, out-of-context, `xc7k70tfbg676-2`, one clock) | WNS +0.089 ns at 200 MHz, **+0.045 ns at 222 MHz**, -0.347 ns at 250 MHz (missed; one run each), +0.500 ns at 156.25 MHz. Placement noise is about ±0.5 ns, so 200 and 222 MHz are met with no real margin. The one-message-per-cycle book cost slack: the previous one had +0.388 / +0.304 / -0.081 ns. Full history, with the change behind each run and the limiting path: [docs/TIMING_LOG.md](docs/TIMING_LOG.md). |
+| Vivado utilisation (156.25 MHz run) | 10,162 LUTs (8,818 logic + 1,344 memory; 24.8 % of the device), 6,973 FF, 3 RAMB36, 0 DSP. Book: 7,442 LUTs (5,130 before it took one message per cycle). |
 | Software baseline | C++ port of the same rules, bit-exact with the model: 30.6 M messages/s on one core; about 100 ns from frame to order built (±20 ns; laptop under WSL, not isolated). Measured before the microprice signal and the OUCH message were added. In a later session on the same laptop, running slower, the old build gave 21.4 to 23.0 M and the current one 21.1 to 22.1 M. |
 | Hardware | None. |
 
@@ -63,12 +65,10 @@ skew is not estimated. The two-clock build has not been run through Vivado and
 
 - Fixed 64-tick price window, 4-symbol watchlist, direct-mapped 1024-entry order table
   (collisions are dropped, not chained).
-- One message in flight in the book: one Add per 4 cycles, just faster than 38-byte
-  messages arrive at line rate (4.75 cycles). Replaces take 6.
 - Risk checks cover order size, a fixed price collar, gross shares sent per symbol and a kill switch. There is no
   position or fill tracking: exposure only falls when the host clears it. No matching logic.
-- No back-pressure: overflow is counted, not prevented. An order frame takes 12 cycles and orders can be decided every 8,
-  so a long burst of triggers overflows the 8-entry order FIFO.
+- No back-pressure: overflow is counted, not prevented. An order frame takes 12 cycles and orders can be decided faster
+  (every 7.4 cycles in the test), so a long burst of triggers overflows the 8-entry order FIFO.
 - OUCH is sent as a bare UDP payload: no SoupBinTCP or UFO session, no login, and exchange responses are not read.
 - Sequence gaps are detected but not recovered. Only the first 36 bytes of a message are used.
 - Verification is simulation against a model of the specification written for this
@@ -88,12 +88,13 @@ rtl/       ITCH 5.0:  mdp_itch_frame  mdp_itch_unit  mdp_itch_book  mdp_itch_top
 model/     itch50.py   ITCH 5.0 / MoldUDP64 golden model, frame builders, generator
            mdp_model.py   ITCH-lite model
 baseline/  cpu_itch50.cpp  gen_itch_vectors.py   C++ software baseline, bit-exact check + benchmark
-tb_itch/   test_framer.py  test_pipeline.py  test_rtc.py  test_async_fifo.py  mutation_test.py  Makefile
+tb_itch/   test_framer.py  test_book.py  test_pipeline.py  test_rtc.py  test_async_fifo.py  mutation_test.py  Makefile
 tb/        ITCH-lite testbench and mutation test
 syn/       build.tcl  sweep.tcl  sweep_one.tcl  run_sweep_par.bat  cdc.xdc  yosys*.ys  board_template.xdc
            runs/<NN-name>/   raw Vivado reports for each logged run
 docs/      ITCH50.md       protocol rules and design decisions (current design)
            PTP_CDC.md      timestamps, clock-domain crossing, what is and is not verified
+           LATENCY_REPORT.md  latency percentiles under line-rate bursts (simulated)
            TIMING_LOG.md   Vivado timing history, one row per RTL change
            SPEC.md         specification of the earlier ITCH-lite design
            DESIGN_NOTES.md rationale and trade-offs of the ITCH-lite design
@@ -105,13 +106,14 @@ docs/      ITCH50.md       protocol rules and design decisions (current design)
 ```bash
 pip install cocotb pytest            # plus iverilog and verilator from your package manager
 make itch-pipe            # full ITCH 5.0 pipeline cocotb regression, ~35 s
+make itch-book            # book alone, one message per cycle, ~45 s
 make itch-sim             # framer-only regression
 make itch-lint            # Verilator -Wall on the ITCH design (both clock configurations)
 make ptp-sim              # clock + async FIFO unit tests, then the pipeline with one and two clocks, ~6 min
 make itch-pipe ASYNC=1 CORE_PERIOD_PS=4000    # pipeline with a 250 MHz core clock
 make ptp-mutation         # inject bugs into clock / FIFO / timestamp path / CDC wiring
 make itch-mutation        # framer: inject 23 bugs, ~3 min
-make itch-book-mutation   # book: inject 120 bugs, 16 at a time, ~10 min
+make itch-book-mutation   # book: inject 210 bugs, 16 at a time
 make itch-ouch-mutation   # OUCH transmitter and early start: inject 35 bugs
 make itch-yosys           # open-source resource estimate
 make sim lint mutation    # the same for the earlier ITCH-lite design
@@ -157,14 +159,13 @@ its closure history is in [docs/TIMING_LOG.md](docs/TIMING_LOG.md).
 
 ## Roadmap
 
-1. **Timing.** 250 MHz is missed by 0.081 ns; the limits are the microprice sum (now also into the order transmitter) and the price-to-level
-   match in the book's decode stage. Run `report_cdc` and a two-clock Vivado build.
+1. **Timing.** 250 MHz is missed by 0.347 ns; the limit is the price-to-level match in the book's decode stage. Run `report_cdc` and a two-clock Vivado build.
 2. **Hardware.** Integrate a 10G MAC (for example Forencich `verilog-ethernet`) and
    cross clocks with the existing Gray-coded FIFOs. A board needs SFP+ and 10G-capable
    transceivers (Artix-7 GTP cannot do 10G); check that the device is supported by the
    Vivado edition in use. A 1G version of the same architecture is a smaller first
    hardware milestone.
 3. **Latency measured on hardware** with the timestamp core at ingress and egress.
-4. **Pipelined book** (one message per cycle) with RAM write-to-read forwarding.
+4. **Order output without drops** when many triggers fire in a burst.
 5. **Formal checks** (SymbiYosys) on the FIFOs and on the level-quantity to
    occupancy-bit invariant. See [docs/SPEC.md](docs/SPEC.md) section 8.

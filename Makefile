@@ -9,9 +9,10 @@
 #   make sweep      Fmax sweep                           (needs Vivado, after make vivado)
 #   make itch-sim       ITCH 5.0 framer cocotb regression (Icarus)      ~30 s
 #   make itch-pipe      full ITCH 5.0 pipeline cocotb regression         ~40 s
+#   make itch-book      book alone, one message offered per cycle (hazards, throughput)  ~45 s
 #   make itch-lint      Verilator -Wall lint of the whole ITCH design
 #   make itch-mutation  inject bugs into the framer, check the TB catches them  ~3 min
-#   make itch-book-mutation  same for the book (whole-pipeline tests), 16 at a time  ~10 min
+#   make itch-book-mutation  same for the book and its forwarding paths (book tests, then pipeline tests), 16 at a time
 #   make itch-ouch-mutation  same for the OUCH transmitter and the early start
 #   syn/sweep_par.tcl   all clock targets at once (separate Vivado processes)
 #   make itch-yosys     open-source resource ESTIMATE of the ITCH design
@@ -23,7 +24,7 @@
 PART   ?= xc7k70tfbg676-2
 PERIOD ?= 6.4
 
-.PHONY: sim lint mutation sta formal yosys vivado sweep clean itch-sim itch-pipe itch-lint itch-mutation itch-book-mutation itch-ouch-mutation itch-yosys \
+.PHONY: sim lint mutation sta formal yosys vivado sweep clean itch-sim itch-book itch-pipe itch-lint itch-mutation itch-book-mutation itch-ouch-mutation itch-yosys \
         ptp-sim ptp-lint ptp-mutation
 
 sim:
@@ -43,6 +44,9 @@ formal:
 
 itch-sim:
 	$(MAKE) -C tb_itch
+
+itch-book:
+	$(MAKE) -C tb_itch TOP=book SIM_BUILD=sim_build_book
 
 itch-pipe:
 	$(MAKE) -C tb_itch TOP=pipeline
@@ -77,6 +81,7 @@ itch-mutation:
 
 itch-book-mutation:
 	python3 tb_itch/mutation_test.py --suite book -j 16
+	python3 tb_itch/mutation_test.py --suite hazard -j 16
 
 itch-yosys:
 	mkdir -p syn/out_itch

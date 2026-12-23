@@ -1,0 +1,335 @@
+"""cocotb testbench for mdp_itch_book on its own: one message offered in EVERY cycle.
+
+The wire cannot do this (the shortest message block is 14 bytes, 1.75 beats), so the pipeline tests never put two
+dependent messages in neighbouring slots for long.  Here the input is driven directly, from very few orders, levels and
+symbols, so that nearly every message depends on the ones just in front of it.
+
+Checked against model/itch50.py: top of book, drop reasons, risk rejects and orders, each in its exact cycle:
+  accept + 3 for a drop / ignored message, + 4 for an update, + 5 for a replace.  A message is accepted in every cycle
+  except the one after a replace.  Any stall anywhere fails the test.
+"""
+import os
+import random
+import sys
+
+import cocotb
+from cocotb.clock import Clock
+from cocotb.triggers import RisingEdge
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "model"))
+import itch50 as I  # noqa: E402
+
+S, B = I.SIDE_S, I.SIDE_B
+
+
+def two_slots(m):
+    """A replace takes two slots; a U with a wrong length is dropped and takes one."""
+    return m[0] == ord("U") and len(m) == 35
+
+
+SEEDS = [int(s) for s in os.environ.get("ITCH_SEEDS", "1,2,3").split(",")]
+N_MSG = int(os.environ.get("BOOK_MSGS", "6000"))
+
+# forwarding paths and cache moves; every one has to be exercised (names of 1-bit signals in the RTL, see cover())
+COVER = {}
+
+
+def cover(d):
+    """One dict of path name -> hit in this cycle."""
+    def g(n):                                              # a level entry that was never used compares as X: not a hit
+        v = getattr(d, n).value
+        return int(v) if v.is_resolvable else 0
+
+    out = {}
+    if g("dx_v") and not g("dx_ph"):
+        fa, fw, fl = g("f_a"), g("f_w"), g("f_l")
+        out["order d=1"] = fa
+        out["order d=2"] = fw and not fa
+        out["order d=3"] = fl and not fw and not fa
+    if g("a_ok"):
+        rep = g("t_rep") and not g("a_ph")
+        out["level d=1"] = g("f_lvl")
+        out["best d=1"] = g("f_sym")
+        gone = g("gone")
+        out["second d=1"] = gone and g("f_side")
+        out["best removed twice in a row"] = gone and g("f_side") and g("w_gone")
+        out["replace accepted"] = rep
+    if g("a_v") and g("t_rep") and not g("a_ph"):
+        out["new slot d=1"] = g("fw2")
+        out["new slot d=2"] = g("fl2") and not g("fw2")
+    if g("w_v"):
+        out["second refilled"] = g("up2")
+        out["third refilled"] = g("up3")
+        out["insert at second"] = g("in2") and not g("w_better")
+        out["insert at third"] = g("in3")
+        out["insert at fourth"] = g("in4")
+        out["fourth refilled"] = g("up4")
+        out["third changes size"] = g("eq3") and g("w_new")
+        out["second changes size"] = g("eq2")
+    return out
+
+
+class Bench:
+    def __init__(self, dut):
+        self.d = dut
+        self.started = False
+
+    async def start(self, cfg):
+        d = self.d
+        self.cfg = cfg
+        self.model = I.Model(cfg)
+        if not self.started:
+            cocotb.start_soon(Clock(d.clk, 6400, unit="ps").start())
+            self.started = True
+        d.rst.value = 1
+        d.in_valid.value = 0
+        d.in_len.value = 0
+        d.in_data.value = 0
+        d.in_ts.value = 0
+        d.cfg_base_px.value = cfg.base_px
+        d.cfg_buy_px.value = cfg.buy_px
+        d.cfg_qty.value = cfg.qty
+        d.cfg_en.value = cfg.en
+        d.cfg_sig_en.value = cfg.sig_en
+        d.cfg_sig_edge.value = cfg.sig_edge
+        d.cfg_max_qty.value = cfg.max_qty
+        d.cfg_max_exp.value = cfg.max_exp
+        d.cfg_col_lo.value = cfg.col_lo
+        d.cfg_col_hi.value = cfg.col_hi
+        d.kill.value = 0
+        d.exp_clr.value = 0
+        d.cfg_watch.value = sum(int.from_bytes(w, "big") << (64 * i) for i, w in enumerate(cfg.watch))
+        for _ in range(4):
+            await RisingEdge(d.clk)
+        d.rst.value = 0
+        for _ in range(4000):
+            await RisingEdge(d.clk)
+            if int(d.ready.value):
+                break
+        else:
+            raise AssertionError("ready never asserted")
+        for _ in range(300):                              # price, collar and threshold tables
+            await RisingEdge(d.clk)
+
+    async def run(self, msgs, idle=0.0, rng=None):
+        """Drive the messages, compare every result pulse with the model in value and cycle.  Returns the slots used."""
+        d, m, cfg = self.d, self.model, self.cfg
+        want = {}                                         # cycle -> list of expected events
+        cyc, k, first, last = 0, 0, None, None
+        gaps, blocked = 0, 0
+        presented = False
+        tail = 0
+        while tail < 12:
+            await RisingEdge(d.clk)                       # values read here are those of the cycle that just ended
+            # ---- results of this cycle
+            got = []
+            if int(d.tob_valid.value):
+                got.append(("tob", int(d.tob_sym.value), int(d.tob_bid_vld.value), int(d.tob_bid_px.value),
+                            int(d.tob_ask_vld.value), int(d.tob_ask_px.value)))
+            if int(d.drop_valid.value):
+                got.append(("drop", int(d.drop_reason.value)))
+            if int(d.ign_valid.value):
+                got.append(("ign",))
+            if int(d.rej_valid.value):
+                got.append(("rej", int(d.rej_sym.value), int(d.rej_reason.value)))
+            if int(d.ord_valid.value):
+                got.append(("ord", int(d.ord_sym.value), int(d.ord_lvl.value), int(d.ord_qty.value), int(d.ord_ts.value)))
+            exp = want.pop(cyc, [])
+            assert sorted(got) == sorted(exp), f"cycle {cyc}, around message {k}: rtl={got} model={exp}"
+            for name, hit in cover(d).items():
+                COVER[name] = COVER.get(name, 0) + bool(hit)
+            # ---- was the message accepted?
+            if presented:
+                if int(d.in_ready.value):
+                    self._expect(want, msgs[k], k, cyc)
+                    first = cyc if first is None else first
+                    last = cyc
+                    k += 1
+                    presented = False
+                else:
+                    blocked += 1
+                    assert k and two_slots(msgs[k - 1]), f"stall in front of message {k} without a replace before it"
+            # ---- next one
+            if not presented:
+                if k < len(msgs) and not (idle and rng.random() < idle):
+                    b = msgs[k][:36]
+                    d.in_data.value = int.from_bytes(b + bytes(36 - len(b)), "big")
+                    d.in_len.value = len(msgs[k])
+                    d.in_ts.value = k
+                    d.in_valid.value = 1
+                    presented = True
+                else:
+                    d.in_valid.value = 0
+                    gaps += k < len(msgs)
+            tail = tail + 1 if k == len(msgs) else 0
+            cyc += 1
+        assert not want, f"results missing: {want}"
+        if not idle:
+            reps = sum(map(two_slots, msgs[:-1]))
+            assert last - first + 1 == len(msgs) + reps, "a slot was lost"
+            assert blocked == reps
+        return last - first + 1
+
+    def _expect(self, want, msg, k, cyc):
+        """Run the model on the message accepted in cycle `cyc` and note which pulses have to appear, and when."""
+        m, cfg = self.model, self.cfg
+        n = (len(m.tobs), len(m.drops), len(m.rejects), len(m.orders_tx), m.st["ignored"])
+        m.emitted.append(msg)
+        m._message(msg)
+        done = cyc + (5 if msg[0] == ord("U") else 4)
+        ev = lambda c, e: want.setdefault(c, []).append(e)
+        for t in m.tobs[n[0]:]:
+            ev(done, ("tob", t.sym, t.bid_vld, t.bid_px, t.ask_vld, t.ask_px))
+        for r in m.drops[n[1]:]:
+            ev(cyc + 3, ("drop", r))
+        for s, why in m.rejects[n[2]:]:
+            ev(done, ("rej", s, why))
+        for f in m.orders_tx[n[3]:]:
+            o = f[42:]
+            ev(done, ("ord", cfg.watch.index(o[20:28]), (I.be(o[28:32]) - cfg.base_px) // cfg.tick, I.be(o[16:20]), k))
+        if m.st["ignored"] != n[4]:
+            ev(cyc + 3, ("ign",))
+
+
+def hot_traffic(rng, cfg, n, slots=6, levels=8, syms=2, base=20, crossed=True, deep=False):
+    """Messages that depend on each other: few table slots (two tags each), few levels and sizes, few symbols, and
+    a bias towards the order that was used last and towards the best level.  crossed=False keeps bids below asks, so
+    that the spread and the microprice signal mean something.  deep=True weakens both biases, so that many levels fill up."""
+    gm = I.Model(cfg)
+    out, prev = [], 1
+    refs = [s + t * I.N_ORD for s in range(1, slots + 1) for t in (0, 5)]
+    px = lambda l: cfg.base_px + l * cfg.tick
+    while len(out) < n:
+        live = list(gm.tbl.values())
+        r = rng.random()
+        ref = prev if r < (0.15 if deep else 0.45) else (rng.choice(live)[0] if live and r < (0.3 if deep else 0.8) else rng.choice(refs))
+        if live and rng.random() < (0.1 if deep else 0.25):                         # the best order of some side
+            e = rng.choice(live)
+            same = [x for x in live if x[1] == e[1] and x[2] == e[2]]
+            ref = (min if e[2] else max)(same, key=lambda x: x[3])[0]
+        e = gm._lookup(ref)
+        side = e[2] if e else rng.choice((S, B))
+        lvl = base + (rng.randrange(levels) if crossed else rng.randrange((levels + 1) // 2) + (side == S) * ((levels + 1) // 2))
+        shs = rng.choice((1, 1, 2, 3, 100))
+        k = rng.random()
+        if (e is None and k < 0.85) or k < 0.08:
+            m = I.pack_add(ref, side, shs, cfg.watch[rng.randrange(syms)], px(lvl), mpid=rng.random() < 0.1)
+        elif k < 0.35:
+            q = rng.choice((1, e[4], max(e[4] - 1, 1), e[4] + 1)) if e else 1
+            m = rng.choice((I.pack_exec(ref, q), I.pack_exec(ref, q, with_price=True, px=px(3)), I.pack_cancel(ref, q)))
+        elif k < 0.55:
+            m = I.pack_delete(ref)
+        elif k < 0.92:
+            m = I.pack_replace(ref, rng.choice(refs), shs, px(lvl))
+        elif k < 0.94:
+            m = I.pack_other(ord("S"))
+        else:                                                    # refused, on a slot in use: must leave no trace
+            m = rng.choice((I.pack_exec(ref, 0), I.pack_replace(ref, ref, 5, px(64)), I.pack_add(ref, 0x58, 1, cfg.watch[0], px(1)),
+                            I.pack_add(ref, side, 1, cfg.watch[0], px(64)), I.pack_add(ref, side, 0, cfg.watch[0], px(1)),
+                            I.pack_add(ref, side, 1, b"NOTHERE ", px(1)), I.pack_add(ref, side, 1, cfg.watch[0], px(1)) + b"\0",
+                            I.pack_delete(ref) + b"\0", I.pack_exec(ref, 1)[:-1], I.pack_replace(ref, ref, 5, px(1)) + b"\0"))
+        prev = I.be(m[19:27]) if two_slots(m) else ref
+        gm._message(m)
+        out.append(m)
+    return out
+
+
+@cocotb.test()
+async def test_hazards_random(dut):
+    """Dependent messages in every slot, then the same kind of traffic with random gaps (moves every pair of
+    messages to other distances)."""
+    b = Bench(dut)
+    COVER.clear()
+    for seed in SEEDS:
+        for idle in (0.0, 0.3):
+            rng = random.Random(seed * 10 + bool(idle))
+            for part in range(4):
+                cfg = I.Cfg(sig_en=part % 2, sig_edge=rng.randint(4, 15), buy_px=1_500_000 + rng.randint(20, 30) * 100,
+                            max_exp=rng.choice((100 * 7, 100 * 40 + 99, 0xFFFFFFFF)), qty=100)
+                await b.start(cfg)
+                n = N_MSG // 4 if not idle else N_MSG // 8
+                msgs = hot_traffic(rng, cfg, n, slots=(2, 24, 6, 40)[part], levels=(3, 20, 8, 30)[part], syms=(1, 1, 2, 4)[(part + seed) % 4],
+                                   crossed=part % 2 == 0, deep=part % 2 == 1)
+                used = await b.run(msgs, idle, rng)
+                m = b.model
+                if not idle:
+                    dut._log.info(f"seed {seed}.{part}: {n} messages in {used} slots, {len(m.tobs)} updates, {len(m.drops)} drops, "
+                                  f"{len(m.orders_tx)} orders, {len(m.rejects)} risk rejects")
+    dut._log.info(f"hazard coverage: {dict(sorted(COVER.items()))}")
+    need = 10 * len(SEEDS) * N_MSG // 6000
+    low = {k: v for k, v in COVER.items() if v < need}
+    assert len(COVER) == 18 and not low, f"paths hardly exercised: {low} of {sorted(COVER)}"
+
+
+@cocotb.test()
+async def test_empty_the_book(dut):
+    """The worst case for the cached levels: 64 occupied levels on one side, then the best one is removed in every cycle,
+    with the microprice signal on so that the size of each new best level matters.  Both sides, all symbols, also from
+    the far end, and with adds that re-create the level that was just removed."""
+    b = Bench(dut)
+    rng = random.Random(9)
+    for side in (S, B):
+        for mode in ("best first", "worst first", "random", "refill"):
+            cfg = I.Cfg(sig_en=1, sig_edge=8, buy_px=1_500_000 + 6300)
+            await b.start(cfg)
+            sym = rng.randrange(4)
+            lv = list(range(1, 64) if side == S else range(63))
+            other = I.pack_add(900, B + S - side, 50, cfg.watch[sym], cfg.base_px + (0 if side == S else 63) * cfg.tick)
+            px = lambda l: cfg.base_px + l * cfg.tick
+            adds = [I.pack_add(100 + l, side, rng.randint(1, 99), cfg.watch[sym], px(l)) for l in lv]
+            rng.shuffle(adds)
+            order = sorted(lv, reverse=(side == B) != (mode == "worst first"))
+            if mode == "random":
+                rng.shuffle(order)
+            dels = []
+            for i, l in enumerate(order):
+                dels.append(I.pack_delete(100 + l))
+                if mode == "refill" and i % 3 == 2:       # put it back and take it away again
+                    dels += [I.pack_add(100 + l, side, 7, cfg.watch[sym], px(l)), I.pack_delete(100 + l)]
+            msgs = [other] + adds + dels
+            assert await b.run(msgs) == len(msgs)
+            assert len(b.model.tobs) == len(msgs) and len(b.model.tbl) == 1
+
+
+@cocotb.test()
+async def test_exposure_back_to_back(dut):
+    """A symbol that fires in every second cycle hits its exposure limit at exactly the right order."""
+    b = Bench(dut)
+    for limit, orders in ((0, 0), (99, 0), (100, 1), (199, 1), (200, 2), (300, 3), (399, 3), (700, 7)):
+        cfg = I.Cfg(max_exp=limit, qty=100)
+        await b.start(cfg)
+        msgs = [m for i in range(10) for m in (I.pack_add(1, S, 5, cfg.watch[2], cfg.base_px), I.pack_delete(1))]
+        assert await b.run(msgs) == 20
+        assert (len(b.model.orders_tx), len(b.model.rejects)) == (orders, 10 - orders)
+    # two symbols interleaved: a limit per symbol
+    cfg = I.Cfg(max_exp=300, qty=100)
+    await b.start(cfg)
+    msgs = [m for i in range(6) for m in (I.pack_add(1, S, 5, cfg.watch[0], cfg.base_px), I.pack_add(2, S, 5, cfg.watch[3], cfg.base_px),
+                                          I.pack_delete(1), I.pack_delete(2))]
+    assert await b.run(msgs) == 24
+    assert len(b.model.orders_tx) == 6 and len(b.model.rejects) == 6
+
+
+@cocotb.test()
+async def test_throughput(dut):
+    """Slots per message for each message type, with nothing but that type (measured, one message offered per cycle)."""
+    b = Bench(dut)
+    cfg = I.Cfg()
+    n = 500
+    px = lambda l: cfg.base_px + (l % 64) * cfg.tick
+    add = lambda r: I.pack_add(r, B, 1000, cfg.watch[r % 4], px(r))
+    kinds = {"add": ([], [add(r) for r in range(1, n + 1)]),
+             "execute, same order": ([I.pack_add(1, B, 1000, cfg.watch[0], px(1))], [I.pack_exec(1, 1) for _ in range(n)]),
+             "delete": ([add(r) for r in range(1, n + 1)], [I.pack_delete(r) for r in range(1, n + 1)]),
+             "replace, same order": ([I.pack_add(1, B, 1000, cfg.watch[0], px(1))], [I.pack_replace(1, 1, 5 + i, px(i)) for i in range(n)]),
+             "ignored": ([], [I.pack_other(ord("S")) for _ in range(n)]),
+             "replace, wrong length": ([], [I.pack_other(ord("U"), 12) for _ in range(n)])}
+    res = {}
+    for name, (pre, msgs) in kinds.items():
+        await b.start(cfg)
+        if pre:
+            await b.run(pre)
+        used = await b.run(msgs + [I.pack_other(ord("S"))]) - 1          # the extra message closes the last slot
+        res[name] = used / n
+    dut._log.info(f"slots per message: {res}")
+    assert all(v == (2 if k == "replace, same order" else 1) for k, v in res.items()), res

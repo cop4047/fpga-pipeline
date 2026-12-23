@@ -3,6 +3,7 @@
 #   make TOP=pipeline          run the full-pipeline tests (framer + book + order tx)
 #   make TOP=pipeline ASYNC=1 [CORE_PERIOD_PS=4000 CORE_PHASE_PS=1370]
 #                              the same tests with an unrelated core clock and Gray-coded async FIFOs
+#   make TOP=book              mdp_itch_book alone, one message offered per cycle (hazards, throughput)
 #   make TOP=fifo              mdp_async_fifo unit tests (two independent clocks, CDC-aware sim model)
 #   make TOP=rtc               mdp_ptp_rtc unit tests (cycle-exact against a Python model)
 #   make ITCH_SEEDS=1,2,3,4,5,6 ITCH_FRAMES=4000    longer random run
@@ -16,6 +17,9 @@ CORE_PHASE_PS      ?= 1370
 ifeq ($(TOP),pipeline)
 COCOTB_TOPLEVEL     = mdp_itch_top
 COCOTB_TEST_MODULES = test_pipeline
+else ifeq ($(TOP),book)
+COCOTB_TOPLEVEL     = mdp_itch_book
+COCOTB_TEST_MODULES = test_book
 else ifeq ($(TOP),fifo)
 COCOTB_TOPLEVEL     = mdp_async_fifo
 COCOTB_TEST_MODULES = test_async_fifo
@@ -36,6 +40,9 @@ ifeq ($(TOP),pipeline)
 VERILOG_SOURCES += $(RTL_DIR)/mdp_fifo.sv $(RTL_DIR)/mdp_itch_book.sv $(RTL_DIR)/mdp_ouch_tx.sv \
                    $(RTL_DIR)/mdp_sync2.sv $(RTL_DIR)/mdp_async_fifo.sv $(RTL_DIR)/mdp_rst_sync.sv \
                    $(RTL_DIR)/mdp_ptp_rtc.sv $(RTL_DIR)/mdp_lat_stats.sv $(RTL_DIR)/mdp_itch_top.sv
+endif
+ifeq ($(TOP),book)
+VERILOG_SOURCES = $(RTL_DIR)/mdp_itch_book.sv
 endif
 ifeq ($(TOP),fifo)
 VERILOG_SOURCES = $(RTL_DIR)/mdp_sync2.sv $(RTL_DIR)/mdp_async_fifo.sv

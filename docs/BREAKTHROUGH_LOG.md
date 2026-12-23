@@ -208,3 +208,73 @@ A real order message instead of a private one, and the first beat on the wire on
 - The two-clock build was simulated but not run through Vivado.
 - **250 MHz is not met** (-0.081 ns; -0.013 before). The difference is far inside the +/-0.5 ns placement noise, but the worst path does end in the new
   early start. 156.25 MHz, the clock behind the 25.6 ns figure, has +0.230 ns (the router stops once timing is met).
+
+## Item 4 (2026-12-23): one message per cycle, no queue in front of the book
+
+| | Before (`bd9f519`) | After |
+|---|---|---|
+| Book accepts an Add / Execute / Cancel / Delete every [sim] | 4 cycles | **1 cycle** |
+| ... a replace / a dropped or ignored message [sim] | 6 / 3 cycles | 2 / **1** |
+| Longest wait in front of the book, 8 line-rate bursts of 1,000 to 2,000 messages [sim] | 3 to 20 cycles in 3 of them, **messages lost in the other 5** (130 to 716) | **0, or 1 right behind a replace; none lost** |
+| Last byte to updated book, market mix, min / p50 / p99 / max [sim] | 4 / 6 / 14 / 16 cycles | **4 / 4 / 5 / 5** |
+| Tick-to-trade, idle, all 8 start lanes [sim] | 4 cycles, 25.6 ns | 4 cycles, 25.6 ns |
+| Same, order fired by a replace [sim] | 6 cycles | 5 cycles |
+| WNS at 200 / 222 / 250 MHz [Vivado] | +0.388 / +0.304 / -0.081 ns | +0.089 / +0.045 / **-0.347** ns |
+| LUT / FF / block RAM / DSP, whole design [Vivado, 6.4 ns] | 7,850 / 6,459 / 3 / 0 | 10,162 / 6,973 / 3 / 0 |
+
+Percentiles for all bursts, and how they were measured: [LATENCY_REPORT.md](LATENCY_REPORT.md).
+
+### Target
+Accept a message in every cycle, whatever it depends on, without a stall, an extra cycle of latency or a slower clock.
+
+### Falsify: what stands in the way
+1. **The queue was real.** The old book kept up with 38-byte Adds only. Shortest blocks arrive every 1.75 cycles and took 3, a Cancel every 3.1 and took 4,
+   a replace every 4.6 and took 6. Five of the eight bursts overflowed the 64-entry FIFO.
+2. **Order table, read at accept, written three cycles later.** Three messages can be in between, and block RAM returns old data on a collision.
+3. **The newest value is late.** The result of the message directly ahead depends on its accept decision, which waits for the block RAM.
+4. **Level total and best levels** are read and written one cycle apart. A replace always hits this: its two halves are neighbours.
+5. **"Remove the best level" in every cycle.** The old design searched for the next second-best level in the background, over two idle cycles that no longer exist.
+6. **Exposure.** A symbol can fire in every second cycle, before the previous order has reached the exposure register.
+
+### Disprove: what was built
+- **Forwarding, never stalling.** Order table from RD, WR and a copy of the last write (d = 1, 2, 3); the new slot of a replace from WR and the copy; the level total,
+  best levels, sizes and spread from the RD/WR registers.
+- **Four cached levels per side, the first three with their sizes.** One removal moves everything up by one place, so only the fifth has to be searched for,
+  with one 64-bit encoder per side. The size of the fourth is read from the level RAM as it moves to third, so no adder follows that read.
+- **Prepare every candidate, select last.** Best, second best, spread and size total are computed for the cached and the forwarded source, and for each of the four levels
+  the second best can turn into. The late signals ("is the level empty now?", "same symbol?") only drive the last multiplexers.
+- **The block RAM is kept off the d = 1 select.** Only the first half of a replace needs that read for its accept decision, and the slot behind it never uses the forwarded value.
+- **Exposure test includes the order being added**, as one three-operand sum.
+- **A malformed `U` takes one slot.** By type alone it took two, and a stream of 14-byte ones (1.75 beats each) would have built a queue again. With that,
+  no traffic on a single clock can: 1.75 beats per slot at least, 2.3 for a replace.
+
+### Vivado iterations
+| Run | Limit found | Change |
+|---|---|---|
+| 13, 200 / 222 / 250 MHz: -0.398 / -0.940 / **-1.770** ns | third-level refill (mask minus three levels -> encoder -> 8:1 select); second-best select -> spread and size total | encoder per side; candidates prepared and selected last |
+| 14: -0.195 / -0.354 / -0.778 ns | third level -> level-RAM read -> 8:1 select -> 43-bit size total | fourth cached level, so that the first three sizes sit in flops; duplicated selects marked `keep`, because synthesis merged them again |
+| 15: **+0.089 / +0.045** / -0.347 ns | 250 MHz: price match -> level encode in DX, logic that is older than this item | none: 250 MHz is backlog item 9 |
+
+### Evidence
+- [sim] Regression 71/71 on the committed RTL: pipeline 25 with one clock and 25 with two, book 4, framer 7, RTC 5, async FIFO 5.
+- **New unit test of the book** (`test_book.py`): one message offered in every cycle, mostly depending on the ones just in front. Every result is compared with `model/itch50.py` in value
+  **and in its exact cycle**, so a single bubble fails. 18 forwarding paths and cache moves are counted; each must occur at least 30 times.
+- **`test_line_rate_burst`**: 8 mixes with `s_tvalid` high throughout. The same test run on the old RTL gives the "before" column.
+- Simulation assertions compare all four cached levels, the three cached sizes, the total and the spread with the occupancy bits and the level RAM.
+- Mutation: book and risk gate 122/122; new suite for forwarding and cached levels 87 of 88, 1 equivalent; OUCH 35/35; timestamps in the pipeline 12 of 13, 1 equivalent; clock wiring 5/5.
+  The framer, RTC and FIFO suites were not repeated, because that RTL did not change.
+- The mutants found three gaps, now closed: refused messages (bad price, wrong length) never hit a slot in use; the random books were mostly crossed, so a wrong
+  spread went unnoticed; one condition in the RTL was redundant (removed).
+- Verilator `-Wall`: clean in both clock configurations.
+
+### Limits of the claim
+- **Orders can still be lost behind the book.** A frame takes 12 cycles; one symbol firing every 7.4 cycles loses 35 of 120 orders (32 before, because the book now
+  decides them sooner). They are counted. That is backlog item 8.
+- "One message per cycle" is what the book accepts. A replace needs two. The wire never delivers more than one message per 1.75 cycles, so on one clock the extra
+  capacity is margin; it matters with a slower core clock.
+- The bursts are synthetic, and no Nasdaq capture has been replayed.
+- No independent `agy` review: this item was done without it, as instructed. Mutation testing and the assertions stood in for it.
+- The two-clock build was simulated but not run through Vivado.
+- **It costs slack and area.** About 0.3 ns less than run 12 at each target, and 29 % more LUTs. One run per target with +/-0.5 ns placement noise, so 200 and 222 MHz
+  are met without real margin. 156.25 MHz, the clock behind all latency figures, has +0.500 ns.
+- **250 MHz is further away** (-0.347 ns; -0.081 before), so the simulated two-clock figures with a 250 MHz core are not backed by timing.

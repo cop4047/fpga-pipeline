@@ -223,6 +223,9 @@ module mdp_itch_top #(
     end
 
     logic        fire_px, fire_sig, fire_neg, ord_valid, ign_valid;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic        book_busy;        // for the testbench: a message is in the book's pipeline
+    /* verilator lint_on UNUSEDSIGNAL */
     logic [15:0] ord_sym;
     logic [LVL_W-1:0] ord_lvl;
     logic [31:0] ord_qty;
@@ -232,7 +235,7 @@ module mdp_itch_top #(
         .clk(clk_c), .rst(rst_c),
         .in_valid(book_in_valid), .in_len(book_word[303:288]), .in_data(book_word[287:0]),
         .in_ts(book_word[MW-1:304]),
-        .in_ready(book_in_ready), .ready(o_ready),
+        .in_ready(book_in_ready), .ready(o_ready), .busy(book_busy),
         .cfg_base_px(cfg_base_px), .cfg_buy_px(cfg_buy_px),
         .cfg_qty(cfg_qty), .cfg_en(cfg_en), .cfg_watch(cfg_watch),
         .cfg_sig_en(cfg_sig_en), .cfg_sig_edge(cfg_sig_edge),

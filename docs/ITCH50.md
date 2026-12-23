@@ -51,7 +51,7 @@ length, skipped, and counted as `ignored`. It is not an error.
 | Symbols | Watchlist of `N_SYM` (4) configured 8-byte stock names; an Add whose stock is not on the list is dropped `NOT_WATCHED` (counted, not an error). | Real use needs more symbols; the watchlist compare is a CAM-like block that grows with `N_SYM`. |
 | Order reference | 64-bit refs, direct-mapped table indexed by the low `ORD_AW` bits, **full 64-bit ref stored as a tag**. A lookup whose tag differs is `UNK_REF`; an Add into an occupied slot is `COLLISION` (new drop reason). | ITCH refs are mostly increasing, so low bits spread well, but collisions are possible and are dropped, not chained. State this limit. |
 | Price window | 64 ticks from `cfg_base_px`, tick size a parameter (default 100 = $0.01). Price not on a tick, or outside the window: `BAD_PRICE`. | Fixed window as before. |
-| Replace (`U`) | Looked up by old ref; side, symbol and remaining level come from the table; new price must be inside the window. | Two book updates per message: 6 cycles instead of 4. |
+| Replace (`U`) | Looked up by old ref; side, symbol and remaining level come from the table; new price must be inside the window. | Two book updates per message: two pipeline slots instead of one. |
 | Execute/Cancel above remaining | Clamped to remaining (as today). | Real feeds do not do this; it is a defensive rule and is listed as such. |
 | Timestamps, locate, tracking, match numbers | Parsed, not used. | |
 | Minimum block length | A block shorter than 12 bytes (the shortest real ITCH message) ends the packet and is counted as `trunc`. | Lets the framer assume at most one block starts per beat. A packet with tiny blocks is treated as malformed. |
@@ -123,18 +123,33 @@ Not yet done: timing (Vivado) for the framer, and any claim about its Fmax or ar
 
 ## Book and pipeline (step 3): what was built and how it was checked
 
-`rtl/mdp_itch_book.sv` applies the rules above to one framed message at a time; `rtl/mdp_itch_top.sv`
+`rtl/mdp_itch_book.sv` applies the rules above, one framed message per cycle; `rtl/mdp_itch_top.sv`
 wires framer -> message FIFO (bypassed when empty) -> book -> order FIFO -> `mdp_ouch_tx`.
 The older `mdp_top` (ITCH-lite) and its transmitter `mdp_order_tx` are untouched so v1/v2 stay reproducible.
 
 Book pipeline (cycle 0 = the cycle the message is accepted):
 
-| State | Cycle | Work |
+| Stage | Cycle | Work |
 |---|---|---|
-| accept (IDLE) | 0 | capture 36 bytes + length; read the order-table slot for `ref[9:0]` |
-| DX | 1 | decode type and length; side; 4-way 64-bit watchlist compare; price -> level (equality with the level-price table); order-table valid and 54-bit tag compare; remaining - shares for execute and cancel; read the slot of a replace's new reference |
-| RD | 2 | the single accept/drop decision, in the model's priority order (unknown types and wrong lengths leave here too); issue the level-RAM read; clamp an execute / cancel that exceeds the remaining shares; new best bid / ask, their sizes and the spread, from the cached best and second-best levels |
-| WR | 3 | level RAM update, occupancy bit, order-table write, cached best; price threshold, microprice test and risk gate -> order request (or risk reject) and top-of-book tap (a replace runs RD/WR twice: remove old, add new) |
+| accept | 0 | capture 36 bytes + length; read the order-table slot for `ref[9:0]` |
+| DX | 1 | decode type and length; side; 4-way 64-bit watchlist compare; price -> level (equality with the level-price table); order-table entry with the three messages ahead forwarded into it; valid and 54-bit tag compare; remaining - shares for execute and cancel; read the slot of a replace's new reference |
+| RD | 2 | the single accept/drop decision, in the model's priority order; level-RAM read; clamp an execute / cancel that exceeds the remaining shares; new best bid / ask, their sizes and the spread, from the cached best and second-best levels |
+| WR | 3 | level RAM, occupancy bit, order table and cached levels written; price threshold, microprice test and risk gate -> order request (or risk reject) and top-of-book tap |
+
+Every stage holds a different message, so one message is accepted per cycle. A replace is two steps (remove the old order, add
+the new one) and takes two slots. Nothing stalls on a dependency; the newest value is forwarded instead (d = slots between the messages):
+
+| Read | Written | Forwarded from |
+|---|---|---|
+| order table, issued at accept | end of WR | d = 1: result of RD; d = 2: WR; d = 3: copy of the last write (the block RAM returns old data on a collision) |
+| new slot of a replace, issued in DX | end of WR | d = 1: WR; d = 2: copy of the last write |
+| level total, RD | end of WR | d = 1: the sum being written |
+| best levels, sizes, spread, RD | end of WR | d = 1: the RD/WR registers |
+| second-best level and size, RD | end of WR | d = 1: one of four candidates, each prepared in full and selected last |
+
+The four best levels per side are cached, the first three with their sizes. Removing the best moves the others up; the fifth is found by one
+64-bit encoder per side, and a size is read from the level RAM when its level moves from fourth to third. So even "remove the best level"
+works in every cycle, and no adder follows a RAM read or an encoder.
 
 Decisions made while building it:
 
@@ -147,23 +162,25 @@ Decisions made while building it:
 - `TICK` is a synthesis parameter (100 here). The price-to-level step compares the price with a registered table of the
   64 level prices, so it is exact and needs neither a divider nor a subtract; the cost is 64 small comparators and
   about 900 flops. The table refills itself within 128 cycles of a change of `cfg_base_px`.
-- The book accepts an Add every 4 cycles and a 38-byte Add arrives every 4.75 cycles at line rate, so back-to-back
-  Adds do not queue: a 35-message frame leaves the message FIFO empty (it peaked at 2 with the 5-cycle book). Replaces (6 cycles) and short messages
-  (an ignored 14-byte block arrives every 1.75 cycles and needs 3) can outrun it; the 64-entry FIFO absorbs
-  bursts and overflow is counted, never silent (tested).
+- On one clock the wire cannot outrun the book: the shortest block is 14 bytes (1.75 beats) for one slot, a replace 37 bytes (4.6 beats)
+  for two. A `U` with a wrong length is dropped in one slot, otherwise a stream of short ones could. A message waits at most one
+  cycle, behind a replace. Until 2026-12-23 the book took 3 to 6 cycles per message and lost some in such bursts; see
+  [LATENCY_REPORT.md](LATENCY_REPORT.md). The FIFO is still needed with a slower core clock; overflow is counted, never silent (tested).
 
 Results (simulation, Icarus + cocotb, bit-exact against `model/itch50.py`):
 
 | Check | Result |
 |---|---|
-| Full-pipeline tests | 24 tests (some apply to one clock configuration only): directed trigger / drops / replace / width and boundary cases / base near 2^32 / duplicate watchlist names / threshold sweep / base-price sweep / book cycle counts / latency / burst and overload / microprice boundary / risk limits / live kill switch / OUCH field decode / order queue and overflow, plus constrained-random (3 seeds x 1,500 frames, about 24 k messages, 8 drop reasons all exercised) |
+| Book on its own (`make itch-book`) | 4 tests, one message offered in every cycle: 18,000 random messages that mostly depend on the ones just in front, every result checked in its exact cycle; emptying 64 levels one per cycle; exposure limit when a symbol fires every second cycle; slots per message type |
+| Full-pipeline tests | 25 tests (some apply to one clock configuration only): directed trigger / drops / replace / width and boundary cases / base near 2^32 / duplicate watchlist names / threshold sweep / base-price sweep / book cycle counts / latency / burst and overload / line-rate bursts of 1,000 to 2,000 messages / microprice boundary / risk limits / live kill switch / OUCH field decode / order queue and overflow, plus constrained-random (3 seeds x 1,500 frames, about 24 k messages, 8 drop reasons all exercised) |
 | Scoreboards | top-of-book events, drop reasons in order, exact bytes of every order frame, 12 counters |
-| Mutation testing, book and risk gate | 120 injected bugs: 120 killed |
+| Mutation testing, book and risk gate | 122 injected bugs: 122 killed |
+| Mutation testing, forwarding paths and cached levels | 88 injected bugs: 87 killed, 1 equivalent |
 | Mutation testing, OUCH transmitter and early start | 35 injected bugs: 35 killed |
 | Mutation testing, framer | 23 bugs: 22 killed, 1 equivalent |
 | Verilator `-Wall` | clean |
 | Yosys xc7 estimate (whole ITCH design, before the 5-cycle book and the signal) | about 4,300 LUT, 3,000 FF, 3 x RAMB36 + 1 x RAMB18, 116 distributed-RAM cells (estimate only) |
-| **Tick-to-trade, idle pipeline (simulated)** | **4 cycles = 25.6 ns at 156.25 MHz** to the first beat of the order frame, for every byte lane where the Add message can start. An order fired by a replace takes 2 more (the book runs RD/WR twice) |
+| **Tick-to-trade, idle pipeline (simulated)** | **4 cycles = 25.6 ns at 156.25 MHz** to the first beat of the order frame, for every byte lane where the Add message can start. An order fired by a replace takes 1 more (it is two steps) |
 
 Where the cycles go: the framer presents the message in the cycle after the last byte is captured, and the book decides in its fourth cycle (accept, DX, RD, WR). The edge that ends that cycle launches the first beat of the
 order frame, because the header does not depend on the order (next section but one). That is one less than ITCH-lite, in spite of variable-length unaligned messages, 64-bit references
@@ -244,7 +261,7 @@ restarts at 1), supply the IPv4 checksum for total length 77, and set the charac
 **What is missing for a real session.** Nasdaq carries OUCH inside SoupBinTCP or UFO; there is no login, no session header
 and no TCP here, and answers from the exchange (accepted, executed, rejected) are not read.
 
-**Order rate.** A frame takes 12 cycles, but the book can decide an order every 8 (add, delete, add, ...). Bursts
+**Order rate.** A frame takes 12 cycles, but at line rate the book can decide an order every 7.4 (add, delete, add, ...). Bursts
 queue in the 8-entry order FIFO; beyond that the newest order is lost and counted in `cnt_ovf` (`test_order_queue`). It stays counted in
 the exposure. The old 60-byte frame took 8 cycles and could not overflow. The output has no `tready`: the MAC must accept
 12 beats in a row and buffer for preamble, checksum and inter-frame gap.

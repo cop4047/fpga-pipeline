@@ -1,0 +1,4 @@
+run:        13-pipelined-book
+date:       2026-12-23 08:31
+git commit: bd9f519   (rtl: UNCOMMITTED CHANGES IN rtl/)
+top:        mdp_itch_top   ASYNC_CORE=0   part=xc7k70tfbg676-2   period=6.4 ns   core_period=4.0 ns

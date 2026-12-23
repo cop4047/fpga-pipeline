@@ -26,6 +26,7 @@ from cocotb.utils import get_sim_time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "model"))
 import itch50 as I  # noqa: E402
+import test_book  # noqa: E402  (its generator of dependent messages)
 
 PERIOD_PS = 6400                       # 156.25 MHz network clock
 # Core clock.  ASYNC=1 builds the design with an unrelated core clock and Gray-coded async FIFOs
@@ -315,7 +316,7 @@ class Env:
         for _ in range(400000):
             await RisingEdge(d.clk)
             busy = (int(d.dbg_msgq_count.value) or int(d.dbg_ordq_count.value)
-                    or int(d.u_book.state.value) != 0 or int(d.m_tvalid.value)
+                    or int(d.u_book.busy.value) or int(d.m_tvalid.value)
                     or int(d.u_frame.bidx.value) != 0 or int(d.u_frame.m_valid.value))
             quiet = 0 if busy else quiet + 1
             if quiet >= extra:
@@ -673,9 +674,9 @@ async def test_book_cycles(dut):
     cfg = env.cfg
     b = dut.u_book
     S = I.SIDE_S
-    kinds = [("A", add(1, S, 100, 0, 40, cfg), b.tob_valid, 4), ("E", I.pack_exec(1, 10), b.tob_valid, 4),
-             ("U", I.pack_replace(1, 2, 50, px(cfg, 10)), b.ord_valid, 6), ("D", I.pack_delete(2), b.tob_valid, 4),
-             ("drop", I.pack_delete(2), b.drop_valid, 3), ("ignored", I.pack_other(ord("S")), b.ign_valid, 3)]
+    kinds = [("A", add(1, S, 100, 0, 40, cfg), b.tob_valid, (4, 1)), ("E", I.pack_exec(1, 10), b.tob_valid, (4, 1)),
+             ("U", I.pack_replace(1, 2, 50, px(cfg, 10)), b.ord_valid, (5, 2)), ("D", I.pack_delete(2), b.tob_valid, (4, 1)),
+             ("drop", I.pack_delete(2), b.drop_valid, (3, 1)), ("ignored", I.pack_other(ord("S")), b.ign_valid, (3, 1))]
     seen = {}
     for i, (name, m, sig, want) in enumerate(kinds):
         t = {}
@@ -693,7 +694,7 @@ async def test_book_cycles(dut):
         await env.send_frame(I.build_frame([m], cfg, 1 + i))
         await w
         seen[name] = (t["out"] - t["acc"], t["rdy"] - t["acc"])
-        assert seen[name] == (want, want), f"{name}: (result, next accept) = {seen[name]} cycles, expected {want}"
+        assert seen[name] == want, f"{name}: (result, next accept) = {seen[name]} cycles, expected {want}"
     await env.drain()
     env.check()
     assert len(env.orders) == 1
@@ -1003,7 +1004,7 @@ async def test_ouch_fields(dut):
 @cocotb.test()
 async def test_order_queue(dut):
     """Orders decided while a frame is on the wire: back-to-back frames without an idle beat, and, when one symbol fires
-    every 8 cycles for long enough, an overflow that is counted while every frame that leaves is still whole."""
+    every 7.4 cycles (an Add and a Delete at line rate) for long enough, an overflow that is counted while every frame that leaves is still whole."""
     env = Env(dut)
     await env.start()
     cfg = env.cfg
@@ -1025,7 +1026,7 @@ async def test_order_queue(dut):
         seq += len(ms)
     await env.drain()
     ovf, sent = int(dut.cnt_ovf.value), len(env.orders)
-    dut._log.info(f"{n} orders decided at 1 per 8 cycles or slower: {sent} sent, {ovf} counted as overflow")
+    dut._log.info(f"{n} orders decided at 1 per 7.4 cycles: {sent} sent, {ovf} counted as overflow")
     assert int(dut.cnt_ord.value) == n == sent + ovf and ovf > 0
     assert int(dut.lat_cnt.value) == sent
     assert [parse_ouch(o)["token"][6:] for o in env.orders] == [b"%08X" % (i + 1) for i in range(sent)]
@@ -1144,13 +1145,14 @@ async def test_latency(dut):
 
 @cocotb.test()
 async def test_burst_and_overflow(dut):
-    """A burst the book cannot retire as fast as it arrives: the message FIFO absorbs it
-    (up to 64 deep).  Past that, messages are dropped and COUNTED, never silently lost."""
+    """With one clock the wire cannot overload the book: not even 2,000 of the shortest blocks back to back wait in
+    the message FIFO.  With a core clock too slow for that, the 64-deep FIFO fills and what does not fit is COUNTED,
+    never silently lost."""
     env = Env(dut)
     await env.start()
     cfg = env.cfg
     rng = random.Random(5)
-    # 35 Adds in one frame (38 bytes each) arrive in ~4.75 clocks/msg; the book retires one per 4
+    # 35 Adds in one frame (38 bytes each)
     msgs = [add(r, rng.choice((I.SIDE_B, I.SIDE_S)), rng.randint(1, 900), rng.randrange(4),
                 rng.randint(0, 40), cfg) for r in range(1, 36)]
     f = I.build_frame(msgs, cfg, 1)
@@ -1167,15 +1169,15 @@ async def test_burst_and_overflow(dut):
     w.cancel()
     env.check()
     dut._log.info(f"35-message frame: peak message-FIFO depth {peak[0]}")
-    assert len(env.tobs) == 35
-    # Overload on purpose.  Shortest block = 14 bytes (1.75 beats) but the book needs 3 cycles even
-    # for an ignored message, so a full-size frame of them outruns it and the 64-deep FIFO fills.
-    # (With a separate core clock the core is slowed to 125 MHz so the same thing happens across
-    # the clock-domain crossing: the async FIFO must count, not corrupt.)
+    assert len(env.tobs) == 35 and (ASYNC or peak[0] == 0)
+    # Shortest block = 14 bytes (1.75 beats = 11.2 ns).  A separate core clock is slowed to 50 MHz to overload the
+    # book across the clock-domain crossing: the async FIFO must count, not corrupt.
     if ASYNC:
-        await env.set_core_clock(8000, 900)
+        await env.set_core_clock(20000, 900)
     await env.start(cfg)
     n_sent = 0
+    peak[0] = 0
+    w = cocotb.start_soon(watch())
     for k in range(20):
         ms = [I.pack_other(ord("S")) for _ in range(100)]
         f = I.build_frame(ms, cfg, 1 + n_sent)
@@ -1183,11 +1185,149 @@ async def test_burst_and_overflow(dut):
         await env.send_frame(f, gap=0, flow_ctl=False)
         n_sent += len(ms)
     await env.drain()
+    w.cancel()
     ovf, ign, msgs = int(dut.cnt_ovf.value), int(dut.cnt_ign.value), int(dut.cnt_msg.value)
     dut._log.info(f"sustained overload: {n_sent} messages sent, framed {msgs}, ignored by the book {ign}, "
-                  f"overflow events counted {ovf}")
-    assert msgs == n_sent and ovf > 0, "expected overflow under sustained overload"
+                  f"overflow events counted {ovf}, peak FIFO depth {peak[0]}")
+    assert msgs == n_sent
+    if ASYNC:
+        assert ovf > 0, "expected overflow under sustained overload"
+    else:
+        assert ovf == 0 and peak[0] == 0, "the book fell behind the wire"
     assert ign + ovf == msgs, "every message is either processed or counted as overflow"
+
+
+def pct(v, p):
+    """Nearest-rank percentile of a list."""
+    v = sorted(v)
+    return v[max(0, -(-len(v) * p // 100) - 1)]
+
+
+def burst_mixes(cfg):
+    """name -> (config, messages), at least 1,000 messages each."""
+    S, B = I.SIDE_S, I.SIDE_B
+    out = {}
+    # A plausible market: 60 % Adds, the rest executes, cancels, deletes and replaces, asks above the threshold.  Every
+    # 24th message is an ask at the threshold or a replace that moves one there: it fires, and the next message undoes it.
+    rng = random.Random(41)
+    ms, live, ref, n_fire = [], {}, 0, 0
+    while len(ms) < 1200:
+        if len(ms) % 24 == 22:
+            ref += 1
+            sym = n_fire % 4
+            if n_fire % 3 == 2:                                    # an earlier ask, moved to the threshold
+                ms[-1] = add(ref, S, 50, sym, 50, cfg)
+                ref += 1
+                ms.append(I.pack_replace(ref - 1, ref, 50, px(cfg, 25)))
+            else:
+                ms.append(add(ref, S, 50, sym, 25, cfg))
+            ms.append(I.pack_delete(ref))
+            n_fire += 1
+            continue
+        k = rng.random()
+        if k < 0.6 or len(live) < 8:
+            ref += 1
+            side = rng.choice((S, B))
+            live[ref] = side
+            ms.append(add(ref, side, rng.randint(1, 900), rng.randrange(4), rng.randint(30, 60) if side == S else rng.randint(0, 24), cfg))
+            continue
+        r = rng.choice(list(live))
+        if k < 0.7:
+            ms.append(I.pack_exec(r, rng.randint(1, 300)))
+        elif k < 0.75:
+            ms.append(I.pack_cancel(r, rng.randint(1, 300)))
+        elif k < 0.9:
+            ms.append(I.pack_delete(r))
+            del live[r]
+        else:
+            ref += 1
+            side = live[ref] = live.pop(r)
+            ms.append(I.pack_replace(r, ref, rng.randint(1, 900), px(cfg, rng.randint(30, 60) if side == S else rng.randint(0, 24))))
+    out["market mix"] = (cfg, ms)
+    quiet = I.Cfg(en=0)                                            # orders off: these mixes would trigger too often to send
+    out["same order: add, 3 executes, delete"] = (quiet, [m for _ in range(200) for m in (
+        add(7, S, 100, 1, 20, cfg), I.pack_exec(7, 10), I.pack_exec(7, 10), I.pack_exec(7, 10), I.pack_delete(7))])
+    out["same order: cancels only"] = (quiet, [add(7, S, 5000, 1, 20, cfg)] + [I.pack_cancel(7, 1) for _ in range(1200)])
+    out["dependent random"] = (quiet, test_book.hot_traffic(random.Random(42), quiet, 1500))
+    out["replaces only, same order"] = (quiet, [add(7, S, 100, 1, 20, cfg)] + [I.pack_replace(7, 7, 100 + i, px(cfg, i % 64)) for i in range(1000)])
+    out["replace, then shortest block"] = (quiet, [add(7, S, 100, 1, 20, cfg)] + [m for i in range(600) for m in (
+        I.pack_replace(7, 7, 100 + i, px(cfg, i % 64)), I.pack_other(ord("S")))])
+    out["shortest blocks (12 bytes)"] = (quiet, [I.pack_other(ord("S")) for _ in range(2000)])
+    out["malformed replaces (12 bytes)"] = (quiet, [I.pack_other(ord("U"), 12) for _ in range(2000)])
+    return out
+
+
+@cocotb.test()
+async def test_line_rate_burst(dut):
+    """Bursts of 1,000 to 2,000 messages with s_tvalid high in every cycle (no gap between frames, which is more than 10 Gb/s
+    Ethernet can deliver).  For every message: cycles it waited in front of the book, and cycles from its last byte to the
+    updated top of book.  One clock: nothing ever waits more than the one slot a replace takes, and the wait does not grow."""
+    env = Env(dut)
+    await env.start()
+    report = {}
+    for name, (cfg, msgs) in burst_mixes(env.cfg).items():
+        await env.start(cfg)
+        frames, cur, seq = [], [], 1
+        for m in msgs + [None]:
+            if m is None or 62 + sum(len(x) + 2 for x in cur) + len(m) + 2 > 1500:
+                frames.append(I.build_frame(cur, cfg, seq))
+                seq += len(cur)
+                cur = []
+            cur.append(m)
+        acc, tob_t, depth = [], [], [0]
+        clk = dut.clk_core if ASYNC else dut.clk
+
+        async def watch():
+            while True:
+                await RisingEdge(clk)
+                if int(dut.u_book.accept.value):
+                    acc.append(now_ps())
+                if int(dut.tap_tob_valid.value):
+                    tob_t.append(now_ps())
+                depth[0] = max(depth[0], int(dut.dbg_msgq_count.value))
+        w = cocotb.start_soon(watch())
+        for f in frames:
+            await env.send_frame(f, gap=0, flow_ctl=False)
+        await env.drain()
+        w.cancel()
+        env.check()                                               # every result, bit-exact, and no overflow
+        bt = env.frame_beats
+        flat = [t for b in bt for t in b]
+        assert flat[-1] - flat[0] == (len(flat) - 1) * PERIOD_PS, "the burst has a gap"
+        n = len(msgs)
+        assert len(acc) == n == len(env.model.emitted)
+        if ASYNC:
+            dut._log.info(f"{name}: {n} messages, no overflow, peak FIFO depth {depth[0]}")
+            assert depth[0] <= 8, f"{name}: queue builds up to {depth[0]}"
+            continue
+        cap = [bt[f][off // 8] for f, off in env.model.emit_pos]  # edge that captured each message's last byte
+        wait = [(a - c) // PERIOD_PS - 1 for a, c in zip(acc, cap)]
+        ref = I.Model(cfg)                                        # which messages update the book
+        upd = []
+        for i, m in enumerate(msgs):
+            k = len(ref.tobs)
+            ref.emitted.append(m)
+            ref._message(m)
+            if len(ref.tobs) > k:
+                upd.append(i)
+        assert len(upd) == len(tob_t)
+        lat = [(t - cap[i]) // PERIOD_PS - 1 for i, t in zip(upd, tob_t)]
+        ttt = [round(x / 2 ** (TS_W - 32) / (PERIOD_PS / 1000)) for x in env.lats]
+        stat = lambda v: dict(min=min(v), p50=pct(v, 50), p99=pct(v, 99), max=max(v)) if v else None
+        quarter = n // 4
+        report[name] = dict(messages=n, frames=len(frames), beats=len(flat), beats_per_message=round(len(flat) / n, 2),
+                            peak_fifo=depth[0], waited=sum(x > 0 for x in wait), wait=stat(wait), wire_to_book=stat(lat),
+                            orders=len(ttt), tick_to_trade=stat(ttt),
+                            wait_first_last_quarter=[max(wait[:quarter]), max(wait[-quarter:])])
+        dut._log.info(f"{name}: {report[name]}")
+        if os.environ.get("BURST_REPORT_ONLY") != "1":
+            assert max(wait) <= 1 and depth[0] <= 1, f"{name}: a message waited {max(wait)} cycles, FIFO depth {depth[0]}"
+            for i, x in enumerate(wait):
+                assert x == 0 or test_book.two_slots(msgs[i - 1]), f"{name}: message {i} waited without a replace in front of it"
+            assert all(x == TTT + wait[i] + test_book.two_slots(msgs[i]) for i, x in zip(upd, lat)), name
+            assert name != "market mix" or (len(ttt) >= 45 and set(ttt) <= {TTT, TTT + 1}), ttt
+    if not ASYNC:
+        _save("line_rate_burst", report)
 
 
 @cocotb.test()
