@@ -49,17 +49,18 @@ Protocol rules and design decisions: [docs/ITCH50.md](docs/ITCH50.md).
 | Line-rate bursts (RTL simulation, 1,000 to 2,000 messages, no idle cycle) | No queue: a message waits 0 cycles, or 1 right behind a replace. Last byte to updated book 4 cycles at the median, 5 at the 99th percentile and at most (market mix; the previous book: 6, 14 and 16, and messages lost in five of the eight mixes). [docs/LATENCY_REPORT.md](docs/LATENCY_REPORT.md) |
 | With a separate core clock (`ASYNC_CORE=1`, 250 MHz) | 9 to 10 cycles = 58 to 64 ns on an idle pipeline, for the clock phases the tests hit. The two crossings and the lost early start cost about 32 to 38 ns. Core clocks slower than the network clock queue messages, so latency there includes waiting (see [docs/PTP_CDC.md](docs/PTP_CDC.md)). |
 | Hardware timestamps | 64-bit RTC (32.32 ns format) in the network domain; every message is stamped when its last byte arrives and the stamp travels with the message into the order. In simulation, the latency the design reports for every order equals the simulator's own timeline, in both clock configurations. |
-| Regression | RTC 5/5, async FIFO 5/5, latency histogram 2/2, book on its own 6/6, pipeline 26/26 in both clock configurations, framer 8/8. Book and pipeline also at 4 symbols and 1,024 orders. Constrained-random traffic checked bit-exactly against the Python model (top of book, drop reasons, order bytes, counters). |
-| Mutation testing | Framer 22/22 non-equivalent bugs caught (23 injected); book and risk gate 122/122, its forwarding paths and cached levels 122/122 (123 injected); table sizes and widths 13/13; latency histogram 30/30 (31 injected); OUCH transmitter and early start 35/35; timestamp, clock and CDC additions 47/47 (48 injected). Each equivalent mutant is explained in the script. |
+| Regression | RTC 5/5, async FIFO 5/5, one-clock FIFO 1/1, latency histogram 2/2, book on its own 6/6, pipeline 26/26 in both clock configurations, framer 8/8. Book and pipeline also at 4 symbols and 1,024 orders. Constrained-random traffic checked bit-exactly against the Python model (top of book, drop reasons, order bytes, counters). |
+| Mutation testing | Framer 22/22 non-equivalent bugs caught (23 injected); book and risk gate 122/122, its forwarding paths and cached levels 122/122 (123 injected); table sizes and widths 13/13; latency histogram 30/30 (31 injected); OUCH transmitter and early start 35/35; timestamp, clock and CDC additions 47/47 (48 injected); assertions in the RTL 20/20, where the intended assertion itself has to report the fault. Each equivalent mutant is explained in the script. |
 | Lint | Verilator `-Wall` clean |
-| Vivado timing (post-route, out-of-context, `xc7k70tfbg676-2`, one clock) | WNS +0.227 ns at 200 MHz, **+0.134 ns at 222 MHz**, -0.320 ns at 250 MHz (missed; one run each), +0.629 ns at 156.25 MHz. Placement noise is about ±0.5 ns, so 200 and 222 MHz are met with no real margin. With 4 symbols and 1,024 orders the design had +0.089 / +0.045 / -0.347 ns. Full history, with the change behind each run and the limiting path: [docs/TIMING_LOG.md](docs/TIMING_LOG.md). |
-| Vivado utilisation (156.25 MHz run) | 14,164 LUTs (11,284 logic + 2,880 memory; 34.5 % of the device), 10,366 FF, 11 RAMB36, 1 RAMB18, 0 DSP. Book: 11,158 LUTs (7,442 with 4 symbols and 1,024 orders). |
+| Vivado timing (post-route, out-of-context, `xc7k70tfbg676-2`, one clock) | WNS +0.701 ns at 156.25 MHz, +0.145 ns at 200 MHz, **-0.045 ns at 222 MHz and -0.586 ns at 250 MHz (both missed)**; one run each. Placement noise is about ±0.5 ns: the run before, with almost the same RTL, had +0.227 / +0.134 / -0.320 ns at 200 / 222 / 250 MHz. With 4 symbols and 1,024 orders the design had +0.089 / +0.045 / -0.347 ns. Full history, with the change behind each run and the limiting path: [docs/TIMING_LOG.md](docs/TIMING_LOG.md). |
+| Vivado, two clocks (`ASYNC_CORE=1`, network 156.25 MHz, core 250 MHz) | Crossings clean: all 535 endpoints bounded, 4 bus skews met, no unwaived Critical in `report_cdc`. Network clock +0.980 ns; the core clock misses 250 MHz by 0.521 ns. |
+| Alveo U50 | Build script only (`syn/build_u50.tcl`, 322.27 MHz). The part is not installed here, so there are **no U50 results**. |
+| Vivado utilisation (156.25 MHz run) | 14,072 LUTs (11,192 logic + 2,880 memory; 34.3 % of the device), 10,373 FF, 11 RAMB36, 1 RAMB18, 0 DSP. |
 | Software baseline | C++ port of the same rules, bit-exact with the model: 30.6 M messages/s on one core; about 100 ns from frame to order built (±20 ns; laptop under WSL, not isolated). Measured before the microprice signal and the OUCH message were added. In a later session on the same laptop, running slower, the old build gave 21.4 to 23.0 M and the current one 21.1 to 22.1 M. |
 | Hardware | None. |
 
 Timing is out-of-context: no MAC, no I/O constraints, and no `HD.CLK_SRC`, so clock
-skew is not estimated. The two-clock build has not been run through Vivado and
-`report_cdc` has not been run. The `tns` column in the sweep CSVs is unreliable (always 0.0).
+skew is not estimated. The `tns` column in the sweep CSVs is unreliable (always 0.0).
 
 ## Scope and limitations
 
@@ -88,9 +89,9 @@ rtl/       ITCH 5.0:  mdp_itch_frame  mdp_itch_unit  mdp_itch_book  mdp_itch_top
 model/     itch50.py   ITCH 5.0 / MoldUDP64 golden model, frame builders, generator
            mdp_model.py   ITCH-lite model
 baseline/  cpu_itch50.cpp  gen_itch_vectors.py   C++ software baseline, bit-exact check + benchmark
-tb_itch/   test_framer.py  test_book.py  test_pipeline.py  test_hist.py  test_rtc.py  test_async_fifo.py  mutation_test.py  Makefile
+tb_itch/   test_framer.py  test_book.py  test_pipeline.py  test_hist.py  test_sync_fifo.py  test_rtc.py  test_async_fifo.py  mutation_test.py  Makefile
 tb/        ITCH-lite testbench and mutation test
-syn/       build.tcl  sweep.tcl  sweep_one.tcl  run_sweep_par.bat  cdc.xdc  yosys*.ys  board_template.xdc
+syn/       build.tcl  build_u50.tcl  cdc_check.tcl  sweep.tcl  sweep_one.tcl  run_sweep_par.bat  cdc.xdc  yosys*.ys  board_template.xdc
            runs/<NN-name>/   raw Vivado reports for each logged run
 docs/      ITCH50.md       protocol rules and design decisions (current design)
            PTP_CDC.md      timestamps, clock-domain crossing, what is and is not verified
@@ -117,6 +118,7 @@ make ptp-mutation         # inject bugs into clock / FIFO / timestamp path / CDC
 make itch-mutation        # framer: inject 23 bugs, ~3 min
 make itch-book-mutation   # book: inject 245 bugs, 16 at a time
 make itch-ouch-mutation   # OUCH transmitter and early start: inject 35 bugs
+make itch-inv-mutation    # faults that the assertions in the RTL have to report (20)
 make itch-size-mutation   # table sizes and widths (13 bugs), latency histogram (31)
 make itch-yosys           # open-source resource estimate
 make sim lint mutation    # the same for the earlier ITCH-lite design
@@ -144,6 +146,15 @@ then, from a command prompt, the sweep over clock targets (four runs in parallel
 syn\run_sweep_par.bat 05-short-name
 ```
 
+Second target, the Alveo U50 at 322.265625 MHz (needs the `xcu50` device installed; not run yet):
+
+```tcl
+source build_u50.tcl             ;# results in syn/runs/u50-322
+```
+
+64 bits at that clock carry 20.6 Gb/s: enough for 10G, not for 25G line rate.
+With `ASYNC_CORE 1`, `build.tcl` also checks every clock crossing and prints `RESULT cdc=clean` or what is wrong.
+
 `build.tcl` writes an `info.txt` recording the git commit, top module and settings.
 The sweep reopens the synthesised checkpoint, so run `build.tcl` first; a stale
 checkpoint gives stale numbers. Record each run as a row in
@@ -162,7 +173,7 @@ its closure history is in [docs/TIMING_LOG.md](docs/TIMING_LOG.md).
 
 ## Roadmap
 
-1. **Timing.** 250 MHz is missed by 0.320 ns; the limit is the choice of the new best level in the book's RD stage, mostly routing. Run `report_cdc` and a two-clock Vivado build.
+1. **Timing.** 250 MHz is missed by 0.586 ns (0.521 ns for the core clock of the two-clock build); the limit is the choice of the new best level and size in the book's RD stage, mostly routing. Run the U50 build.
 2. **Hardware.** Integrate a 10G MAC (for example Forencich `verilog-ethernet`) and
    cross clocks with the existing Gray-coded FIFOs. A board needs SFP+ and 10G-capable
    transceivers (Artix-7 GTP cannot do 10G); check that the device is supported by the

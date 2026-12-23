@@ -100,6 +100,10 @@ module mdp_itch_book #(
     output logic         tob_ask_vld,
     output logic [31:0]  tob_ask_px
 );
+`ifdef MDP_CDC_SIM
+    timeunit 1ps;
+    timeprecision 1ps;
+`endif
     localparam int N_SYM  = 1 << SYM_W;
     localparam int N_LVL  = 1 << LVL_W;
     localparam int TAG_W  = 64 - ORD_AW;
@@ -438,13 +442,17 @@ module mdp_itch_book #(
     // ---------------------------------------------- memory writes and the order-table read port
     // One cycle after accept the port fetches the slot of a replace's new reference; in_ready is low then.
     wire [ORD_AW-1:0] ord_raddr   = dx_first ? r_idx2 : in_idx;
+    // Read only when there is something to read.  With a separate core clock in_idx comes straight from the asynchronous FIFO, and
+    // while that is empty it moves with the OTHER clock.  A block RAM whose address changes inside the setup window of an
+    // enabled port may lose stored data, even on a read; with the port disabled the address does not matter.
+    wire              ord_rd_en   = accept || dx_first;
     // Exactly ONE write port and ONE read port (run 02: a separate clear branch cost the block RAM).
     wire              ord_wr_en   = init_busy | w_v;
     wire [ORD_AW-1:0] ord_wr_addr = init_busy ? init_cnt : w_idx;
     wire [OW-1:0]     ord_wr_data = init_busy ? '0       : w_ent;
     initial for (int i = 0; i < (1<<ORD_AW); i++) ord_mem[i] = '0;
     always_ff @(posedge clk) begin
-        ord_q <= ord_mem[ord_raddr];
+        if (ord_rd_en) ord_q <= ord_mem[ord_raddr];
         if (ord_wr_en) ord_mem[ord_wr_addr] <= ord_wr_data;
         l_v   <= w_v && !rst;
         l_idx <= w_idx;
@@ -969,7 +977,34 @@ module mdp_itch_book #(
         end
     end
 
+`ifdef MDP_CDC_SIM
+    // The same aperture as in mdp_sync2, for the one block RAM address that comes from another clock domain.
+    real ck_t_addr = -1.0e12;
+    always @(ord_raddr) ck_t_addr = $realtime;
+    always @(posedge clk)
+        if (!rst && ord_rd_en && ($realtime - ck_t_addr) < 1000.0) $fatal(1, "mdp_itch_book: order table enabled while its address changes");
+`endif
 `ifndef SYNTHESIS
+    // Occupancy bit == (level total != 0), for what is STORED, on every level and not only on the one just written: one level of
+    // all rows per cycle, so the whole book every N_LVL cycles, and the written level in the cycle after the write.
+    // Both sides change at the same edge, so this holds in every cycle once the RAMs are cleared.
+    logic [LVL_W-1:0] ck_lvl, ck_wl;
+    logic             ck_run;
+    always_ff @(posedge clk) begin
+        ck_run <= !rst && !init_busy;
+        ck_lvl <= rst ? '0 : ck_lvl + 1'b1;
+        ck_wl  <= w_lvl;
+    end
+    for (genvar g = 0; g < 2*N_SYM; g++) begin : g_occ
+        always_ff @(posedge clk) if (!rst && ck_run) begin
+            if (mask[g][ck_lvl] !== (g_bank[g].mem[ck_lvl] != '0))
+                $fatal(1, "mdp_itch_book: occupancy bit of side %0d level %0d does not match its total", g, ck_lvl);
+            if (mask[g][ck_wl] !== (g_bank[g].mem[ck_wl] != '0))
+                $fatal(1, "mdp_itch_book: occupancy bit of side %0d level %0d is wrong after a write", g, ck_wl);
+            if (g_bank[g].cmem[ck_lvl][ORD_AW] !== (g_bank[g].cmem[ck_lvl][ORD_AW-1:0] == ORD_AW'(1)))
+                $fatal(1, "mdp_itch_book: order count of side %0d level %0d is inconsistent", g, ck_lvl);
+        end
+    end
     // The caches must equal what the occupancy bits and the level RAM say, checked in the cycle after every write.
     function automatic logic [LVL_W:0] best_of(input logic [N_LVL-1:0] m, input logic side);
         best_of = '0;

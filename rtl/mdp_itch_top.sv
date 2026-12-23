@@ -375,5 +375,13 @@ module mdp_itch_top #(
     // A frame that was started on the bare decision must find its order one cycle later.
     always_ff @(posedge clk)
         if (!rst_n && tx_take && !tx_req_valid) $fatal(1, "mdp_itch_top: frame started without an order");
+    // On one clock the book takes messages faster than the wire can deliver them, so once the RAMs are cleared the message
+    // FIFO never loses one.  With a separate core clock that depends on the clock ratio, and the ORDER FIFO can overflow in
+    // either build (a frame takes 12 cycles): both are counted in cnt_ovf, not asserted.
+    logic ck_rdy;
+    always_ff @(posedge clk) begin
+        ck_rdy <= !rst_n && o_ready;
+        if (ASYNC_CORE == 0 && ck_rdy && !rst_n && mq_ovf) $fatal(1, "mdp_itch_top: message FIFO overflow on one clock");
+    end
 `endif
 endmodule

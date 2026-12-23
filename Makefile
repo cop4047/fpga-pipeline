@@ -15,6 +15,7 @@
 #   make itch-mutation  inject bugs into the framer, check the TB catches them  ~3 min
 #   make itch-book-mutation  same for the book and its forwarding paths (book tests, then pipeline tests), 16 at a time
 #   make itch-size-mutation  table sizes and widths, and the latency histogram
+#   make itch-inv-mutation   faults that the assertions in the RTL (FIFOs, occupancy) must report themselves  ~3 min
 #   make itch-ouch-mutation  same for the OUCH transmitter and the early start
 #   syn/sweep_par.tcl   all clock targets at once (separate Vivado processes)
 #   make itch-yosys     open-source resource ESTIMATE of the ITCH design
@@ -26,7 +27,7 @@
 PART   ?= xc7k70tfbg676-2
 PERIOD ?= 6.4
 
-.PHONY: sim lint mutation sta formal yosys vivado sweep clean itch-sim itch-book itch-hist itch-size-mutation itch-pipe itch-lint itch-mutation itch-book-mutation itch-ouch-mutation itch-yosys \
+.PHONY: sim lint mutation sta formal yosys vivado sweep clean itch-sim itch-book itch-hist itch-size-mutation itch-pipe itch-lint itch-mutation itch-book-mutation itch-ouch-mutation itch-inv-mutation itch-yosys \
         ptp-sim ptp-lint ptp-mutation
 
 sim:
@@ -68,6 +69,7 @@ ptp-lint:
 ptp-sim:
 	$(MAKE) -C tb_itch TOP=rtc SIM_BUILD=sim_build_rtc
 	$(MAKE) -C tb_itch TOP=fifo SIM_BUILD=sim_build_fifo
+	$(MAKE) -C tb_itch TOP=sfifo SIM_BUILD=sim_build_sfifo
 	$(MAKE) -C tb_itch TOP=pipeline ASYNC=0 SIM_BUILD=sim_build_pipeline
 	$(MAKE) -C tb_itch TOP=pipeline ASYNC=1 SIM_BUILD=sim_build_pipeline_async
 
@@ -84,6 +86,13 @@ itch-size-mutation:
 
 itch-ouch-mutation:
 	python3 tb_itch/mutation_test.py --suite ouch -j 16
+
+itch-inv-mutation:
+	python3 tb_itch/mutation_test.py --suite inv-sfifo -j 8
+	python3 tb_itch/mutation_test.py --suite inv-fifo -j 8
+	python3 tb_itch/mutation_test.py --suite inv-book -j 8
+	python3 tb_itch/mutation_test.py --suite inv-pipe -j 8
+	python3 tb_itch/mutation_test.py --suite inv-cdc -j 8
 
 itch-mutation:
 	python3 tb_itch/mutation_test.py

@@ -14,6 +14,7 @@ mutation -- inspect it).
     python3 tb_itch/mutation_test.py --suite ts-framer  timestamp capture in the framer
     python3 tb_itch/mutation_test.py --suite ts-pipe    timestamp path + latency statistics, one clock
     python3 tb_itch/mutation_test.py --suite cdc-pipe   clock-crossing wiring of the whole pipeline (ASYNC=1)
+    python3 tb_itch/mutation_test.py --suite inv-sfifo | inv-fifo | inv-book | inv-pipe | inv-cdc    the assertions in the RTL (see INV_*)
     python3 tb_itch/mutation_test.py -k label-substring
     -k '=label' selects one mutant by its exact label
     -j N runs N mutants at the same time (each works in its own temporary copy)
@@ -506,6 +507,42 @@ SIZE_MUTANTS = [
     (TOP, "clr_n  <= risk_exp_clr;", "clr_n  <= risk_exp_clr & N_SYM'((1 << (N_SYM/2)) - 1);", "exposure of the upper symbols cannot be cleared"),
 ]
 
+# Do the assertions in the RTL work?  Here a failing test is not enough: the fifth field is the message of the assertion that has to
+# report the fault.  Any other failure counts as SURVIVED.
+SFIFO = "mdp_fifo.sv"
+INV_SFIFO_MUTANTS = [
+    (SFIFO, "wire push = wr_en && !full;", "wire push = wr_en;", "write while full overwrites a word", "mdp_fifo: overflow, write accepted"),
+    (SFIFO, "else      wp  <= wp + 1'b1;", "wp  <= wp + 1'b1;", "write pointer passes the read pointer", "mdp_fifo: overflow,"),
+    (SFIFO, "wire pop  = rd_en && !empty;", "wire pop  = rd_en;", "read while empty not blocked", "mdp_fifo: underflow"),
+    (SFIFO, "if (full) ovf <= 1'b1;", "if (full) ovf <= 1'b0;", "dropped write not reported", "mdp_fifo: dropped write"),
+    (SFIFO, "if (full) ovf <= 1'b1;", "if (full) ovf <= !rd_en;", "drop not reported when a read comes with it", "mdp_fifo: dropped write"),
+    (SFIFO, "if (push && (wp[AW-1:0] == rp_n)) head", "if (1'b0) head", "no forward into the head register", "mdp_fifo: head register"),
+    (SFIFO, "rp_p1 <= rp_p1 + 1'b1;", "rp_p1 <= rp_p1 + (AW+1)'(1 + 32'(&rp_p1));", "read pointer skips a word at the wrap", "mdp_fifo: occupancy went"),
+]
+INV_FIFO_MUTANTS = [
+    (ASYNC_FIFO, "do_wr   = wr_en && !wfull;", "do_wr   = wr_en;", "write while full not blocked", "mdp_async_fifo: overflow, write accepted"),
+    (ASYNC_FIFO, "do_rd   = rd_en && !rempty;", "do_rd   = rd_en;", "read while empty not blocked", "mdp_async_fifo: underflow"),
+    (ASYNC_FIFO, "wfull <= (wgray_n ==", "wfull <= (wgray ==", "full one write late", "mdp_async_fifo: overflow"),
+    (ASYNC_FIFO, "rempty  <= (rgray_n ==", "rempty  <= (rgray_r ==", "empty one read late", "mdp_async_fifo: underflow"),
+    (ASYNC_FIFO, "if (wr_en && wfull) wovf <= 1'b1;", "if (1'b0) wovf <= 1'b1;", "dropped write not reported", "mdp_async_fifo: dropped write"),
+    (ASYNC_FIFO, "b2g = (b >> 1) ^ b;", "b2g = (b >> 2) ^ b;", "several pointer bits cross at once", "mdp_async_fifo: more than one bit"),
+]
+INV_BOOK_MUTANTS = [
+    (BOOK, "mask[i][w_lvl] <= lvl_nz;", "mask[i][w_lvl] <= 1'b1;", "occupancy bit never cleared", "does not match its total|is wrong after a write"),
+    (BOOK, "wd = init_busy ? '0 : new_q;", "wd = init_busy ? '0 : ((&w_lvl) ? '0 : new_q);", "total of the top level lost", "does not match its total|is wrong after a write"),
+    (BOOK, "mem[wa]  <= wd;", "mem[wa]  <= wd; if (w_v && w_lvl == LVL_W'(21) && !mask[g][63]) mem[63] <= wd;", "a write also hits an unused level", "does not match its total"),
+    (BOOK, "init_busy | (w_v && w_row[g]);", "w_v && w_row[g];", "totals survive a reset", "does not match its total|is wrong after a write"),
+    (BOOK, "cnt_upd.one = sub ? (c.n == ORD_AW'(2)) :", "cnt_upd.one = sub ? (c.n == ORD_AW'(3)) :", "single-order flag set one order early", "order count"),
+]
+INV_PIPE_MUTANTS = [
+    (BOOK, "assign in_ready = !init_busy && !dx_first;", "assign in_ready = !init_busy && !dx_first && !dx_v && !a_v && !w_v;", "book takes 4 cycles per message",
+     "message FIFO overflow on one clock"),
+]
+
+INV_CDC_MUTANTS = [
+    (BOOK, "ord_rd_en   = accept || dx_first;", "ord_rd_en   = 1'b1;", "order table read while the FIFO word still changes", "order table enabled while its address changes"),
+]
+
 # suite -> (mutants, make arguments of each regression to run until one fails, strict: the pattern must occur exactly once)
 SUITES = {
     "framer": (FRAMER_MUTANTS, [[]], False),
@@ -514,6 +551,11 @@ SUITES = {
     "ouch": (OUCH_MUTANTS, [["TOP=pipeline"]], True),
     "size": (SIZE_MUTANTS, [["TOP=book"], ["TOP=pipeline"]], True),
     "hist": (HIST_MUTANTS, [["TOP=hist"]], True),
+    "inv-sfifo": (INV_SFIFO_MUTANTS, [["TOP=sfifo"]], True),
+    "inv-fifo": (INV_FIFO_MUTANTS, [["TOP=fifo"]], True),
+    "inv-book": (INV_BOOK_MUTANTS, [["TOP=book"]], True),
+    "inv-cdc": (INV_CDC_MUTANTS, [["TOP=pipeline", "ASYNC=1"]], True),
+    "inv-pipe": (INV_PIPE_MUTANTS, [["TOP=pipeline"]], True),
     "rtc": (RTC_MUTANTS, [["TOP=rtc"]], True),
     "fifo": (FIFO_MUTANTS, [["TOP=fifo"]], True),
     "ts-framer": (TS_FRAMER_MUTANTS, [["TOP=frame"]], True),
@@ -525,8 +567,21 @@ SUITES = {
 TIMEOUT_S = int(os.environ.get("MUTATION_TIMEOUT", "1800"))
 
 
-def run(suite, tb):
-    """Regressions of the suite one after the other; the first one with a failing test decides."""
+def run(suite, tb, expect=None):
+    """Regressions of the suite one after the other; the first one with a failing test decides.
+    expect: regular expression for the message of the assertion that has to stop the simulation."""
+    if expect:
+        for args in SUITES[suite][1]:
+            try:
+                out = subprocess.run(["make"] + args, cwd=tb, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=mut_env(),
+                                     timeout=TIMEOUT_S).stdout
+            except subprocess.TimeoutExpired:
+                return None, f"no verdict within {TIMEOUT_S} s"
+            if re.search(r"FATAL:.*(" + expect + ")", out):
+                return (1, 0, 1), ""
+            if not re.search(r"\btest_\w+ (passed|failed)", out):
+                return None, out[-500:]                       # did not build: proves nothing
+        return (1, 1, 0), ""
     total = [0, 0, 0]
     for args in SUITES[suite][1]:
         res, err = run_one(args, tb)
@@ -538,8 +593,12 @@ def run(suite, tb):
     return tuple(total), ""
 
 
+def mut_env():
+    return dict(os.environ, ITCH_SEEDS="1,2", ITCH_FRAMES="800", BOOK_MSGS="4000")
+
+
 def run_one(args, tb):
-    env = dict(os.environ, ITCH_SEEDS="1,2", ITCH_FRAMES="800", BOOK_MSGS="4000")
+    env = mut_env()
     cmd = ["make"] + args
     proc = subprocess.Popen(cmd, cwd=tb, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
                             start_new_session=True)
@@ -578,7 +637,8 @@ def main():
     killed, survived, broken = [], [], 0
     jobs = []
     for mut in MUTANTS:
-        fname, old, new, label = mut if len(mut) == 4 else (mut[0], mut[1], None, mut[2])
+        expect = mut[4] if len(mut) == 5 else None
+        fname, old, new, label = mut[:4] if len(mut) >= 4 else (mut[0], mut[1], None, mut[2])
         if (a.k[1:] != label) if a.k.startswith("=") else (a.k not in label):
             continue
         src = backup[fname]
@@ -590,22 +650,22 @@ def main():
             continue
         for o, n in pairs:
             src = src.replace(o, n, 1)
-        jobs.append((label, fname, src))
+        jobs.append((label, fname, src, expect))
 
     # The unmutated design has to pass under exactly these conditions, otherwise "a test failed" proves nothing.
     BASELINE = "unmutated design"
-    jobs.insert(0, (BASELINE, "mdp_fifo.sv", backup["mdp_fifo.sv"]))
+    jobs.insert(0, (BASELINE, "mdp_fifo.sv", backup["mdp_fifo.sv"], None))
 
     def one(job):
         """Build and run one mutant in its own copy of rtl/, model/ and tb_itch/; the repository is never modified."""
-        label, fname, text = job
+        label, fname, text, expect = job
         with tempfile.TemporaryDirectory(prefix="mut_") as d:
             for sub in ("rtl", "model", "tb_itch"):
                 shutil.copytree(os.path.join(ROOT, sub), os.path.join(d, sub),
                                 ignore=shutil.ignore_patterns("sim_build*", "__pycache__", "results.xml"))
             with open(os.path.join(d, "rtl", fname), "w") as f:
                 f.write(text)
-            return label, run(a.suite, os.path.join(d, "tb_itch"))
+            return label, run(a.suite, os.path.join(d, "tb_itch"), expect)
 
     with ThreadPoolExecutor(max_workers=max(1, a.j)) as pool:
         for fut in as_completed([pool.submit(one, j) for j in jobs]):

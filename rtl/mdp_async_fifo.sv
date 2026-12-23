@@ -95,4 +95,32 @@ module mdp_async_fifo #(
     end
     assign rd_data = mem[rbin[AW-1:0]];
     assign rcount  = g2b(wgray_r) - rbin;
+
+`ifndef SYNTHESIS
+    // Only a simulation can look at both pointers at once.  The flags are allowed to be late, never optimistic: what
+    // is really stored (wbin - rbin) decides whether a write or a read was legal.
+    logic        ck_wv, ck_rv, ck_lost;
+    logic [AW:0] ck_wg, ck_rg;
+    wire  [AW:0] ck_occ = wbin - rbin;
+    wire  [AW:0] ck_wx = wgray ^ ck_wg, ck_rx = rgray_r ^ ck_rg;       // bits that changed ($onehot0 of an expression is wrong in Icarus 12)
+    always_ff @(posedge wclk) begin
+        ck_wv   <= !wrst && !rrst;
+        ck_wg   <= wgray;
+        ck_lost <= wr_en && !do_wr;
+        if (!wrst && !rrst && ck_wv) begin
+            if (ck_occ > (AW+1)'(1 << AW))             $fatal(1, "mdp_async_fifo: overflow, unread words overwritten");
+            if (do_wr && ck_occ == (AW+1)'(1 << AW))   $fatal(1, "mdp_async_fifo: overflow, write accepted while full");
+            if (wovf !== ck_lost)                      $fatal(1, "mdp_async_fifo: dropped write not reported, or reported without a drop");
+            if ((ck_wx & (ck_wx - 1'b1)) != '0)            $fatal(1, "mdp_async_fifo: more than one bit of the write pointer crosses at once");
+        end
+    end
+    always_ff @(posedge rclk) begin
+        ck_rv <= !wrst && !rrst;
+        ck_rg <= rgray_r;
+        if (!wrst && !rrst && ck_rv) begin
+            if (do_rd && ck_occ == '0)                 $fatal(1, "mdp_async_fifo: underflow, read accepted while empty");
+            if ((ck_rx & (ck_rx - 1'b1)) != '0)          $fatal(1, "mdp_async_fifo: more than one bit of the read pointer crosses at once");
+        end
+    end
+`endif
 endmodule

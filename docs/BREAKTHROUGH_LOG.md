@@ -343,3 +343,58 @@ Four times the orders and twice the symbols at the same cycle count and without 
 - After reset the design needs 4,096 cycles (26 us) to clear the order table, four times as long as before.
 - No independent `agy` review, as instructed. The two-clock build was simulated but not run through Vivado.
 - Orders can still be lost at the transmitter (35 of 120 in `test_order_queue`, counted): backlog item 8.
+
+## Item 6 (2026-12-23): assertions, clock crossings that are really constrained, a second target
+
+| | Before (`6fdf17d`) | After |
+|---|---|---|
+| Bound on the Gray pointers, two clocks [Vivado] | **none** (overridden, see below) | 4.0 ns delay and 4.0 ns skew on every bit; worst skew slack +3.467 ns |
+| Crossing endpoints without a constraint of their own [Vivado] | all | 0 of 535 |
+| `report_cdc`, Critical [Vivado] | 132 endpoints, **one real fault** | 0, one waiver that is checked against the netlist |
+| Two-clock build, WNS network / core clock (6.4 / 4.0 ns) [Vivado] | not run | +0.980 / **-0.521** ns |
+| One clock, WNS at 156 / 200 / 222 / 250 MHz [Vivado] | +0.629 / +0.227 / +0.134 / -0.320 ns | +0.701 / +0.145 / **-0.045** / -0.586 ns |
+| LUT / FF, one clock [Vivado, 6.4 ns] | 14,164 / 10,366 | 14,072 / 10,373 |
+| Tick-to-trade, one clock / core at 250 MHz [sim] | 4 cycles / 57.6 to 64.0 ns | the same |
+| Alveo U50 | - | script only, **no result**: the part is not installed |
+
+### Target
+Invariants checked in every cycle of every test, clock crossings signed off by the tool, and a second target for an Alveo grant.
+
+### Falsify: what stands in the way
+1. **"Zero FIFO overflow" is false.** The order FIFO overflows by design until item 8, and `test_order_queue` shows it.
+2. **`set_clock_groups` beats `set_max_delay`** (UG903, exception priority). `cdc.xdc` had both, so its pointer bounds did nothing. Vivado reported the
+   path as "Asynchronous Clock Groups", without requirement or slack.
+3. **Names lie after synthesis.** The top Gray bit equals the top binary bit, so Vivado merges the two flops, and `wgray_reg*` misses one bit per pointer.
+4. **A block RAM address from another clock.** The word of the message FIFO addresses the order table directly. While that FIFO is empty, its
+   output changes with the network clock, and the read port was always enabled (`ENBWREN` tied to 1). AMD warns that an address which violates setup on an enabled port can
+   corrupt the stored data, even without a write (DS189, footnote; UG573 for UltraScale). RTL simulation cannot show it.
+5. **322.265625 MHz is not "25G" for this design.** 64 bits at that clock are 20.6 Gb/s; 25G needs 390.625 MHz or a wider bus.
+
+### Disprove: what was built
+- **Assertions** (simulation only, no hardware). FIFOs: no write accepted when full, no read when empty, every drop reported once, one pointer bit per clock, all against an
+  occupancy that the flags do not see. Message FIFO on one clock: never overflows. Book: occupancy bit == (level total != 0) for *stored* data, on the written level and, one level per
+  cycle, on all of them. They are immediate assertions, because Icarus has no concurrent SVA.
+- **Order table read only when a message is accepted** (`ord_rd_en`). The word is stable by then, so it costs no cycle.
+- **`cdc.xdc`**: no clock group, so a forgotten crossing appears as a timed path. Bounds plus `set_bus_skew`; sources traced back from the synchroniser; the build stops if a cell is missing.
+- **`cdc_check.tcl`** after routing: every crossing bounded, skews met, RAM enable present, no unwaived Critical.
+- **`build_u50.tcl`** sets part, clock and folder and uses the same flow. It stops with a clear message if the part is missing, and a dry run on another part is labelled as such.
+
+### Evidence
+- [sim] All suites pass on the committed RTL: pipeline 26 with one clock and 26 with two, book 6, framer 8, histogram 2, RTC 5, async FIFO 5, one-clock FIFO 1 (new), older design 10. Book and pipeline also at `SYM_W=2 ORD_AW=10`.
+- **Assertion suite (new): 20 of 20.** A mutant counts only if the intended assertion reports it. The always-enabled RAM is caught by the aperture model (`MDP_CDC_SIM`).
+- Every other mutation suite re-run: book and risk 122/122, forwarding 122 of 123 (1 equivalent), sizes 13/13, histogram 30 of 31 (1 equivalent), OUCH 35/35, timestamps in the pipeline 16 of 17 (1 equivalent),
+  framer 22 of 23 (1 equivalent), clock wiring 5/5, async FIFO 13/13, RTC 8/8, timestamps in the framer 5/5.
+- **The checks were checked.** `cdc_check.tcl` fails on the netlist from before the RAM fix (enable missing, 1 kind of Critical) and passes on run 20. Its first version counted 0 Criticals
+  on both, because it parsed the wrong report. The first Gray assertion raised false alarms: `$onehot0` of an expression is wrong in Icarus 12.
+- `build_u50.tcl`: the missing-part message was seen, and the whole flow ran on xc7k70t at 3.103 ns (-1.261 ns, as expected not met; it says nothing about the U50).
+- Verilator `-Wall`: clean in both clock configurations.
+
+### Limits of the claim
+- **No U50 number exists.** The script has never seen the part. Pins, shell and transceivers are not covered.
+- **The two-clock core misses 250 MHz** by 0.521 ns, in the book, not in the crossings. Item 10 has to settle the clock.
+- **222 MHz is not met any more** (-0.045 ns; +0.134 before). The new enable is not on the worst paths and the difference is inside the +/-0.5 ns noise, but the number is what it is.
+- The RAM fault was found by analysis. It was never observed, since there is no hardware; the model only checks the rule.
+- The reports of run 20 were written by the first `cdc_check.tcl`; the corrected one was run on the same routed design.
+- `cfg_*` and the counters still cross without synchronisers. They are ports here, so nothing times them; whoever connects them to registers has to constrain them.
+- The assertions hold for the traffic that was simulated. They are not a formal proof.
+- No `agy` review, as instructed.

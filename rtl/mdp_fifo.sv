@@ -61,4 +61,30 @@ module mdp_fifo #(
             end
         end
     end
+
+`ifndef SYNTHESIS
+    // Overflow and underflow: a write while full and a read while empty must leave the pointers and the stored words alone,
+    // and a dropped write must be reported, exactly once.  (A drop itself is legal here; whoever must not drop asserts that.)
+    int           ck_occ;                    // counted independently of the pointers
+    logic         ck_v, ck_drop, ck_pop, ck_push;
+    logic [AW:0]  ck_cnt;
+    always_ff @(posedge clk) begin
+        ck_v    <= !rst;
+        ck_drop <= wr_en && (ck_occ == (1 << AW));
+        ck_push <= wr_en && (ck_occ != (1 << AW));
+        ck_pop  <= rd_en && (ck_occ != 0);
+        ck_cnt  <= count;
+        if (!rst && ck_v) begin
+            if (push && ck_occ == (1 << AW)) $fatal(1, "mdp_fifo: overflow, write accepted while full");
+            if (pop  && ck_occ == 0)         $fatal(1, "mdp_fifo: underflow, read accepted while empty");
+            if (count > (AW+1)'(1 << AW)) $fatal(1, "mdp_fifo: overflow, %0d words in %0d places", count, 1 << AW);
+            if (count !== ck_cnt + (AW+1)'(ck_push) - (AW+1)'(ck_pop)) $fatal(1, "mdp_fifo: occupancy went from %0d to %0d", ck_cnt, count);
+            if (ovf !== ck_drop) $fatal(1, "mdp_fifo: dropped write not reported, or reported without a drop");
+            if (!empty && rd_data !== mem[rp[AW-1:0]]) $fatal(1, "mdp_fifo: head register is not the oldest word");
+        end
+    end
+    always_ff @(posedge clk)
+        if (rst) ck_occ <= 0;
+        else     ck_occ <= ck_occ + 32'(wr_en && (ck_occ != (1 << AW))) - 32'(rd_en && (ck_occ != 0));
+`endif
 endmodule

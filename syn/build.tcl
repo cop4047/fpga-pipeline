@@ -5,22 +5,21 @@
 #       source build.tcl                 ;# ITCH 5.0 design (mdp_itch_top), results in syn/out_itch
 #       set TOP mdp_top; source build.tcl  ;# the older ITCH-lite design, results in syn/out
 #       set ASYNC_CORE 1; source build.tcl ;# two-clock build: book on clk_core, Gray-coded async FIFOs,
-#                                          ;# results in syn/out_itch_async (see syn/cdc.xdc; UNTESTED in Vivado)
+#                                          ;# results in syn/out_itch_async (constraints: syn/cdc.xdc, checked by syn/cdc_check.tcl)
 #       set CORE_PERIOD 4.0                ;# core clock period for the two-clock build (default 4.0 ns)
+#       source build_u50.tcl               ;# second target: Alveo U50, 322.265625 MHz (sets PART, PERIOD and RUN, then sources this file)
 #   Batch:
 #       vivado -mode batch -source syn/build.tcl -tclargs <part> <clk_period_ns>
 #   e.g.   vivado -mode batch -source syn/build.tcl -tclargs xc7k70tfbg676-2 6.4
 #
 # Defaults: xc7k70tfbg676-2 (a Kintex-7 that the free Vivado edition supports),
 # 6.4 ns (156.25 MHz, the 10G / 64-bit datapath clock).
-# NOTE: written without access to Vivado -- run it once, fix anything version
-# specific, and keep the working version in git.
-#
 # Outputs go to syn/out/: timing_summary.rpt, worst_paths.rpt,
 # utilization.rpt, utilization_flat.rpt, methodology.rpt, <top>_routed.dcp.
 
-set part   [expr {[info exists argv] && [llength $argv] > 0 ? [lindex $argv 0] : "xc7k70tfbg676-2"}]
-set period [expr {[info exists argv] && [llength $argv] > 1 ? [lindex $argv 1] : 6.4}]
+# PART and PERIOD, if set before sourcing, take precedence over the batch arguments
+set part   [expr {[info exists PART] ? $PART : [info exists argv] && [llength $argv] > 0 ? [lindex $argv 0] : "xc7k70tfbg676-2"}]
+set period [expr {[info exists PERIOD] ? $PERIOD : [info exists argv] && [llength $argv] > 1 ? [lindex $argv 1] : 6.4}]
 
 # which design: set TOP before sourcing (default mdp_itch_top)
 if {![info exists TOP]} { set TOP mdp_itch_top }
@@ -65,10 +64,11 @@ if {$ASYNC_CORE} {
 }
 close $fh
 read_xdc $xdc
-if {$ASYNC_CORE} { read_xdc [file join $root syn cdc.xdc] }
 
 set generics [expr {$ASYNC_CORE ? "-generic ASYNC_CORE=1" : ""}]
 synth_design -top $TOP -part $part -mode out_of_context -flatten_hierarchy rebuilt {*}$generics
+# after synthesis: the constraints name flops of the netlist, and stop the build if one does not exist
+if {$ASYNC_CORE && $TOP eq "mdp_itch_top"} { read_xdc -unmanaged [file join $root syn cdc.xdc] }
 write_checkpoint -force [file join $out ${TOP}_synth.dcp]
 report_utilization -file [file join $out utilization_synth.rpt]
 
@@ -86,5 +86,9 @@ write_checkpoint -force [file join $out ${TOP}_routed.dcp]
 
 set wns [get_property SLACK [get_timing_paths -max_paths 1 -setup]]
 puts "RESULT top=$TOP part=$part period_ns=$period WNS_ns=$wns"
+if {$ASYNC_CORE && $TOP eq "mdp_itch_top"} {
+    source [file join $root syn cdc_check.tcl]
+    puts "RESULT cdc=[expr {$cdc_ok ? {clean} : {NOT CLEAN, see cdc.rpt, bus_skew.rpt and the CDC lines above}}]"
+}
 # forget the settings so the next build starts from the defaults (a leftover ASYNC_CORE=1 once made a one-clock run a two-clock one)
-unset -nocomplain RUN ASYNC_CORE CORE_PERIOD TOP
+unset -nocomplain RUN ASYNC_CORE CORE_PERIOD TOP PART PERIOD

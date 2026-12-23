@@ -5,6 +5,7 @@
 #                              the same tests with an unrelated core clock and Gray-coded async FIFOs
 #   make TOP=book              mdp_itch_book alone, one message offered per cycle (hazards, throughput)
 #   make TOP=fifo              mdp_async_fifo unit tests (two independent clocks, CDC-aware sim model)
+#   make TOP=sfifo             mdp_fifo unit test (one clock)
 #   make TOP=hist              mdp_lat_hist unit tests (one event per cycle, against a Python histogram)
 #   make TOP=pipeline SYM_W=2 ORD_AW=10    another size (4 symbols, 1,024 orders); also for TOP=book
 #   make TOP=rtc               mdp_ptp_rtc unit tests (cycle-exact against a Python model)
@@ -28,6 +29,9 @@ COCOTB_TEST_MODULES = test_book
 else ifeq ($(TOP),fifo)
 COCOTB_TOPLEVEL     = mdp_async_fifo
 COCOTB_TEST_MODULES = test_async_fifo
+else ifeq ($(TOP),sfifo)
+COCOTB_TOPLEVEL     = mdp_fifo
+COCOTB_TEST_MODULES = test_sync_fifo
 else ifeq ($(TOP),hist)
 COCOTB_TOPLEVEL     = mdp_lat_hist
 COCOTB_TEST_MODULES = test_hist
@@ -57,6 +61,9 @@ endif
 ifeq ($(TOP),fifo)
 VERILOG_SOURCES = $(RTL_DIR)/mdp_sync2.sv $(RTL_DIR)/mdp_async_fifo.sv
 endif
+ifeq ($(TOP),sfifo)
+VERILOG_SOURCES = $(RTL_DIR)/mdp_fifo.sv
+endif
 ifeq ($(TOP),hist)
 VERILOG_SOURCES = $(RTL_DIR)/mdp_lat_hist.sv
 endif
@@ -75,6 +82,9 @@ endif
 # CDC-aware synchroniser model: bits changing inside the sampling aperture resolve at random
 ifneq ($(filter 1,$(ASYNC)),)
 COMPILE_ARGS += -DMDP_CDC_SIM
+endif
+ifeq ($(TOP),sfifo)
+COMPILE_ARGS += -Pmdp_fifo.W=16 -Pmdp_fifo.AW=3
 endif
 ifeq ($(TOP),fifo)
 COMPILE_ARGS += -DMDP_CDC_SIM -Pmdp_async_fifo.W=16 -Pmdp_async_fifo.AW=3

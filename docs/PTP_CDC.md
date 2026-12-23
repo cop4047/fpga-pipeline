@@ -2,7 +2,7 @@
 
 This is the part of the design that lets latency be **measured by the hardware itself** and
 that lets the book run on a clock unrelated to the network clock. Everything below is
-verified in simulation; none of it has been through Vivado timing or CDC analysis or run on
+verified in simulation; the crossings have also been constrained and checked in Vivado (section 4). Nothing has run on
 a board (see *What is not verified*).
 
 ## 1. What was added
@@ -103,6 +103,30 @@ Choices that matter:
   meant to be changed/read while traffic is stopped. A real design would write them through a
   handshake.
 
+### Constraints (`syn/cdc.xdc`, checked by `syn/cdc_check.tcl`)
+
+| Crossing | Constraint | Why |
+|---|---|---|
+| Gray pointers (4 buses) | `set_max_delay -datapath_only` and `set_bus_skew`, both the shorter clock period | two bits of a pointer must not arrive in the wrong order |
+| FIFO word, LUTRAM to the reading side | `set_max_delay -datapath_only`, two reader periods | the word is used three reader edges after its pointer can first be seen |
+| `risk_kill`, `risk_exp_clr` | `set_max_delay -datapath_only`, one core period | independent single bits |
+| `rst` | false path to the `PRE` pins of `mdp_rst_sync` | asynchronous assert |
+
+Three faults were found when this was first run in Vivado, none of them visible in RTL simulation:
+
+1. **The pointers had no bound at all.** The old file also had `set_clock_groups -asynchronous`, which takes precedence over
+   `set_max_delay`. Vivado reported the pointer path as "Asynchronous Clock Groups", with no requirement and no slack. The clock group is gone,
+   so a crossing that nobody listed now shows up as an ordinary timed path.
+2. **A name pattern missed the top bit of every pointer.** The top bit of a Gray code equals the top bit of the binary pointer, so
+   Vivado keeps one flop (`wbin_reg[6]`), and `wgray_reg*` does not match it. The sources are now traced back from the synchroniser.
+3. **The order table could be corrupted.** The FIFO word addresses that block RAM directly, and the read port was always enabled. While the
+   FIFO is empty its output moves with the *other* clock, and a block RAM whose address violates setup on an enabled port may lose
+   stored data, even on a read ([DS189](https://docs.amd.com/r/en-US/ds189-spartan-7-data-sheet/Block-RAM-and-FIFO-Switching-Characteristics)).
+   The port is now enabled only when a message is accepted (`ord_rd_en`), at no cost in latency. With `MDP_CDC_SIM` the simulation checks it.
+
+`cdc_check.tcl` runs after routing. It fails if a crossing has no `-datapath_only` bound or negative slack, a bus skew is violated, the block
+RAM enable is missing, or `report_cdc` has a Critical entry other than the one waived there (CDC-13, the address of point 3).
+
 ## 5. Verification
 
 | Test | What it proves |
@@ -148,9 +172,9 @@ The Yosys figures are estimates and the LUT difference between builds is optimis
 
 ## 7. What is not verified
 
-* **No Vivado run of this version.** Timing of the clock, the FIFOs and the extra stamp bits is
-  unknown; `syn/cdc.xdc` and the `ASYNC_CORE` option of `syn/build.tcl` were written without Vivado
-  and must be run once and corrected (`report_cdc`, `report_clock_interaction`).
+* **The two-clock build does not meet a 250 MHz core clock.** Vivado run 20 (post-route, out-of-context, xc7k70t-2, network clock 6.4 ns): the
+  crossings are clean, the network clock has +0.980 ns, the core clock at 4.0 ns has **-0.521 ns**. The simulated figures with a 250 MHz core are
+  therefore not backed by timing. Final sign-off is backlog item 10.
 * **Metastability is modelled, not physical.** The aperture model checks the *logic* of the
   crossing. It cannot show that a 2-flop synchroniser has enough MTBF at the real clock rates.
 * **Two real CDC bugs are invisible in RTL simulation:** a 1-flop instead of a 2-flop

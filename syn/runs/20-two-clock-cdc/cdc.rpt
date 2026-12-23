@@ -1,0 +1,437 @@
+Copyright 1986-2022 Xilinx, Inc. All Rights Reserved. Copyright 2022-2026 Advanced Micro Devices, Inc. All Rights Reserved.
+---------------------------------------------------------------------------------------------------------------------------------------------
+| Tool Version : Vivado v.2026.1 (win64) Build 6511674 Tue Jun 16 11:02:23 MDT 2026
+| Date         : Wed Dec 23 12:44:46 2026
+| Host         : A-Laptop running 64-bit major release  (build 9200)
+| Command      : report_cdc -details -file C:/Users/alros/Documents/Projects/FPGA-Project/fpga-pipeline/syn/runs/20-two-clock-cdc/cdc.rpt
+| Design       : mdp_itch_top
+| Device       : 7k70t-fbg676
+| Speed File   : -2  PRODUCTION 1.12 2017-02-17
+| Design State : Routed
+---------------------------------------------------------------------------------------------------------------------------------------------
+
+CDC Report
+
+ID      Severity  Count  Description
+------  --------  -----  ----------------------------------------------
+CDC-3   Info          5  1-bit synchronized with ASYNC_REG property
+CDC-6   Warning       5  Multi-bit synchronized with ASYNC_REG property
+CDC-15  Warning     372  Clock enable controlled CDC structure detected
+CDC-26  Warning       2  LUTRAM read/write potential collision
+
+ID      Waived Endpoints  
+------  ----------------  
+CDC-13               132  
+
+Source Clock: clk_core
+Destination Clock: clk
+CDC Type: No Common Primary Clock
+
+Row  ID      Severity  Description                                     Depth  Exception                Source (From)                                  Destination (To)
+---  ------  --------  ----------------------------------------------  -----  -----------------------  ---------------------------------------------  -----------------------------------
+  1  CDC-6   Warning   Multi-bit synchronized with ASYNC_REG property      2  Max Delay Datapath Only  g_mq.u_msg_fifo/rgray_r_reg[5:0]/C             g_mq.u_msg_fifo/u_r2w/s1_reg[5:0]/D
+  2  CDC-3   Info      1-bit synchronized with ASYNC_REG property          2  Max Delay Datapath Only  g_mq.u_msg_fifo/rbin_reg[6]/C                  g_mq.u_msg_fifo/u_r2w/s1_reg[6]/D
+  3  CDC-6   Warning   Multi-bit synchronized with ASYNC_REG property      2  Max Delay Datapath Only  g_oq.u_ord_fifo/wgray_reg[2:0]/C               g_oq.u_ord_fifo/u_w2r/s1_reg[2:0]/D
+  4  CDC-3   Info      1-bit synchronized with ASYNC_REG property          2  Max Delay Datapath Only  g_oq.u_ord_fifo/wbin_reg[3]/C                  g_oq.u_ord_fifo/u_w2r/s1_reg[3]/D
+  5  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_66_71/RAMB/CLK     u_lat/o_lat_reg[0]/D
+  6  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_66_71/RAMB/CLK     u_lat/o_lat_reg[1]/D
+  7  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_66_71/RAMB/CLK     u_lat/o_lat_reg[2]/D
+  8  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_66_71/RAMB/CLK     u_lat/o_lat_reg[3]/D
+  9  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[4]/D
+ 10  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[5]/D
+ 11  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[6]/D
+ 12  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[7]/D
+ 13  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[8]/D
+ 14  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[9]/D
+ 15  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[10]/D
+ 16  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[11]/D
+ 17  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[12]/D
+ 18  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[13]/D
+ 19  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[14]/D
+ 20  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[15]/D
+ 21  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[16]/D
+ 22  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[17]/D
+ 23  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[18]/D
+ 24  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[19]/D
+ 25  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[20]/D
+ 26  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[21]/D
+ 27  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[22]/D
+ 28  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[23]/D
+ 29  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[24]/D
+ 30  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[25]/D
+ 31  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[26]/D
+ 32  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[27]/D
+ 33  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[28]/D
+ 34  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[29]/D
+ 35  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[30]/D
+ 36  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[31]/D
+ 37  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[32]/D
+ 38  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[33]/D
+ 39  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[34]/D
+ 40  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[35]/D
+ 41  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[36]/D
+ 42  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[37]/D
+ 43  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[38]/D
+ 44  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_84_89/RAMA/CLK     u_lat/o_lat_reg[39]/D
+ 45  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_30_35/RAMB/CLK     u_tx/o_px_reg[0]/D
+ 46  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_30_35/RAMB_D1/CLK  u_tx/o_px_reg[1]/D
+ 47  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_30_35/RAMC/CLK     u_tx/o_px_reg[2]/D
+ 48  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_30_35/RAMC_D1/CLK  u_tx/o_px_reg[3]/D
+ 49  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_36_41/RAMA/CLK     u_tx/o_px_reg[4]/D
+ 50  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_36_41/RAMA_D1/CLK  u_tx/o_px_reg[5]/D
+ 51  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_36_41/RAMB/CLK     u_tx/o_px_reg[6]/D
+ 52  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_36_41/RAMB_D1/CLK  u_tx/o_px_reg[7]/D
+ 53  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_36_41/RAMC/CLK     u_tx/o_px_reg[8]/D
+ 54  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_36_41/RAMC_D1/CLK  u_tx/o_px_reg[9]/D
+ 55  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_42_47/RAMA/CLK     u_tx/o_px_reg[10]/D
+ 56  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_42_47/RAMA_D1/CLK  u_tx/o_px_reg[11]/D
+ 57  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_42_47/RAMB/CLK     u_tx/o_px_reg[12]/D
+ 58  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_42_47/RAMB_D1/CLK  u_tx/o_px_reg[13]/D
+ 59  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_42_47/RAMC/CLK     u_tx/o_px_reg[14]/D
+ 60  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_42_47/RAMC_D1/CLK  u_tx/o_px_reg[15]/D
+ 61  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_48_53/RAMA/CLK     u_tx/o_px_reg[16]/D
+ 62  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_48_53/RAMA_D1/CLK  u_tx/o_px_reg[17]/D
+ 63  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_48_53/RAMB/CLK     u_tx/o_px_reg[18]/D
+ 64  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_48_53/RAMB_D1/CLK  u_tx/o_px_reg[19]/D
+ 65  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_48_53/RAMC/CLK     u_tx/o_px_reg[20]/D
+ 66  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_48_53/RAMC_D1/CLK  u_tx/o_px_reg[21]/D
+ 67  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_54_59/RAMA/CLK     u_tx/o_px_reg[22]/D
+ 68  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_54_59/RAMA_D1/CLK  u_tx/o_px_reg[23]/D
+ 69  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_54_59/RAMB/CLK     u_tx/o_px_reg[24]/D
+ 70  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_54_59/RAMB_D1/CLK  u_tx/o_px_reg[25]/D
+ 71  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_54_59/RAMC/CLK     u_tx/o_px_reg[26]/D
+ 72  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_54_59/RAMC_D1/CLK  u_tx/o_px_reg[27]/D
+ 73  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_60_65/RAMA/CLK     u_tx/o_px_reg[28]/D
+ 74  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_60_65/RAMA_D1/CLK  u_tx/o_px_reg[29]/D
+ 75  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_60_65/RAMB/CLK     u_tx/o_px_reg[30]/D
+ 76  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_60_65/RAMB_D1/CLK  u_tx/o_px_reg[31]/D
+ 77  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_0_5/RAMA/CLK       u_tx/o_qty_reg[0]/D
+ 78  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_0_5/RAMA_D1/CLK    u_tx/o_qty_reg[1]/D
+ 79  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_0_5/RAMB/CLK       u_tx/o_qty_reg[2]/D
+ 80  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_0_5/RAMB_D1/CLK    u_tx/o_qty_reg[3]/D
+ 81  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_0_5/RAMC/CLK       u_tx/o_qty_reg[4]/D
+ 82  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_0_5/RAMC_D1/CLK    u_tx/o_qty_reg[5]/D
+ 83  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_6_11/RAMA/CLK      u_tx/o_qty_reg[6]/D
+ 84  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_6_11/RAMA_D1/CLK   u_tx/o_qty_reg[7]/D
+ 85  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_6_11/RAMB/CLK      u_tx/o_qty_reg[8]/D
+ 86  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_6_11/RAMB_D1/CLK   u_tx/o_qty_reg[9]/D
+ 87  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_6_11/RAMC/CLK      u_tx/o_qty_reg[10]/D
+ 88  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_6_11/RAMC_D1/CLK   u_tx/o_qty_reg[11]/D
+ 89  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_12_17/RAMA/CLK     u_tx/o_qty_reg[12]/D
+ 90  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_12_17/RAMA_D1/CLK  u_tx/o_qty_reg[13]/D
+ 91  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_12_17/RAMB/CLK     u_tx/o_qty_reg[14]/D
+ 92  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_12_17/RAMB_D1/CLK  u_tx/o_qty_reg[15]/D
+ 93  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_12_17/RAMC/CLK     u_tx/o_qty_reg[16]/D
+ 94  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_12_17/RAMC_D1/CLK  u_tx/o_qty_reg[17]/D
+ 95  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_18_23/RAMA/CLK     u_tx/o_qty_reg[18]/D
+ 96  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_18_23/RAMA_D1/CLK  u_tx/o_qty_reg[19]/D
+ 97  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_18_23/RAMB/CLK     u_tx/o_qty_reg[20]/D
+ 98  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_18_23/RAMB_D1/CLK  u_tx/o_qty_reg[21]/D
+ 99  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_18_23/RAMC/CLK     u_tx/o_qty_reg[22]/D
+100  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_18_23/RAMC_D1/CLK  u_tx/o_qty_reg[23]/D
+101  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_24_29/RAMA/CLK     u_tx/o_qty_reg[24]/D
+102  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_24_29/RAMA_D1/CLK  u_tx/o_qty_reg[25]/D
+103  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_24_29/RAMB/CLK     u_tx/o_qty_reg[26]/D
+104  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_24_29/RAMB_D1/CLK  u_tx/o_qty_reg[27]/D
+105  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_24_29/RAMC/CLK     u_tx/o_qty_reg[28]/D
+106  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_24_29/RAMC_D1/CLK  u_tx/o_qty_reg[29]/D
+107  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_30_35/RAMA/CLK     u_tx/o_qty_reg[30]/D
+108  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_30_35/RAMA_D1/CLK  u_tx/o_qty_reg[31]/D
+109  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_60_65/RAMC/CLK     u_tx/o_sym_reg[0]/D
+110  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_60_65/RAMC_D1/CLK  u_tx/o_sym_reg[1]/D
+111  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_oq.u_ord_fifo/mem_reg_0_7_66_71/RAMA/CLK     u_tx/o_sym_reg[2]/D
+
+Source Clock: input port clock
+Destination Clock: clk
+CDC Type: No Common Primary Clock
+
+Row  ID      Severity  Description                            Depth  Exception   Source (From)  Destination (To)
+---  ------  --------  -------------------------------------  -----  ----------  -------------  -----------------------
+  1  CDC-26  Warning   LUTRAM read/write potential collision      0  False Path  rst            g_rst.u_rn/q_reg[0]/PRE
+
+Source Clock: clk
+Destination Clock: clk_core
+CDC Type: No Common Primary Clock
+
+Row  ID      Severity  Description                                     Depth  Exception                Source (From)                                  Destination (To)
+---  ------  --------  ----------------------------------------------  -----  -----------------------  ---------------------------------------------  -----------------------------------
+  1  CDC-6   Warning   Multi-bit synchronized with ASYNC_REG property      2  Max Delay Datapath Only  g_mq.u_msg_fifo/wgray_reg[5:0]/C               g_mq.u_msg_fifo/u_w2r/s1_reg[5:0]/D
+  2  CDC-3   Info      1-bit synchronized with ASYNC_REG property          2  Max Delay Datapath Only  g_mq.u_msg_fifo/wbin_reg[6]/C                  g_mq.u_msg_fifo/u_w2r/s1_reg[6]/D
+  3  CDC-6   Warning   Multi-bit synchronized with ASYNC_REG property      2  Max Delay Datapath Only  g_oq.u_ord_fifo/rgray_r_reg[2:0]/C             g_oq.u_ord_fifo/u_r2w/s1_reg[2:0]/D
+  4  CDC-3   Info      1-bit synchronized with ASYNC_REG property          2  Max Delay Datapath Only  g_oq.u_ord_fifo/rbin_reg[3]/C                  g_oq.u_ord_fifo/u_r2w/s1_reg[3]/D
+  5  CDC-6   Warning   Multi-bit synchronized with ASYNC_REG property      2  Max Delay Datapath Only  clr_n_reg[7:0]/C                               g_risk.u_risk/s1_reg[7:0]/D
+  6  CDC-3   Info      1-bit synchronized with ASYNC_REG property          2  Max Delay Datapath Only  kill_n_reg/C                                   g_risk.u_risk/s1_reg[8]/D
+  7  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_303_305/RAMA/CLK  u_book/dx_u_reg/D
+  8  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_282_284/RAMC/CLK  u_book/px_c_reg[0]/D
+  9  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_282_284/RAMC/CLK  u_book/px_c_reg[1]/D
+ 10  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_282_284/RAMC/CLK  u_book/px_c_reg[2]/D
+ 11  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_282_284/RAMC/CLK  u_book/px_c_reg[3]/D
+ 12  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_282_284/RAMC/CLK  u_book/px_c_reg[4]/D
+ 13  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_282_284/RAMC/CLK  u_book/px_c_reg[5]/D
+ 14  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_282_284/RAMC/CLK  u_book/px_c_reg[6]/D
+ 15  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_282_284/RAMC/CLK  u_book/px_c_reg[7]/D
+ 16  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_282_284/RAMC/CLK  u_book/px_c_reg[8]/D
+ 17  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_282_284/RAMC/CLK  u_book/px_c_reg[9]/D
+ 18  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_282_284/RAMC/CLK  u_book/px_c_reg[10]/D
+ 19  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_282_284/RAMC/CLK  u_book/px_c_reg[11]/D
+ 20  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_282_284/RAMC/CLK  u_book/px_c_reg[12]/D
+ 21  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_282_284/RAMC/CLK  u_book/px_c_reg[13]/D
+ 22  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_282_284/RAMC/CLK  u_book/px_c_reg[14]/D
+ 23  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_282_284/RAMC/CLK  u_book/px_c_reg[15]/D
+ 24  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_282_284/RAMC/CLK  u_book/px_c_reg[16]/D
+ 25  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_282_284/RAMC/CLK  u_book/px_c_reg[17]/D
+ 26  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_282_284/RAMC/CLK  u_book/px_c_reg[18]/D
+ 27  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_282_284/RAMC/CLK  u_book/px_c_reg[19]/D
+ 28  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_282_284/RAMC/CLK  u_book/px_c_reg[20]/D
+ 29  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_282_284/RAMC/CLK  u_book/px_c_reg[21]/D
+ 30  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_282_284/RAMC/CLK  u_book/px_c_reg[22]/D
+ 31  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_21_23/RAMC/CLK    u_book/px_c_reg[23]/D
+ 32  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_282_284/RAMC/CLK  u_book/px_c_reg[24]/D
+ 33  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_282_284/RAMC/CLK  u_book/px_c_reg[25]/D
+ 34  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_282_284/RAMC/CLK  u_book/px_c_reg[26]/D
+ 35  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_33_35/RAMC/CLK    u_book/px_c_reg[27]/D
+ 36  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_282_284/RAMC/CLK  u_book/px_c_reg[28]/D
+ 37  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_36_38/RAMB/CLK    u_book/px_c_reg[29]/D
+ 38  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_282_284/RAMC/CLK  u_book/px_c_reg[30]/D
+ 39  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_30_32/RAMB/CLK    u_book/px_c_reg[31]/D
+ 40  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_288_290/RAMA/CLK  u_book/raw_len_reg[0]/D
+ 41  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_288_290/RAMB/CLK  u_book/raw_len_reg[1]/D
+ 42  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_288_290/RAMC/CLK  u_book/raw_len_reg[2]/D
+ 43  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_291_293/RAMA/CLK  u_book/raw_len_reg[3]/D
+ 44  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_291_293/RAMB/CLK  u_book/raw_len_reg[4]/D
+ 45  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_291_293/RAMC/CLK  u_book/raw_len_reg[5]/D
+ 46  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_294_296/RAMA/CLK  u_book/raw_len_reg[6]/D
+ 47  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_294_296/RAMB/CLK  u_book/raw_len_reg[7]/D
+ 48  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_294_296/RAMC/CLK  u_book/raw_len_reg[8]/D
+ 49  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_297_299/RAMA/CLK  u_book/raw_len_reg[9]/D
+ 50  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_297_299/RAMB/CLK  u_book/raw_len_reg[10]/D
+ 51  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_297_299/RAMC/CLK  u_book/raw_len_reg[11]/D
+ 52  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_300_302/RAMA/CLK  u_book/raw_len_reg[12]/D
+ 53  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_300_302/RAMB/CLK  u_book/raw_len_reg[13]/D
+ 54  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_300_302/RAMC/CLK  u_book/raw_len_reg[14]/D
+ 55  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_303_305/RAMA/CLK  u_book/raw_len_reg[15]/D
+ 56  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_30_32/RAMC/CLK    u_book/raw_reg[32]/D
+ 57  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_33_35/RAMA/CLK    u_book/raw_reg[33]/D
+ 58  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_33_35/RAMB/CLK    u_book/raw_reg[34]/D
+ 59  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_33_35/RAMC/CLK    u_book/raw_reg[35]/D
+ 60  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_36_38/RAMA/CLK    u_book/raw_reg[36]/D
+ 61  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_36_38/RAMB/CLK    u_book/raw_reg[37]/D
+ 62  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_36_38/RAMC/CLK    u_book/raw_reg[38]/D
+ 63  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_39_41/RAMA/CLK    u_book/raw_reg[39]/D
+ 64  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_39_41/RAMB/CLK    u_book/raw_reg[40]/D
+ 65  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_39_41/RAMC/CLK    u_book/raw_reg[41]/D
+ 66  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_42_44/RAMA/CLK    u_book/raw_reg[42]/D
+ 67  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_42_44/RAMB/CLK    u_book/raw_reg[43]/D
+ 68  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_42_44/RAMC/CLK    u_book/raw_reg[44]/D
+ 69  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_45_47/RAMA/CLK    u_book/raw_reg[45]/D
+ 70  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_45_47/RAMB/CLK    u_book/raw_reg[46]/D
+ 71  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_45_47/RAMC/CLK    u_book/raw_reg[47]/D
+ 72  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_48_50/RAMA/CLK    u_book/raw_reg[48]/D
+ 73  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_48_50/RAMB/CLK    u_book/raw_reg[49]/D
+ 74  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_48_50/RAMC/CLK    u_book/raw_reg[50]/D
+ 75  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_51_53/RAMA/CLK    u_book/raw_reg[51]/D
+ 76  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_51_53/RAMB/CLK    u_book/raw_reg[52]/D
+ 77  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_51_53/RAMC/CLK    u_book/raw_reg[53]/D
+ 78  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_54_56/RAMA/CLK    u_book/raw_reg[54]/D
+ 79  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_54_56/RAMB/CLK    u_book/raw_reg[55]/D
+ 80  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_54_56/RAMC/CLK    u_book/raw_reg[56]/D
+ 81  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_57_59/RAMA/CLK    u_book/raw_reg[57]/D
+ 82  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_57_59/RAMB/CLK    u_book/raw_reg[58]/D
+ 83  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_57_59/RAMC/CLK    u_book/raw_reg[59]/D
+ 84  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_60_62/RAMA/CLK    u_book/raw_reg[60]/D
+ 85  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_60_62/RAMB/CLK    u_book/raw_reg[61]/D
+ 86  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_60_62/RAMC/CLK    u_book/raw_reg[62]/D
+ 87  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_63_65/RAMA/CLK    u_book/raw_reg[63]/D
+ 88  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_63_65/RAMB/CLK    u_book/raw_reg[64]/D
+ 89  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_63_65/RAMC/CLK    u_book/raw_reg[65]/D
+ 90  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_66_68/RAMA/CLK    u_book/raw_reg[66]/D
+ 91  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_66_68/RAMB/CLK    u_book/raw_reg[67]/D
+ 92  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_66_68/RAMC/CLK    u_book/raw_reg[68]/D
+ 93  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_69_71/RAMA/CLK    u_book/raw_reg[69]/D
+ 94  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_69_71/RAMB/CLK    u_book/raw_reg[70]/D
+ 95  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_69_71/RAMC/CLK    u_book/raw_reg[71]/D
+ 96  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_72_74/RAMA/CLK    u_book/raw_reg[72]/D
+ 97  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_72_74/RAMB/CLK    u_book/raw_reg[73]/D
+ 98  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_72_74/RAMC/CLK    u_book/raw_reg[74]/D
+ 99  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_75_77/RAMA/CLK    u_book/raw_reg[75]/D
+100  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_75_77/RAMB/CLK    u_book/raw_reg[76]/D
+101  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_75_77/RAMC/CLK    u_book/raw_reg[77]/D
+102  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_78_80/RAMA/CLK    u_book/raw_reg[78]/D
+103  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_78_80/RAMB/CLK    u_book/raw_reg[79]/D
+104  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_78_80/RAMC/CLK    u_book/raw_reg[80]/D
+105  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_81_83/RAMA/CLK    u_book/raw_reg[81]/D
+106  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_81_83/RAMB/CLK    u_book/raw_reg[82]/D
+107  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_81_83/RAMC/CLK    u_book/raw_reg[83]/D
+108  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_84_86/RAMA/CLK    u_book/raw_reg[84]/D
+109  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_84_86/RAMB/CLK    u_book/raw_reg[85]/D
+110  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_84_86/RAMC/CLK    u_book/raw_reg[86]/D
+111  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_87_89/RAMA/CLK    u_book/raw_reg[87]/D
+112  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_87_89/RAMB/CLK    u_book/raw_reg[88]/D
+113  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_87_89/RAMC/CLK    u_book/raw_reg[89]/D
+114  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_90_92/RAMA/CLK    u_book/raw_reg[90]/D
+115  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_90_92/RAMB/CLK    u_book/raw_reg[91]/D
+116  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_90_92/RAMC/CLK    u_book/raw_reg[92]/D
+117  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_93_95/RAMA/CLK    u_book/raw_reg[93]/D
+118  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_93_95/RAMB/CLK    u_book/raw_reg[94]/D
+119  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_93_95/RAMC/CLK    u_book/raw_reg[95]/D
+120  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_96_98/RAMA/CLK    u_book/raw_reg[96]/D
+121  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_96_98/RAMB/CLK    u_book/raw_reg[97]/D
+122  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_96_98/RAMC/CLK    u_book/raw_reg[98]/D
+123  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_99_101/RAMA/CLK   u_book/raw_reg[99]/D
+124  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_99_101/RAMB/CLK   u_book/raw_reg[100]/D
+125  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_99_101/RAMC/CLK   u_book/raw_reg[101]/D
+126  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_102_104/RAMA/CLK  u_book/raw_reg[102]/D
+127  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_102_104/RAMB/CLK  u_book/raw_reg[103]/D
+128  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_102_104/RAMC/CLK  u_book/raw_reg[104]/D
+129  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_105_107/RAMA/CLK  u_book/raw_reg[105]/D
+130  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_105_107/RAMB/CLK  u_book/raw_reg[106]/D
+131  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_105_107/RAMC/CLK  u_book/raw_reg[107]/D
+132  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_108_110/RAMA/CLK  u_book/raw_reg[108]/D
+133  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_108_110/RAMB/CLK  u_book/raw_reg[109]/D
+134  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_108_110/RAMC/CLK  u_book/raw_reg[110]/D
+135  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_111_113/RAMA/CLK  u_book/raw_reg[111]/D
+136  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_111_113/RAMB/CLK  u_book/raw_reg[112]/D
+137  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_111_113/RAMC/CLK  u_book/raw_reg[113]/D
+138  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_114_116/RAMA/CLK  u_book/raw_reg[114]/D
+139  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_114_116/RAMB/CLK  u_book/raw_reg[115]/D
+140  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_114_116/RAMC/CLK  u_book/raw_reg[116]/D
+141  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_117_119/RAMA/CLK  u_book/raw_reg[117]/D
+142  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_117_119/RAMB/CLK  u_book/raw_reg[118]/D
+143  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_117_119/RAMC/CLK  u_book/raw_reg[119]/D
+144  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_120_122/RAMA/CLK  u_book/raw_reg[120]/D
+145  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_120_122/RAMB/CLK  u_book/raw_reg[121]/D
+146  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_120_122/RAMC/CLK  u_book/raw_reg[122]/D
+147  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_123_125/RAMA/CLK  u_book/raw_reg[123]/D
+148  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_123_125/RAMB/CLK  u_book/raw_reg[124]/D
+149  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_123_125/RAMC/CLK  u_book/raw_reg[125]/D
+150  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_126_128/RAMA/CLK  u_book/raw_reg[126]/D
+151  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_126_128/RAMB/CLK  u_book/raw_reg[127]/D
+152  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_126_128/RAMC/CLK  u_book/raw_reg[128]/D
+153  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_129_131/RAMA/CLK  u_book/raw_reg[129]/D
+154  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_129_131/RAMB/CLK  u_book/raw_reg[130]/D
+155  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_129_131/RAMC/CLK  u_book/raw_reg[131]/D
+156  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_132_134/RAMA/CLK  u_book/raw_reg[132]/D
+157  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_132_134/RAMB/CLK  u_book/raw_reg[133]/D
+158  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_132_134/RAMC/CLK  u_book/raw_reg[134]/D
+159  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_135_137/RAMA/CLK  u_book/raw_reg[135]/D
+160  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_135_137/RAMB/CLK  u_book/raw_reg[136]/D
+161  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_135_137/RAMC/CLK  u_book/raw_reg[137]/D
+162  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_138_140/RAMA/CLK  u_book/raw_reg[138]/D
+163  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_138_140/RAMB/CLK  u_book/raw_reg[139]/D
+164  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_138_140/RAMC/CLK  u_book/raw_reg[140]/D
+165  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_141_143/RAMA/CLK  u_book/raw_reg[141]/D
+166  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_141_143/RAMB/CLK  u_book/raw_reg[142]/D
+167  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_141_143/RAMC/CLK  u_book/raw_reg[143]/D
+168  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_144_146/RAMA/CLK  u_book/raw_reg[144]/D
+169  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_144_146/RAMB/CLK  u_book/raw_reg[145]/D
+170  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_144_146/RAMC/CLK  u_book/raw_reg[146]/D
+171  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_147_149/RAMA/CLK  u_book/raw_reg[147]/D
+172  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_147_149/RAMB/CLK  u_book/raw_reg[148]/D
+173  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_147_149/RAMC/CLK  u_book/raw_reg[149]/D
+174  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_150_152/RAMA/CLK  u_book/raw_reg[150]/D
+175  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_150_152/RAMB/CLK  u_book/raw_reg[151]/D
+176  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_150_152/RAMC/CLK  u_book/raw_reg[152]/D
+177  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_153_155/RAMA/CLK  u_book/raw_reg[153]/D
+178  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_153_155/RAMB/CLK  u_book/raw_reg[154]/D
+179  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_153_155/RAMC/CLK  u_book/raw_reg[155]/D
+180  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_156_158/RAMA/CLK  u_book/raw_reg[156]/D
+181  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_156_158/RAMB/CLK  u_book/raw_reg[157]/D
+182  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_156_158/RAMC/CLK  u_book/raw_reg[158]/D
+183  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_159_161/RAMA/CLK  u_book/raw_reg[159]/D
+184  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_159_161/RAMB/CLK  u_book/raw_reg[160]/D
+185  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_159_161/RAMC/CLK  u_book/raw_reg[161]/D
+186  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_162_164/RAMA/CLK  u_book/raw_reg[162]/D
+187  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_162_164/RAMB/CLK  u_book/raw_reg[163]/D
+188  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_162_164/RAMC/CLK  u_book/raw_reg[164]/D
+189  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_165_167/RAMA/CLK  u_book/raw_reg[165]/D
+190  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_165_167/RAMB/CLK  u_book/raw_reg[166]/D
+191  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_165_167/RAMC/CLK  u_book/raw_reg[167]/D
+192  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_168_170/RAMA/CLK  u_book/raw_reg[168]/D
+193  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_168_170/RAMB/CLK  u_book/raw_reg[169]/D
+194  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_168_170/RAMC/CLK  u_book/raw_reg[170]/D
+195  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_171_173/RAMA/CLK  u_book/raw_reg[171]/D
+196  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_171_173/RAMB/CLK  u_book/raw_reg[172]/D
+197  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_171_173/RAMC/CLK  u_book/raw_reg[173]/D
+198  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_174_176/RAMA/CLK  u_book/raw_reg[174]/D
+199  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_174_176/RAMB/CLK  u_book/raw_reg[175]/D
+200  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_174_176/RAMC/CLK  u_book/raw_reg[176]/D
+201  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_177_179/RAMA/CLK  u_book/raw_reg[177]/D
+202  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_177_179/RAMB/CLK  u_book/raw_reg[178]/D
+203  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_177_179/RAMC/CLK  u_book/raw_reg[179]/D
+204  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_180_182/RAMA/CLK  u_book/raw_reg[180]/D
+205  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_180_182/RAMB/CLK  u_book/raw_reg[181]/D
+206  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_180_182/RAMC/CLK  u_book/raw_reg[182]/D
+207  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_183_185/RAMA/CLK  u_book/raw_reg[183]/D
+208  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_183_185/RAMB/CLK  u_book/raw_reg[184]/D
+209  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_183_185/RAMC/CLK  u_book/raw_reg[185]/D
+210  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_186_188/RAMA/CLK  u_book/raw_reg[186]/D
+211  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_186_188/RAMB/CLK  u_book/raw_reg[187]/D
+212  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_186_188/RAMC/CLK  u_book/raw_reg[188]/D
+213  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_189_191/RAMA/CLK  u_book/raw_reg[189]/D
+214  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_189_191/RAMB/CLK  u_book/raw_reg[190]/D
+215  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_189_191/RAMC/CLK  u_book/raw_reg[191]/D
+216  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_192_194/RAMA/CLK  u_book/raw_reg[192]/D
+217  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_192_194/RAMB/CLK  u_book/raw_reg[193]/D
+218  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_192_194/RAMC/CLK  u_book/raw_reg[194]/D
+219  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_195_197/RAMA/CLK  u_book/raw_reg[195]/D
+220  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_195_197/RAMB/CLK  u_book/raw_reg[196]/D
+221  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_195_197/RAMC/CLK  u_book/raw_reg[197]/D
+222  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_198_200/RAMA/CLK  u_book/raw_reg[198]/D
+223  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_198_200/RAMB/CLK  u_book/raw_reg[199]/D
+224  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_279_281/RAMA/CLK  u_book/raw_reg[280]/D
+225  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_279_281/RAMB/CLK  u_book/raw_reg[281]/D
+226  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_282_284/RAMA/CLK  u_book/raw_reg[282]/D
+227  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_282_284/RAMB/CLK  u_book/raw_reg[283]/D
+228  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_282_284/RAMC/CLK  u_book/raw_reg[284]/D
+229  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_285_287/RAMA/CLK  u_book/raw_reg[285]/D
+230  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_285_287/RAMB/CLK  u_book/raw_reg[286]/D
+231  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_285_287/RAMC/CLK  u_book/raw_reg[287]/D
+232  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_303_305/RAMB/CLK  u_book/raw_ts_reg[0]/D
+233  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_303_305/RAMC/CLK  u_book/raw_ts_reg[1]/D
+234  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_306_308/RAMA/CLK  u_book/raw_ts_reg[2]/D
+235  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_306_308/RAMB/CLK  u_book/raw_ts_reg[3]/D
+236  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_306_308/RAMC/CLK  u_book/raw_ts_reg[4]/D
+237  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_309_311/RAMA/CLK  u_book/raw_ts_reg[5]/D
+238  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_309_311/RAMB/CLK  u_book/raw_ts_reg[6]/D
+239  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_309_311/RAMC/CLK  u_book/raw_ts_reg[7]/D
+240  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_312_314/RAMA/CLK  u_book/raw_ts_reg[8]/D
+241  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_312_314/RAMB/CLK  u_book/raw_ts_reg[9]/D
+242  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_312_314/RAMC/CLK  u_book/raw_ts_reg[10]/D
+243  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_315_317/RAMA/CLK  u_book/raw_ts_reg[11]/D
+244  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_315_317/RAMB/CLK  u_book/raw_ts_reg[12]/D
+245  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_315_317/RAMC/CLK  u_book/raw_ts_reg[13]/D
+246  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_318_320/RAMA/CLK  u_book/raw_ts_reg[14]/D
+247  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_318_320/RAMB/CLK  u_book/raw_ts_reg[15]/D
+248  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_318_320/RAMC/CLK  u_book/raw_ts_reg[16]/D
+249  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_321_323/RAMA/CLK  u_book/raw_ts_reg[17]/D
+250  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_321_323/RAMB/CLK  u_book/raw_ts_reg[18]/D
+251  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_321_323/RAMC/CLK  u_book/raw_ts_reg[19]/D
+252  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_324_326/RAMA/CLK  u_book/raw_ts_reg[20]/D
+253  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_324_326/RAMB/CLK  u_book/raw_ts_reg[21]/D
+254  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_324_326/RAMC/CLK  u_book/raw_ts_reg[22]/D
+255  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_327_329/RAMA/CLK  u_book/raw_ts_reg[23]/D
+256  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_327_329/RAMB/CLK  u_book/raw_ts_reg[24]/D
+257  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_327_329/RAMC/CLK  u_book/raw_ts_reg[25]/D
+258  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_330_332/RAMA/CLK  u_book/raw_ts_reg[26]/D
+259  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_330_332/RAMB/CLK  u_book/raw_ts_reg[27]/D
+260  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_330_332/RAMC/CLK  u_book/raw_ts_reg[28]/D
+261  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_333_335/RAMA/CLK  u_book/raw_ts_reg[29]/D
+262  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_333_335/RAMB/CLK  u_book/raw_ts_reg[30]/D
+263  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_333_335/RAMC/CLK  u_book/raw_ts_reg[31]/D
+264  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_336_338/RAMA/CLK  u_book/raw_ts_reg[32]/D
+265  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_336_338/RAMB/CLK  u_book/raw_ts_reg[33]/D
+266  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_336_338/RAMC/CLK  u_book/raw_ts_reg[34]/D
+267  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_339_341/RAMA/CLK  u_book/raw_ts_reg[35]/D
+268  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_339_341/RAMB/CLK  u_book/raw_ts_reg[36]/D
+269  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_339_341/RAMC/CLK  u_book/raw_ts_reg[37]/D
+270  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_342_343/RAMA/CLK  u_book/raw_ts_reg[38]/D
+271  CDC-15  Warning   Clock enable controlled CDC structure detected      0  Max Delay Datapath Only  g_mq.u_msg_fifo/mem_reg_0_63_342_343/RAMB/CLK  u_book/raw_ts_reg[39]/D
+
+Source Clock: input port clock
+Destination Clock: clk_core
+CDC Type: No Common Primary Clock
+
+Row  ID      Severity  Description                            Depth  Exception   Source (From)  Destination (To)
+---  ------  --------  -------------------------------------  -----  ----------  -------------  -----------------------
+  1  CDC-26  Warning   LUTRAM read/write potential collision      0  False Path  rst            g_rst.u_rc/q_reg[0]/PRE
+
