@@ -49,9 +49,9 @@ length, skipped, and counted as `ignored`. It is not an error.
 | Decision | Choice | Cost / limit |
 |---|---|---|
 | Symbols | Watchlist of `N_SYM` (8, parameter `SYM_W`) configured 8-byte stock names; an Add whose stock is not on the list is dropped `NOT_WATCHED` (counted, not an error). | Real use needs more symbols; the watchlist compare is a CAM-like block that grows with `N_SYM`. |
-| Order reference | 64-bit refs, direct-mapped table indexed by the low `ORD_AW` (12: 4,096 slots) bits, **full 64-bit ref stored as a tag**. A lookup whose tag differs is `UNK_REF`; an Add into an occupied slot is `COLLISION` (new drop reason). | ITCH refs are mostly increasing, so low bits spread well, but collisions are possible and are dropped, not chained. State this limit. |
+| Order reference | 64-bit refs, direct-mapped table indexed by the low `ORD_AW` (12: 4,096 slots) bits, **full 64-bit ref stored as a tag**. A lookup whose tag differs is `UNK_REF`; an Add into an occupied slot is `COLLISION` (new drop reason). | Collisions are dropped, not chained. On real data (2026-12-23) 28.5 % of the Adds for watched stocks collided; the earlier assumption that increasing refs spread well was wrong. |
 | Price window | 64 ticks from `cfg_base_px`, tick size a parameter (default 100 = $0.01). Price not on a tick, or outside the window: `BAD_PRICE`. | Fixed window as before. |
-| Replace (`U`) | Looked up by old ref; side, symbol and remaining level come from the table; new price must be inside the window. | Two book updates per message: two pipeline slots instead of one. |
+| Replace (`U`) | Looked up by old ref; side, symbol and remaining level come from the table; new price must be inside the window. If the new order cannot be stored, the whole message is dropped and the old order stays. | Two book updates per message: two pipeline slots instead of one. **On a real feed the old order then stays in the book for good** (it no longer exists on the exchange); this is the largest error found by the replay. |
 | Execute/Cancel above remaining | Clamped to remaining (as today). | Real feeds do not do this; it is a defensive rule and is listed as such. |
 | Timestamps, locate, tracking, match numbers | Parsed, not used. | |
 | Minimum block length | A block shorter than 12 bytes (the shortest real ITCH message) ends the packet and is counted as `trunc`. | Lets the framer assume at most one block starts per beat. A packet with tiny blocks is treated as malformed. |
@@ -191,7 +191,9 @@ order frame, because the header does not depend on the order (next section but o
 with tag compare and an exact price-to-level conversion. The book had two more states until 2026-12-22; how they
 were removed, and what it did to timing, is in [BREAKTHROUGH_LOG.md](BREAKTHROUGH_LOG.md).
 
-Not yet done: Vivado timing of the two-clock build, step 5 (real Nasdaq sample data).
+Step 5 is done (2026-12-23): 4.8 million messages of a Nasdaq file replayed through model, C++ and RTL, bit-exact. The packets are rebuilt, since
+the file holds only messages. **The rules themselves did not pass**: with a direct-mapped table and "a replace that cannot be stored is dropped", the best bid and ask are the
+true ones after 27.6 % of the messages for watched stocks. See [OVERNIGHT_SUMMARY.md](OVERNIGHT_SUMMARY.md).
 
 ## Microprice signal and pre-trade risk gate
 

@@ -23,12 +23,15 @@
 #                       and with two unrelated clocks (CDC-aware simulation model)          ~6 min
 #   make ptp-lint       Verilator -Wall lint, both configurations
 #   make ptp-mutation   inject bugs into the clock, FIFO, timestamp path and CDC wiring      ~40 min
+#   make replay-gen     synthetic multi-symbol burst replay folder (real data: scripts/replay_itch_pcap.py itch)
+#   make replay-run REPLAY=<folder>   same frames through RTL (Verilator) and C++, both checked against the model, latency side by side
+#   make replay-test    unit tests of the replay tools (file readers, packetiser, window cut)
 #   make clean
 PART   ?= xc7k70tfbg676-2
 PERIOD ?= 6.4
 
 .PHONY: sim lint mutation sta formal yosys vivado sweep clean itch-sim itch-book itch-hist itch-size-mutation itch-pipe itch-lint itch-mutation itch-book-mutation itch-ouch-mutation itch-inv-mutation itch-yosys \
-        ptp-sim ptp-lint ptp-mutation
+        ptp-sim ptp-lint ptp-mutation replay-gen replay-run replay-test
 
 sim:
 	$(MAKE) -C tb
@@ -100,6 +103,27 @@ itch-mutation:
 itch-book-mutation:
 	python3 tb_itch/mutation_test.py --suite book -j 16
 	python3 tb_itch/mutation_test.py --suite hazard -j 16
+
+REPLAY       ?= replay/gen
+REPLAY_BUILD ?= tb_itch/sim_build_replay
+REPLAY_PIN   ?= 2
+REPLAY_PASSES ?= 20
+
+$(REPLAY_BUILD)/Vmdp_itch_top: $(ITCH_RTL) tb_itch/replay/replay.cpp
+	verilator --cc --exe --build -j 8 -O3 --x-assign fast --x-initial fast --assert -CFLAGS "-O3 -march=native -std=c++20" -GASYNC_CORE=0 --top-module mdp_itch_top \
+	    --Mdir $(REPLAY_BUILD) $(ITCH_RTL) $(abspath tb_itch/replay/replay.cpp) > /dev/null
+
+replay-gen:
+	python3 scripts/replay_itch_pcap.py gen -o $(REPLAY)
+
+replay-run: $(REPLAY_BUILD)/Vmdp_itch_top
+	$(MAKE) -C baseline cpu_itch50
+	$(REPLAY_BUILD)/Vmdp_itch_top $(REPLAY)
+	baseline/cpu_itch50 --replay $(REPLAY) --pin $(REPLAY_PIN) --passes $(REPLAY_PASSES)
+	python3 scripts/replay_itch_pcap.py report $(REPLAY)
+
+replay-test:
+	python3 -m pytest -q model/test_itch_replay.py
 
 itch-yosys:
 	mkdir -p syn/out_itch

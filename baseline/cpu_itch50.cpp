@@ -10,12 +10,14 @@
 //
 //   cpu_itch50 --check  vectors_itch/        bit-exact against the Python model
 //   cpu_itch50 --bench  vectors_itch/ [--pin N] [--passes N]
+//   cpu_itch50 --replay <folder>      [--pin N] [--passes N]   latency on the time axis of a capture replay, see replay()
 //
 // Benchmark scope is the same as cpu_baseline.cpp: a frame already in memory
 // until the order frame is built in memory. No NIC, kernel, PCIe or TX path.
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -325,6 +327,7 @@ struct Vectors {
     std::vector<std::pair<size_t, size_t>> fr;  // (offset, true length)
     std::vector<std::string> tob, drop, ord, rej;
     Counters want;
+    size_t n_open = 0;  // replay folders: frames that only load the opening book
 };
 
 int hexval(char c) { return c <= '9' ? c - '0' : (c | 32) - 'a' + 10; }
@@ -387,6 +390,7 @@ bool load(const std::string& dir, Vectors& v) {
         else if (tag == "DROP") v.drop.push_back(line);
         else if (tag == "ORD") v.ord.push_back(line);
         else if (tag == "REJ") v.rej.push_back(line);
+        else if (tag == "OPEN") is >> v.n_open;
         else if (tag == "COUNTS") {
             Counters& w = v.want;
             is >> w.frm_good >> w.frm_bad >> w.msgs >> w.ignored >> w.gaps >> w.dups >> w.heartbeats >>
@@ -527,6 +531,112 @@ int bench(const Vectors& v, int pin, int passes) {
     return 0;
 }
 
+// ---------------------------------------------------------------- replay
+// Same clock zero as the RTL replay (tb_itch/replay/replay.cpp): the cycle that carries the last byte of the message on the
+// 10 Gb/s wire.  The program can only start when the whole frame is there and the previous one is done, so
+//   latency = wait for the end of the frame + wait for earlier frames + measured processing time up to the event.
+// Processing is measured here, frame by frame, out of a buffer that is already in the L1 cache; the arrival times come from the
+// folder.  NIC, PCIe, kernel and the way back out cost nothing, which favours the CPU.
+struct StampSink : BenchSink {
+    std::vector<uint64_t> *tob = nullptr, *ord = nullptr;  // only the one that is measured is set
+    inline void on_tob(unsigned sym, bool bv, uint32_t bp, bool av, uint32_t ap) {
+        BenchSink::on_tob(sym, bv, bp, av, ap);
+        if (tob) tob->push_back(now_ticks());
+    }
+    inline void on_order(const uint8_t* f) {
+        BenchSink::on_order(f);
+        if (ord) ord->push_back(now_ticks());
+    }
+};
+
+struct Pos { uint32_t frame, byte; };
+
+template <class T> std::vector<T> slurp(const std::string& p) {
+    std::ifstream f(p, std::ios::binary | std::ios::ate);
+    if (!f) { std::fprintf(stderr, "cannot open %s\n", p.c_str()); std::exit(2); }
+    std::vector<T> v(size_t(f.tellg()) / sizeof(T));
+    f.seekg(0);
+    f.read(reinterpret_cast<char*>(v.data()), std::streamsize(v.size() * sizeof(T)));
+    return v;
+}
+
+void dump(const std::string& p, const std::vector<double>& v) {
+    const std::vector<float> f(v.begin(), v.end());
+    std::ofstream(p, std::ios::binary).write(reinterpret_cast<const char*>(f.data()), std::streamsize(f.size() * sizeof(float)));
+}
+
+std::string stats(std::vector<double>& v) {
+    if (v.empty()) return "none";
+    std::sort(v.begin(), v.end());
+    auto p = [&](double q) { return v[size_t(std::max(1.0, std::ceil(double(v.size()) * q / 100 - 1e-9))) - 1]; };  // nearest rank
+    char b[256];
+    std::snprintf(b, sizeof b, "n=%zu min=%.1f p50=%.1f p99=%.1f p99.9=%.1f max=%.1f ns", v.size(), v[0], p(50), p(99), p(99.9), v.back());
+    return b;
+}
+
+int replay(const Vectors& v, const std::string& dir, int pin, int passes) {
+#if defined(__linux__)
+    if (pin >= 0) {
+        cpu_set_t set; CPU_ZERO(&set); CPU_SET(pin, &set);
+        if (sched_setaffinity(0, sizeof set, &set) != 0) std::perror("sched_setaffinity");
+    }
+#endif
+    if (check(v)) return 1;
+    const auto starts = slurp<uint64_t>(dir + "/starts.bin");
+    const auto tobpos = slurp<Pos>(dir + "/tobpos.bin"), ordpos = slurp<Pos>(dir + "/ordpos.bin");
+    if (starts.size() != v.fr.size() || tobpos.size() != v.tob.size() || ordpos.size() != v.ord.size()) {
+        std::fprintf(stderr, "%s: files do not belong together\n", dir.c_str());
+        return 2;
+    }
+    constexpr double NS = 6.4;
+    const double tpn = ticks_per_ns();
+    // Cost of one time stamp.  Measured again before every pass, smallest value kept: a value from before the core has reached its
+    // clock would be too large, and too much would be subtracted.
+    uint64_t ovh = ~0ULL;
+    auto calibrate = [&] { for (int i = 0; i < 20000; i++) { uint64_t a = now_ticks(), b = now_ticks(); ovh = std::min(ovh, b - a); } };
+    // events of one kind: their latency on the replay's time axis, and the processing time alone
+    auto run = [&](bool orders, std::vector<double>& lat, std::vector<double>& service) {
+        const std::vector<Pos>& pos = orders ? ordpos : tobpos;
+        std::vector<uint64_t> at;
+        at.reserve(pos.size() + 1);
+        alignas(64) static uint8_t buf[65536 + 64];
+        for (int pass = -1; pass < passes; pass++) {  // pass -1 warms up
+            calibrate();
+            Pipeline<StampSink> p(v.cfg);
+            StampSink s;
+            (orders ? s.ord : s.tob) = &at;
+            at.clear();
+            double free_at = 0;
+            for (size_t i = 0; i < v.fr.size(); i++) {
+                const auto [off, len] = v.fr[i];
+                std::memcpy(buf, v.arena.data() + off, len);
+                const size_t first = at.size();
+                const uint64_t a = now_ticks();
+                p.frame(buf, len, s);
+                const uint64_t b = now_ticks();
+                auto ns = [&](uint64_t t, size_t stamps) { const uint64_t o = ovh * (stamps + 1); return t - a > o ? double(t - a - o) / tpn : 0.0; };
+                const double begin = std::max(NS * double(starts[i] + (len + 7) / 8), free_at);
+                free_at = begin + ns(b, at.size() - first);
+                if (pass < 0 || i < v.n_open) continue;
+                for (size_t k = first; k < at.size(); k++) {
+                    const double x = ns(at[k], k - first);
+                    service.push_back(x);
+                    lat.push_back(begin + x - NS * double(starts[i] + pos[k].byte / 8 + 1));
+                }
+            }
+        }
+    };
+    std::vector<double> lo, so, lt, st;
+    run(true, lo, so);
+    run(false, lt, st);
+    dump(dir + "/cpu_order.f32", lo);
+    dump(dir + "/cpu_update.f32", lt);
+    dump(dir + "/cpu_order_service.f32", so);
+    std::printf("passes=%d, timer overhead %.1f ns (subtracted)\n order   %s\n update  %s\n order, frame in memory, no queue: %s\n", passes, double(ovh) / tpn,
+                stats(lo).c_str(), stats(lt).c_str(), stats(so).c_str());
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -534,16 +644,16 @@ int main(int argc, char** argv) {
     int pin = -1, passes = 50;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
-        if (a == "--check" || a == "--bench") mode = a;
+        if (a == "--check" || a == "--bench" || a == "--replay") mode = a;
         else if (a == "--pin" && i + 1 < argc) pin = std::atoi(argv[++i]);
         else if (a == "--passes" && i + 1 < argc) passes = std::atoi(argv[++i]);
         else dir = a;
     }
     if (mode.empty() || dir.empty()) {
-        std::fprintf(stderr, "usage: %s --check|--bench <vectors-dir> [--pin CPU] [--passes N]\n", argv[0]);
+        std::fprintf(stderr, "usage: %s --check|--bench|--replay <vectors-dir> [--pin CPU] [--passes N]\n", argv[0]);
         return 2;
     }
     Vectors v;
     if (!load(dir, v)) return 2;
-    return mode == "--check" ? check(v) : bench(v, pin, passes);
+    return mode == "--check" ? check(v) : mode == "--replay" ? replay(v, dir, pin, passes) : bench(v, pin, passes);
 }

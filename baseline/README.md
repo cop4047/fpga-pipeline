@@ -19,6 +19,10 @@ frames and the counters against `model/mdp_model.py` on 20,000 random frames.
 A deliberately broken copy (`<=` changed to `<` in the trigger) fails the check,
 so the check can fail.
 
+`cpu_itch50 --replay <folder> --pin N` replays a folder written by `../scripts/replay_itch_pcap.py` (real Nasdaq messages, a pcap capture or
+synthetic bursts): the same bit-exact check, then p50 / p99 / p99.9 from the last wire byte of a message to the finished order, on the
+same time axis as the RTL. `make replay-run` in the repository root runs both.
+
 ## What the benchmark measures, and what it does not
 
 Measured: time from "a whole frame is in memory" to "the order frame has been
@@ -26,7 +30,7 @@ built in memory", one core, warm caches, no allocation or I/O in the hot path.
 
 Not measured (and a real CPU deployment pays for all of these): NIC DMA, PCIe,
 the kernel or a kernel-bypass stack, interrupt or polling cost, the transmit
-path. The FPGA figure (5 cycles) likewise excludes MAC/PHY, so both are
+path. The FPGA figure (4 cycles) likewise excludes MAC/PHY, so both are
 "core compute only". Do not present either as wire-to-wire.
 
 Other caveats to state when quoting numbers:

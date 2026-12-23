@@ -1,98 +1,208 @@
-# Overnight work: 250 MHz path fixes and fixed framer latency
+# Technical dossier: ITCH 5.0 to OUCH 4.2 on an FPGA
 
-Branch `overnight/250mhz-and-lane-jitter`, starting from `baa2302`.
+State after backlog item 7 (2026-12-23). It replaces the summary of the first night, which is in the git history (`2b382fc`).
 
-Numbers are labelled **[sim]** (Icarus + cocotb, RTL, cycle counts) or **[Vivado]** (post-route,
-out-of-context, `xc7k70tfbg676-2`). **The new RTL has not been through Vivado. Every [Vivado] number below
-is from run 04, before these changes. Whether 250 MHz now closes is unknown until run 05.**
+Every number carries its source. **[sim]** = RTL simulation, cycle counts. **[Vivado]** = 2026.1, post-route, out-of-context,
+`xc7k70tfbg676-2`, one run each, about +/-0.5 ns of placement noise. **[CPU]** = measured on a laptop. **There is no hardware: nothing
+here was measured on a board, and MAC, PCS and PHY are not included anywhere.**
 
-Update, same day: run 05 was made (250 MHz missed by 0.285 ns); the book was then compressed to 5 cycles tick-to-trade and
-meets 250 MHz (+0.064 ns). See `BREAKTHROUGH_LOG.md` and `TIMING_LOG.md`. The text below describes the state before that.
+## The three statements that matter
 
-| Commit | Content |
-|---|---|
-| `d1886a9` | Milestone 1: fixes for the 250 MHz paths, no change to order latency |
-| `42cf932` | Milestone 2: every message presented 1 cycle after its last byte |
-| the commit that adds this file | This summary, a pending row in `TIMING_LOG.md`, sweep script path fix |
+1. **Speed.** The first beat of the order leaves 4 cycles (25.6 ns at 156.25 MHz) after the last byte of the message that triggers it, 5 cycles (32.0 ns) after a
+   replace [sim]. On 4.8 million messages replayed from a real Nasdaq file no order and no book update took longer.
+2. **Correctness of the RTL.** On those messages the RTL, the C++ program and the Python model agree in every book update, drop, order byte and counter [sim].
+3. **Fitness for the real feed: not there yet.** On the same data the design's best bid and ask are the *true* ones after only **27.6 %** of the
+   messages for watched stocks. All three implementations follow the same rules, so they agree on the same wrong book. Two rules cause most of it (see "What the real
+   data showed"). Until they are changed, this is a fast and well-verified pipeline, not a usable trading book.
 
-## Cycle counts, before and after
+## Architecture
 
-| [sim] | Before (`baa2302`) | After |
-|---|---|---|
-| Framer: last byte's beat to `m_valid`, start lanes 0 to 7 | 2 2 2 1 1 1 2 2 cycles | 1 1 1 1 1 1 1 1 |
-| Tick-to-trade, one clock, start lanes 0 to 7 | 8 8 8 7 7 7 8 8 cycles | 7 7 7 7 7 7 7 7 |
-| Tick-to-trade at 156.25 MHz | 44.8 to 51.2 ns | 44.8 ns |
-| Tick-to-trade, two clocks (core 250 MHz), idle pipeline | 10 to 12 cycles, 64.0 to 76.8 ns | 10 to 11 cycles, 64.0 to 70.4 ns |
+```
+            network clock, 156.25 MHz, 64 bit                                                       one clock: everything on `clk`
+            (10 Gb/s Ethernet payload, no back-pressure)                                            ASYNC_CORE=1: book on `clk_core`
 
-The two-clock row still varies because it depends on the phase between the clocks. It covers only the eight
-phases each test run happened to hit, so it is not a bound.
-
-## Milestone 1: what changed
-
-| [Vivado] run 04 bottleneck | Change |
-|---|---|
-| 4.0 ns, WNS -0.249: order FIFO -> 40-bit `now - stamp` -> compare with `s_min` -> enable (15 levels, 11 CARRY4) | `mdp_lat_stats` updates from the registered difference (`o_lat`). `lat_valid` / `lat_value` keep their timing; last/min/max/sum/count appear 1 cycle later. |
-| 3.5 ns: order table -> 32-bit subtract -> borrow -> `w_nz` | `new_nz` uses `oq_rem != n_shs`. **The 33-bit subtract with borrow was already in `mdp_itch_book`**, so nothing was ported there. |
-| Level RAM -> empty test | v3 carry-free zero test for adds, replacing the compare with a negated `w_delta`. |
-| 4.5 ns, WNS +0.024: `nb_q` -> 18-bit compares -> 52-load select -> `wleft` enable (9 levels) | Kept copy of `nb_q[3:0]` for control, precomputed `nb_q in 0..15` and `left_q != 0` flags, `s_tkeep` indexed instead of counted, wide unit registers no longer wait for the minimum-length check. A simulation assertion checks the flags against the full registers every cycle. |
-
-Not addressed: the borrow still selects `exe_delta` and `new_rem` (64 loads), and the 32-bit level add
-still feeds the level RAM write data. Both were failing paths at 3.5 ns, not in the worst five at 4.0 ns.
-
-## Milestone 2: what changed
-
-A word used to be written only after the following beat arrived, so five of the eight start lanes waited one
-more cycle (longer if the stream paused). `mdp_itch_unit` now rotates each beat once and writes its bytes into
-the word in progress **and** the next word in the same cycle. Completion comes directly from the "last byte
-is here" event, so `wleft`, the target of the run 04 framer path, no longer exists.
-
-- **Bug avoided:** a 12 to 16-byte first block now ends in beat 9, while its packet's duplicate count is still
-  being stored. Using the stored count would judge it by the previous packet. Block 0 now uses the registered
-  `seq < expected` result. Found independently here and by `agy`; covered by a directed test and a mutant.
-- **Cost:** a second byte rotator per unit, and more control fan-out from `r` and `widx`. Area not measured.
-
-## Verification [sim]
-
-- After the last RTL and test change: `itch-sim` 7/7, `itch-pipe` 14/14, `ptp-sim` (RTC 5/5, FIFO 5/5, pipeline
-  14/14 with one clock and 14/14 with two), `itch-lint` and `ptp-lint` clean. The suites were run through the
-  same make targets but split by test and seed into parallel processes.
-- Milestone 1 lockstep: old and new top level side by side on 6 random streams, 568,528 cycles, 0 mismatches
-  (statistics exactly 1 cycle later, as intended).
-- `test_fixed_latency_all_lanes`: one cycle count over 8 start lanes x 8 end lanes x 3 continuations (frame
-  ends, another message, stream pauses). It fails on the milestone 1 RTL. The same check now runs on every
-  message of every framer test; `test_latency` and `test_latency_hw` require 7 cycles for all lanes.
-- Mutation: framer 22/23 and `ts-pipe` 12/13 caught (one equivalent mutant each), `ts-framer` 5/5, book 53/53.
-  The first pass exposed two old testbench gaps (messages over 64 bytes; removals leaving a multiple of
-  65,536 shares); both now have tests. The `rtc`, `fifo` and `cdc-pipe` mutants were not re-run.
-- `agy` (Gemini Helium) confirmed the three bottlenecks in the RTL and found no functional bug in the final framer.
-- **Not run:** Yosys. It is not installed in this WSL, so there is no new area estimate, and the existing proof of
-  the carry-free test (`formal/eq_book_arith`) was not re-run. Its expressions are the ones ported.
-
-## Run 05 at 250 MHz
-
-Same flow as run 04 (synthesis at 6.4 ns, then place and route at 4.0 ns), so the result compares directly with
-its -0.249 ns. Paste into a **fresh** Vivado Tcl console. This snippet has not been executed.
-
-```tcl
-cd C:/Users/alros/Documents/Projects/FPGA-Project/fpga-pipeline/syn
-set RUN 05-fixed-latency-framer
-set ASYNC_CORE 0
-set argv {}
-source build.tcl
-close_project
-
-# 250 MHz point
-set out [file normalize runs/05-fixed-latency-framer]
-set argv [list xc7k70tfbg676-2 4.0 $out/mdp_itch_top_synth.dcp $out]
-source sweep_one.tcl
-report_utilization -hierarchical -file $out/utilization_4.0ns.rpt
-set argv {}
+ s_axis --> +------------------+   344 bit    +-----------+          +---------------------------+         +----------+    +--------------+
+ 64 b/clk   | mdp_itch_frame   |------------->| msg FIFO  |--------->| mdp_itch_book             |-------->| ord FIFO |--->| mdp_ouch_tx  |--> m_axis
+            | Eth/IPv4/UDP     | stamp, len,  | 64 deep,  | bypassed | order table 4,096 x 95 b  | stamp,  | 8 deep,  |    | OUCH 4.2 'O' |    12 beats
+            | MoldUDP64 seq.   | 36 bytes     | bypassed  | if empty | level totals, 4 best      | symbol, | bypassed |    | 91-byte      |
+            | 2 x itch_unit    |              | if empty  |          | levels per side cached    | px, qty | if empty |    | frame        |
+            +---------^--------+              +-----------+          | microprice + risk gate    |         +----------+    +------^-------+
+                      |                                              +------------+--------------+                                |
+                      |                                                           +---- fire decision, one clock only ------------+
+               +------+------+                                                          (header beat 0 starts before the order is registered)
+               | mdp_ptp_rtc |--- time now ---------------------------------------> latency = now - stamp --> mdp_lat_stats, mdp_lat_hist (64 bins)
+               +-------------+
 ```
 
-Results: `syn/runs/05-fixed-latency-framer/sweep_4.0.csv` and `worst_paths_4.0ns.rpt`. For all four targets,
-run `syn\run_sweep_par.bat 05-fixed-latency-framer` from a command prompt after `build.tcl`, instead of the 250 MHz part.
-That script pointed at a folder that no longer exists; it now finds the repository from its own location.
+```
+ edge 0             cycle 1                  cycle 2              cycle 3                  cycle 4                   edge 4
+ captures the   --> framer: message      --> DX: decode,      --> RD: drop or apply,   --> WR: write back,       --> launches the first
+ last byte          complete; accepted,      price -> level,      new best levels with     microprice sign,          beat on m_axis
+                    order table read         tag match            forwarding               risk gate, fire
+```
+A replace is two steps (remove, add) and takes one slot and one cycle more. Hazards between messages are forwarded, never stalled.
 
-What to look for: `mdp_lat_stats` and `wleft` should be gone from the worst paths. The likely next limits
-(a prediction, not a measurement) are `r` / `widx` -> rotators and `msg` enables in `mdp_itch_unit`, then
-`nb_q` -> length mux -> `nb_n`. Placement noise is about +/-0.5 ns, so judge by which paths remain as well as by WNS.
+### Replay and verification
+
+```
+ Nasdaq daily file --\                                                      /--> Python golden model ---> expected.txt (books, drops, orders, counters)
+ pcap / pcapng -------+--> scripts/replay_itch_pcap.py --> frames + start --+--> RTL in Verilator ------> bit-exact?  latency per event
+ gen_burst (random) --/    (model/itch_replay.py)          cycle of each     \-> C++ on one core -------> bit-exact?  latency per event
+                                |                                                                              |
+                                +--> unlimited reference book: is the design's best bid / ask the true one?    +--> p50 / p99 / p99.9 side by side
+```
+
+## Design decisions in one line each
+
+| Problem | Solution | Cost |
+|---|---|---|
+| Messages start at any byte | two units take turns, each rotates the beat once and writes the word in progress and the next one | second rotator |
+| Price to level needs subtract and compare | table of the 64 level prices, equality only | about 900 flops |
+| Microprice needs a division | cross-multiplied, 9 partial products in compressors, one ternary add; exact | LUTs, 0 DSP |
+| Block RAM reads take a cycle | forwarding over 1, 2 and 3 messages instead of stalls | 122 non-equivalent mutants to test it |
+| "Is the level empty?" is a 44-bit compare | order count per level, one LUT | about 1,000 LUTs |
+| Waiting for the order before sending | constant header starts on the fire decision | the 250 MHz critical path (item 9) |
+| Two clocks | Gray-coded FIFOs, bus skew and delay bounds that are checked after routing | 32 to 38 ns [sim] |
+
+## Benchmarks
+
+### Real Nasdaq data, RTL against C++
+
+Source: the first 1.3 GB of Nasdaq's public file `S112825-v50.txt.gz` (28 November 2025, a shortened trading day). Four windows of 600,000 consecutive messages of the
+full feed, from 09:30:00, 09:35:00, 09:40:00 and 09:45:00, each with two watch lists: large caps (AAPL MSFT NVDA TSLA AMZN META GOOGL AVGO) and lower-priced
+stocks (INTC F SOFI T PFE NVDA PLTR AAPL). So 4.8 million messages were replayed, 2.4 million of them different.
+
+| ns after the last byte of the message is on the wire | events | p50 | p99 | p99.9 | max |
+|---|---|---|---|---|---|
+| Order: **RTL** [sim] | 214 | **25.6** | **32.0** | n < 1,000 | 32.0 |
+| Order: C++ [CPU] | 214 x 10 | 140 | 1,295 to 1,386 | n < 1,000 | 14,000 to 70,000 |
+| Order: C++, processing alone | 214 x 10 | 140 | 471 to 531 | n < 1,000 | 990 to 8,200 |
+| Book update: **RTL** [sim] | 61,260 | **25.6** | **32.0** | **32.0** | 32.0 |
+| Book update: C++ [CPU] | 61,260 x 10 | 50 to 60 | 1,172 to 1,192 | 2,100 to 3,500 | up to 3.0 ms |
+
+### Synthetic multi-symbol bursts
+
+60 sets of 20,000 messages (`gen`, seeds 1 to 60). They supply what the real windows cannot: more than 1,000 orders, so that p99.9 means something.
+
+| ns after the last byte of the message is on the wire | events | p50 | p99 | p99.9 | max |
+|---|---|---|---|---|---|
+| Order: **RTL** [sim] | 1,416 | **25.6** | **32.0** | **57.6** | 57.6 |
+| Order: C++ [CPU] | 1,416 x 10 | 126 to 128 | 444 to 549 | 41,000 to 65,000 | up to 130,000 |
+| Order: C++, processing alone | 1,416 x 10 | 90 | 321 | 431 to 541 | 16,000 to 48,000 |
+| Book update: **RTL** [sim] | 393,304 | **25.6** | **32.0** | **32.0** | 32.0 |
+| Book update: C++ [CPU] | 393,304 x 10 | 90 | 433 to 8,200 | 69,000 to 171,000 | up to 2.0 ms |
+
+How to read the two tables:
+
+- **Time zero is the same**: the clock cycle that carries the last byte of the message on a 10 Gb/s wire. The RTL ends with the first beat of the order, the C++
+  program with the finished order in memory.
+- The program can only start when the whole frame is there and the previous frame is done. Both waits come from the replay's time axis; the processing time is measured for each frame.
+- **The comparison favours the CPU.** It pays nothing for NIC, PCIe, kernel or the way out, every frame starts in its L1 cache, and nothing else competes for the core on purpose.
+- **Most of the C++ p99 is not computing.** A full 1,514-byte frame lasts 1.2 us on the wire. A message near its start waits that long before the program sees anything, while the RTL works
+  on bytes as they arrive. "Processing alone" leaves this wait and the queue out.
+- **It is a laptop under WSL2, not a tuned server** (Ryzen 9 8945HX; no isolated core, no fixed frequency). C++ ranges are three runs. p50 and, on the real data, p99 repeat; p99.9 and max are the
+  operating system interrupting the program, and the queue that builds up behind it. An isolated core would do much better there. **Do not quote the C++ tail as a property of software.**
+- The timer costs 30 ns (subtracted) and moves in steps of 10 ns, so short C++ times are good to about +/-10 ns.
+- "events x 10": the C++ replay is repeated ten times per run. That samples its jitter; it does not add market events.
+- The RTL has three outcomes: 4 cycles, 5 for a replace or a message right behind one, and more only for an order that waits for another order's frame (57.6 ns, synthetic sets).
+- The packets are **reconstructed**. Nasdaq's files hold messages and nanosecond timestamps, not the MoldUDP64 packets. Rule: whenever the wire is free, everything due is sent in one frame.
+  Real packet boundaries differ, which mostly affects how long the program waits for the end of a frame.
+
+### What the real data showed
+
+The replay keeps a second book without limits and compares the best bid and ask after every message for a watched stock (150,258 of them).
+
+| Best bid and ask are the true ones | All 8 windows | Lower-priced list | Large caps |
+|---|---|---|---|
+| **The design as it is** | **27.6 %** | 27.3 % | 27.8 % |
+| Replace rule changed (model only) | 72.2 % | 72.7 % | 72.0 % |
+| 65,536 instead of 4,096 table slots (model only) | 59.7 % | 64.9 % | 56.5 % |
+| Both (model only) | 88.5 % | 98.9 % | 82.0 % |
+
+1. **Ghost orders.** If the new half of a replace cannot be stored (price outside the window, or its slot taken), the design drops the *whole* message and keeps the old order.
+   On the exchange the old order is gone. Its later delete names the new reference and is dropped too, so the ghost stays for good.
+   Constrained-random tests could not find this: the model has the same rule.
+2. **Collisions.** The table is direct-mapped. 28.5 % of the Adds for watched stocks hit a slot in use (44 % with the lower-priced list), although no window ended with more than about 1,800 of the 4,096 slots taken.
+   References of long-lived and new orders share their low bits at random; "mostly increasing, so they spread well" was wrong.
+3. **The price window.** 64 ticks from one base price for all symbols. At the open, only 38 % of the large caps' messages leave a best bid and ask inside it. This is the rest of the gap.
+
+**Prices were shifted.** All 8 symbols share one base price, so each stock was moved by a whole number of ticks to put its mid price at the start of the window into the middle of the 64 levels.
+The shift and the opening book use only messages from before the window. Without the shift, at most one of these stocks fits.
+
+**What the replay does not test.** With two forwarding paths of the book broken on purpose, the 300,000-message window at the open still passed: messages for watched stocks are too far apart to
+collide in the pipeline. The synthetic bursts caught both. Real data checks the rules, random data checks the hazards; neither replaces the other.
+
+### Timing and area [Vivado]
+
+| Clock target | 156.25 MHz | 200 MHz | 222 MHz | 250 MHz |
+|---|---|---|---|---|
+| One clock, WNS (run 21) | +0.701 ns | +0.145 ns | **-0.045 ns** | **-0.586 ns** |
+| Two clocks (run 20) | network +0.980 ns | | | core **-0.521 ns** |
+
+14,072 LUTs (34.3 %), 10,373 FF, 11 RAMB36, 1 RAMB18, 0 DSP. All latency figures use 156.25 MHz, the clock of a 64-bit 10G data path, which is met. No RTL changed in item 7, so
+no new Vivado run was made. **There is no Alveo U50 result**: the part is not installed.
+
+### Verification
+
+| | |
+|---|---|
+| cocotb | RTC 5, async FIFO 5, one-clock FIFO 1, histogram 2, book 6, framer 8, pipeline 27 with one clock and 27 with two; ITCH-lite 10 |
+| Replay tools | 19 unit tests: file formats, cut-off downloads, wire timing, window cut without look-ahead, reference book |
+| Mutation | every suite re-run for item 7; all non-equivalent faults caught, see `BREAKTHROUGH_LOG.md` |
+| Lint | Verilator `-Wall` clean, both clock configurations |
+
+## Reproduce
+
+Simulation and replay (Linux or WSL2, with Icarus, Verilator, cocotb):
+
+```bash
+make itch-sim itch-book itch-hist ptp-sim itch-lint replay-test      # regression
+
+make replay-gen REPLAY=replay/gen && make replay-run REPLAY=replay/gen          # synthetic burst, RTL against C++
+
+# real data: the first 1.3 GB reach 10:03 exchange time; the reader accepts a file that stops in the middle
+mkdir -p ~/itch_data && curl -r 0-1300000000 -o ~/itch_data/S112825-prefix.gz \
+     'https://emi.nasdaq.com/ITCH/Nasdaq%20ITCH/S112825-v50.txt.gz'
+python3 scripts/replay_itch_pcap.py itch ~/itch_data/S112825-prefix.gz --start 09:35:00 --count 600000 \
+     --watch INTC,F,SOFI,T,PFE,NVDA,PLTR,AAPL -o replay/low0935
+make replay-run REPLAY=replay/low0935
+python3 scripts/replay_itch_pcap.py report replay/low09*              # several folders pooled
+
+python3 scripts/replay_itch_pcap.py pcap capture.pcapng --port 26400 --base-px 1780000 -o replay/cap     # a capture of your own
+```
+
+Vivado (Tcl console; the settings stay set until they are changed or the console is closed):
+
+```tcl
+cd C:/path/to/fpga-pipeline/syn
+
+# 1. Kintex-7, one clock: synthesis, place and route at 156.25 MHz
+set ASYNC_CORE 0
+set RUN 22-short-name
+source build.tcl                      ;# reports in syn/runs/22-short-name
+# then, from a command prompt, 200 / 222 / 250 / 286 MHz in parallel:   syn\run_sweep_par.bat 22-short-name
+
+# 2. Two clocks: network 156.25 MHz, book 250 MHz; checks every crossing after routing
+close_project
+set ASYNC_CORE 1
+set CORE_PERIOD 4.0
+set RUN 23-short-name-async
+source build.tcl
+report_cdc -details -file runs/$RUN/cdc_details.rpt
+report_clock_interaction -file runs/$RUN/clock_interaction.rpt
+
+# 3. Alveo U50 at 322.265625 MHz: needs the xcu50 part, never run
+close_project
+set ASYNC_CORE 0
+unset RUN
+source build_u50.tcl                  ;# reports in syn/runs/u50-322
+```
+
+## Open points, most important first
+
+1. **The two book rules above** (ghost orders, collisions). They decide whether an order is *right*, which matters more than another cycle. The model experiment says what to expect; the RTL cost is not known.
+   A replace whose add half fails has to become a delete, which the two-slot pipeline already executes as its first half. The table needs more slots, or two ways, or both.
+2. One base price per symbol and a window that follows the market.
+3. Orders are lost behind the book when they are decided faster than one per 12 cycles (item 8). It never happened in the real windows.
+4. 250 MHz is missed (items 9 and 10).
+5. Sequence gaps are detected but not repaired; no OUCH session; no hardware.

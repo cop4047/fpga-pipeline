@@ -79,4 +79,30 @@ So on one clock the wire always delivers slots more slowly than the book uses th
   other case: 35 of 120 orders lost and counted when one symbol fires every 7.4 cycles (backlog item 8).
 - With a separate, slower core clock the argument above changes with the clock ratio. At 250 MHz the same bursts pass without
   overflow; at 50 MHz the message FIFO overflows, and the lost messages are counted (`test_burst_and_overflow`).
-- The bursts are synthetic. No Nasdaq capture has been replayed.
+- The bursts above are synthetic. The next section uses real messages.
+
+## Real Nasdaq messages, RTL against C++
+
+Added 2026-12-23. RTL: simulation (Verilator, one clock, 156.25 MHz). C++: measured on one core of a Ryzen 9 8945HX laptop under WSL2. How both are timed, and what favours the CPU,
+is in [OVERNIGHT_SUMMARY.md](OVERNIGHT_SUMMARY.md); the traffic comes from `scripts/replay_itch_pcap.py`. Eight windows of 600,000 messages (28 November 2025, from 09:30, 09:35, 09:40 and 09:45, two watch lists):
+
+| ns after the last byte of the message is on the wire | events | p50 | p99 | p99.9 | max |
+|---|---|---|---|---|---|
+| Order: **RTL** [sim] | 214 | **25.6** | **32.0** | n < 1,000 | 32.0 |
+| Order: C++ [CPU] | 214 x 10 | 140 | 1,295 to 1,386 | n < 1,000 | 14,000 to 70,000 |
+| Order: C++, processing alone | 214 x 10 | 140 | 471 to 531 | n < 1,000 | 990 to 8,200 |
+| Book update: **RTL** [sim] | 61,260 | **25.6** | **32.0** | **32.0** | 32.0 |
+| Book update: C++ [CPU] | 61,260 x 10 | 50 to 60 | 1,172 to 1,192 | 2,100 to 3,500 | up to 3.0 ms |
+
+60 synthetic multi-symbol sets of 20,000 messages:
+
+| ns after the last byte of the message is on the wire | events | p50 | p99 | p99.9 | max |
+|---|---|---|---|---|---|
+| Order: **RTL** [sim] | 1,416 | **25.6** | **32.0** | **57.6** | 57.6 |
+| Order: C++ [CPU] | 1,416 x 10 | 126 to 128 | 444 to 549 | 41,000 to 65,000 | up to 130,000 |
+| Order: C++, processing alone | 1,416 x 10 | 90 | 321 | 431 to 541 | 16,000 to 48,000 |
+| Book update: **RTL** [sim] | 393,304 | **25.6** | **32.0** | **32.0** | 32.0 |
+| Book update: C++ [CPU] | 393,304 x 10 | 90 | 433 to 8,200 | 69,000 to 171,000 | up to 2.0 ms |
+
+C++ ranges are three runs on a laptop that was otherwise idle but not tuned. Most of the C++ p99 on the real data is the wait for the end of a frame (1.2 us for a full one).
+The wire is busy between 0.4 % and 5.4 % of the time in the real windows, so there is almost no queueing: this measures the pipeline, not its behaviour under load. The line-rate bursts above do that.

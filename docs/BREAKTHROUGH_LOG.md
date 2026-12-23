@@ -398,3 +398,66 @@ Invariants checked in every cycle of every test, clock crossings signed off by t
 - `cfg_*` and the counters still cross without synchronisers. They are ports here, so nothing times them; whoever connects them to registers has to constrain them.
 - The assertions hold for the traffic that was simulated. They are not a formal proof.
 - No `agy` review, as instructed.
+
+## Item 7 (2026-12-23): real Nasdaq messages through RTL and C++, and what they say about the book
+
+| | Before (`929e860`) | After |
+|---|---|---|
+| Traffic | generated only | **4.8 million messages of a Nasdaq file** (8 windows, 28 November 2025), 1.2 million generated in multi-symbol bursts, pcap / pcapng reader |
+| Last byte -> order, RTL, real messages: p50 / p99 / max [sim] | - | 25.6 / 32.0 / 32.0 ns (214 orders) |
+| Same, C++ on one laptop core: p50 / p99 [CPU] | not on the same time axis | 140 / 1,295 to 1,386 ns; processing alone 140 / 471 to 531 ns |
+| Last byte -> book, RTL: p50 / p99 / p99.9 [sim] | - | 25.6 / 32.0 / 32.0 ns (61,260 updates) |
+| Best bid and ask equal to the true ones, real messages | **unknown** | **27.6 %** of 150,258 messages for watched stocks |
+| RTL, tick-to-trade, timing, area | | unchanged, no RTL edit, no new Vivado run |
+
+### Target
+Replay the real feed through RTL and C++ on one time axis, compare p50 / p99 / p99.9, and write the dossier.
+
+### Falsify: what could make the result wrong or worthless
+1. **Nasdaq's files have no packets**, only messages with timestamps. Framing has to be invented, and it decides how long software waits.
+2. **The design cannot hold these stocks.** All symbols share one base price and 64 ticks, so at most one of them fits.
+3. **Cocotb is too slow.** Watched stocks are 0.6 to 5 % of the feed, so hundreds of thousands of messages give a few dozen orders.
+4. **Bit-exact is not the same as right.** RTL, C++ and model share their rules. If a rule is wrong for the real feed, all three agree on a wrong book.
+5. **"p99.9" of 214 orders is a made-up number.**
+6. **Different clocks.** A C++ time from "frame in memory" and an RTL time from "last byte" do not compare.
+
+### Disprove: what was built
+- **Packetiser without a tuning knob**: whenever the 10 Gb/s wire is free, everything that is due goes into one frame. Captures (pcap) keep their own frames.
+- **Window cut without look-ahead**: each stock is shifted by whole ticks to the middle of the window; shift and opening book use only earlier messages (unit test: changing everything after the start changes neither).
+- **Verilator harness** (`tb_itch/replay/replay.cpp`): every update, drop, reject, order byte and counter against the model, assertions compiled in; the design's own latency has to equal the counted one for every order.
+  Idle time is skipped when the pipeline is empty.
+- **`cpu_itch50 --replay`** on the RTL's time axis: end of the frame, plus queue behind earlier frames, plus measured processing time.
+- **A second book without limits** next to the model: is the design's best bid and ask the true one?
+- **The report leaves out** p99 below 100 and p99.9 below 1,000 different events. The synthetic sets supply 1,416 orders for it.
+
+### Evidence
+- [sim] All 8 real windows and all 60 synthetic sets bit-exact in RTL and C++; no FIFO overflow. pcap round trip gives identical vectors.
+- **The book is mostly wrong on real data, and why** (model experiments on the same frames):
+
+| Best bid and ask right after | All | Lower-priced list | Large caps |
+|---|---|---|---|
+| as built | 27.6 % | 27.3 % | 27.8 % |
+| a replace that cannot be stored still removes the old order | 72.2 % | 72.7 % | 72.0 % |
+| 65,536 table slots | 59.7 % | 64.9 % | 56.5 % |
+| both | 88.5 % | 98.9 % | 82.0 % |
+
+  28.5 % of the watched Adds hit an occupied slot. Item 5 said "how much rarer on real order references was not measured": now it is, and it is not rare. What is left with both changes is mostly the price window.
+- **The harness was checked**: four corrupted expectations (book, drop, order byte, counter) and two broken forwarding paths are reported.
+- **The same two broken forwarding paths pass a 300,000-message real window.** Watched messages are too far apart to meet in the pipeline. Replay does not replace the random tests.
+- Regression: pipeline 27 with one clock and 27 with two (new: `test_replay_burst`), book 6, framer 8, histogram 2, RTC 5, async FIFO 5, one-clock FIFO 1, ITCH-lite 10, replay tools 19 (new). Book and pipeline also at
+  `SYM_W=2 ORD_AW=10`. C++ port bit-exact on the 20,000-frame vectors (unchanged by the refactoring) and on three signal sets.
+- Every mutation suite re-run: book and risk 122/122, forwarding 122 of 123 (1 equivalent), sizes 13/13, histogram 30 of 31 (1 equivalent), OUCH 35/35, timestamps in the pipeline 16 of 17 (1 equivalent), framer 22 of 23
+  (1 equivalent), clock wiring 5/5, async FIFO 13/13, RTC 8/8, timestamps in the framer 5/5, assertions 20/20. To save time the last 40 pipeline mutants ran one test per process instead of the whole suite in
+  order; each counts only if the unmutated design passes the deciding test under the same settings.
+- Verilator `-Wall`: clean in both clock configurations.
+- A fault in the new benchmark was found by its own output (a median of 0.0 ns): the timer cost was measured once, before the core had reached its clock, and too much was subtracted. It is measured before every pass now, and all C++
+  numbers were taken again.
+
+### Limits of the claim
+- **The orders of the replay are not trades anyone would want**: the trigger is a price threshold, and it looks at a book that is wrong most of the time. The latency is that of the pipeline, not of a strategy.
+- Rebuilt packets, shifted prices, one trading day (shortened, the day after Thanksgiving), the first 20 minutes only, 16 watch-list entries chosen by hand. The two watch lists share the same 2.4 million messages.
+- The pcap reader was tested with files made by this project, not with a capture from Nasdaq.
+- C++ on an untuned laptop: its p99.9 and max describe the operating system. NIC, PCIe and kernel are not counted, which favours the CPU; MAC and PHY are not counted for the FPGA.
+- Two clocks were tested with the small synthetic replay only, not with the real windows.
+- **The book rules were not changed here.** That touches RTL, model, C++ and timing, and needs its own item.
+- No `agy` review, as instructed.

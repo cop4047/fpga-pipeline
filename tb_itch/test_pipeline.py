@@ -26,6 +26,7 @@ from cocotb.utils import get_sim_time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "model"))
 import itch50 as I  # noqa: E402
+import itch_replay as R  # noqa: E402
 import test_book  # noqa: E402  (its generator of dependent messages)
 import test_hist  # noqa: E402  (the bin edges of the latency histogram)
 
@@ -1363,6 +1364,45 @@ async def test_line_rate_burst(dut):
             assert name != "market mix" or (len(ttt) >= 45 and set(ttt) <= {TTT, TTT + 1}), ttt
     if not ASYNC:
         _save("line_rate_burst", report)
+
+
+@cocotb.test()
+async def test_replay_burst(dut):
+    """The path of scripts/replay_itch_pcap.py in small: multi-symbol bursts with a real time axis (lone messages, full frames,
+    quiet periods), every frame at its start cycle on a 10 Gb/s wire.  Bit-exact, and on one clock the time a message takes
+    does not depend on the traffic: 4 cycles, 5 for a replace.  Long idle periods are cut to 100 cycles."""
+    env = Env(dut)
+    await env.start(I.Cfg(buy_px=1_500_000 + 32 * 100))
+    cfg, n = env.cfg, 0
+    env.model = R.Checked(cfg)
+    frames, starts = R.packetise(R.gen_burst(random.Random(11), cfg, 2500), cfg, 1, 0)
+    tob_t = []
+
+    async def watch():
+        while True:
+            await RisingEdge(dut.clk)
+            if int(dut.tap_tob_valid.value):
+                tob_t.append(now_ps())
+    w = cocotb.start_soon(watch()) if not ASYNC else None
+    end = 0
+    for f, s in zip(frames, starts):
+        for _ in range(min(s - end, 100) if n else 0):
+            await RisingEdge(dut.clk)
+        await env.send_frame(f, flow_ctl=False)
+        end, n = s + R.beats(f), n + 1
+    await env.drain()
+    env.check()
+    m = env.model
+    assert len(env.orders) >= 5 and max(map(len, frames)) > 300 and len(m.tobs) == len(m.tob_msg) > 500
+    if ASYNC:
+        return
+    w.cancel()
+    lat = []
+    for t, i in zip(tob_t, m.tob_msg):
+        fno, off = m.emit_pos[i]
+        lat.append((t - env.frame_beats[fno][off // 8]) // PERIOD_PS - 1)
+        assert lat[-1] == TTT + (m.emitted[i][0] == ord("U")) or (lat[-1] == TTT + 1 and m.emitted[i - 1][0] == ord("U")), (i, lat[-1])
+    dut._log.info(f"{len(frames)} frames, {len(lat)} book updates, {len(env.orders)} orders; last byte -> book p50 {pct(lat, 50)}, p99 {pct(lat, 99)}, max {max(lat)} cycles")
 
 
 @cocotb.test()

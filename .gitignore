@@ -26,3 +26,7 @@ syn/**/*.log
 tb/**/*.log
 tb_itch/**/*.log
 baseline/**/*.log
+
+# replay folders (large; the Nasdaq data is not redistributed here)
+/replay/
+.pytest_cache/

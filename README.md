@@ -8,9 +8,10 @@ design itself. The book can run on a separate core clock behind Gray-coded
 asynchronous FIFOs.
 
 Verified in simulation with cocotb against a Python golden model and a C++ software
-baseline, with mutation testing. Implemented in Vivado (out-of-context) at 200 and
+baseline, with mutation testing and a replay of 4.8 million messages from a real Nasdaq file. Implemented in Vivado (out-of-context) at 200 and
 222 MHz on a Kintex-7 (250 MHz missed by 0.320 ns). **There is no board bring-up yet: all latency figures are
-from RTL simulation.**
+from RTL simulation. The book is also not fit for the real feed yet:** in that replay its best bid and ask were the true ones after only 27.6 % of the
+messages for watched stocks, because of two table rules explained in [docs/OVERNIGHT_SUMMARY.md](docs/OVERNIGHT_SUMMARY.md).
 
 ## Architecture
 
@@ -47,9 +48,10 @@ Protocol rules and design decisions: [docs/ITCH50.md](docs/ITCH50.md).
 |---|---|
 | Tick-to-trade (RTL simulation, idle pipeline) | **4 cycles = 25.6 ns at 156.25 MHz**, the same for all 8 byte lanes a message can start in, with the microprice signal and all risk limits active. Measured from the clock edge where the triggering message's last byte is on `s_axis` to the launch of the **first** beat of the order on `m_axis`; the last of its 12 beats is launched 11 cycles later. Excludes MAC, PCS and PHY. |
 | Line-rate bursts (RTL simulation, 1,000 to 2,000 messages, no idle cycle) | No queue: a message waits 0 cycles, or 1 right behind a replace. Last byte to updated book 4 cycles at the median, 5 at the 99th percentile and at most (market mix; the previous book: 6, 14 and 16, and messages lost in five of the eight mixes). [docs/LATENCY_REPORT.md](docs/LATENCY_REPORT.md) |
+| Real Nasdaq messages (RTL simulation, 8 windows of 600,000 messages, packets rebuilt from timestamps) | RTL, C++ and model agree in every book update, drop and order byte. Last byte to updated book 25.6 ns at the median, 32.0 ns at p99.9 and at most, over 61,260 updates; the 214 orders took 25.6 or 32.0 ns. The C++ port on one laptop core, on the same time axis: 140 ns at the median for an order, p99 1.3 to 1.4 us, most of that waiting for the end of the frame. |
 | With a separate core clock (`ASYNC_CORE=1`, 250 MHz) | 9 to 10 cycles = 58 to 64 ns on an idle pipeline, for the clock phases the tests hit. The two crossings and the lost early start cost about 32 to 38 ns. Core clocks slower than the network clock queue messages, so latency there includes waiting (see [docs/PTP_CDC.md](docs/PTP_CDC.md)). |
 | Hardware timestamps | 64-bit RTC (32.32 ns format) in the network domain; every message is stamped when its last byte arrives and the stamp travels with the message into the order. In simulation, the latency the design reports for every order equals the simulator's own timeline, in both clock configurations. |
-| Regression | RTC 5/5, async FIFO 5/5, one-clock FIFO 1/1, latency histogram 2/2, book on its own 6/6, pipeline 26/26 in both clock configurations, framer 8/8. Book and pipeline also at 4 symbols and 1,024 orders. Constrained-random traffic checked bit-exactly against the Python model (top of book, drop reasons, order bytes, counters). |
+| Regression | RTC 5/5, async FIFO 5/5, one-clock FIFO 1/1, latency histogram 2/2, book on its own 6/6, pipeline 27/27 in both clock configurations, framer 8/8, replay tools 19/19. Book and pipeline also at 4 symbols and 1,024 orders. Constrained-random traffic checked bit-exactly against the Python model (top of book, drop reasons, order bytes, counters). |
 | Mutation testing | Framer 22/22 non-equivalent bugs caught (23 injected); book and risk gate 122/122, its forwarding paths and cached levels 122/122 (123 injected); table sizes and widths 13/13; latency histogram 30/30 (31 injected); OUCH transmitter and early start 35/35; timestamp, clock and CDC additions 47/47 (48 injected); assertions in the RTL 20/20, where the intended assertion itself has to report the fault. Each equivalent mutant is explained in the script. |
 | Lint | Verilator `-Wall` clean |
 | Vivado timing (post-route, out-of-context, `xc7k70tfbg676-2`, one clock) | WNS +0.701 ns at 156.25 MHz, +0.145 ns at 200 MHz, **-0.045 ns at 222 MHz and -0.586 ns at 250 MHz (both missed)**; one run each. Placement noise is about ±0.5 ns: the run before, with almost the same RTL, had +0.227 / +0.134 / -0.320 ns at 200 / 222 / 250 MHz. With 4 symbols and 1,024 orders the design had +0.089 / +0.045 / -0.347 ns. Full history, with the change behind each run and the limiting path: [docs/TIMING_LOG.md](docs/TIMING_LOG.md). |
@@ -72,8 +74,10 @@ skew is not estimated. The `tns` column in the sweep CSVs is unreliable (always 
   (every 7.4 cycles in the test), so a long burst of triggers overflows the 8-entry order FIFO.
 - OUCH is sent as a bare UDP payload: no SoupBinTCP or UFO session, no login, and exchange responses are not read.
 - Sequence gaps are detected but not recovered. Only the first 36 bytes of a message are used.
-- Verification is simulation against a model of the specification written for this
-  project. Real Nasdaq capture data has not been replayed.
+- Verification is simulation against a model of the specification written for this project. Real Nasdaq messages were replayed, but in packets
+  rebuilt from their timestamps, and with each stock's prices shifted into the shared 64-tick window.
+- **On that data the book is mostly wrong** (best bid and ask right after 27.6 % of the messages): a replace whose new order cannot be stored leaves the old order in the book for good, and
+  28.5 % of the Adds collide in the direct-mapped table. In the model, a corrected replace rule and 65,536 slots bring it to 88.5 %, and to 98.9 % for stocks that stay inside the window.
 - Latency excludes the MAC, PCS and PHY and is not a hardware measurement.
 
 Details: [docs/ITCH50.md](docs/ITCH50.md), [docs/SPEC.md](docs/SPEC.md) sections 5.4 and 10.
@@ -87,15 +91,19 @@ rtl/       ITCH 5.0:  mdp_itch_frame  mdp_itch_unit  mdp_itch_book  mdp_itch_top
            timestamp + CDC: mdp_ptp_rtc  mdp_lat_stats  mdp_lat_hist  mdp_async_fifo  mdp_sync2  mdp_rst_sync
            ITCH-lite: mdp_hdr_parse  mdp_msg_asm  mdp_book  mdp_order_tx  mdp_top
 model/     itch50.py   ITCH 5.0 / MoldUDP64 golden model, frame builders, generator
+           itch_replay.py  test_itch_replay.py   file readers, burst generator, wire timing, unlimited reference book
+scripts/   replay_itch_pcap.py   replay of Nasdaq files, pcap captures and synthetic bursts
            mdp_model.py   ITCH-lite model
 baseline/  cpu_itch50.cpp  gen_itch_vectors.py   C++ software baseline, bit-exact check + benchmark
 tb_itch/   test_framer.py  test_book.py  test_pipeline.py  test_hist.py  test_sync_fifo.py  test_rtc.py  test_async_fifo.py  mutation_test.py  Makefile
+           replay/replay.cpp   replay harness (Verilator)
 tb/        ITCH-lite testbench and mutation test
 syn/       build.tcl  build_u50.tcl  cdc_check.tcl  sweep.tcl  sweep_one.tcl  run_sweep_par.bat  cdc.xdc  yosys*.ys  board_template.xdc
            runs/<NN-name>/   raw Vivado reports for each logged run
 docs/      ITCH50.md       protocol rules and design decisions (current design)
            PTP_CDC.md      timestamps, clock-domain crossing, what is and is not verified
            LATENCY_REPORT.md  latency percentiles under line-rate bursts (simulated)
+           OVERNIGHT_SUMMARY.md  technical dossier: architecture, benchmarks, real-data findings, how to reproduce
            TIMING_LOG.md   Vivado timing history, one row per RTL change
            SPEC.md         specification of the earlier ITCH-lite design
            DESIGN_NOTES.md rationale and trade-offs of the ITCH-lite design
@@ -122,6 +130,9 @@ make itch-inv-mutation    # faults that the assertions in the RTL have to report
 make itch-size-mutation   # table sizes and widths (13 bugs), latency histogram (31)
 make itch-yosys           # open-source resource estimate
 make sim lint mutation    # the same for the earlier ITCH-lite design
+make replay-test          # unit tests of the replay tools
+make replay-gen replay-run   # synthetic multi-symbol burst through RTL (Verilator) and C++: bit-exact check, p50 / p99 / p99.9 side by side
+python3 scripts/replay_itch_pcap.py --help    # the same with a Nasdaq file or a pcap capture
 # software baseline (bit-exact check against the model, then benchmark)
 cd baseline && make itch-check && make itch-bench
 ```
@@ -173,13 +184,14 @@ its closure history is in [docs/TIMING_LOG.md](docs/TIMING_LOG.md).
 
 ## Roadmap
 
-1. **Timing.** 250 MHz is missed by 0.586 ns (0.521 ns for the core clock of the two-clock build); the limit is the choice of the new best level and size in the book's RD stage, mostly routing. Run the U50 build.
-2. **Hardware.** Integrate a 10G MAC (for example Forencich `verilog-ethernet`) and
+1. **Book rules for the real feed.** Turn a replace that cannot be stored into a delete, and a larger or set-associative order table; then a base price per symbol.
+2. **Timing.** 250 MHz is missed by 0.586 ns (0.521 ns for the core clock of the two-clock build); the limit is the choice of the new best level and size in the book's RD stage, mostly routing. Run the U50 build.
+3. **Hardware.** Integrate a 10G MAC (for example Forencich `verilog-ethernet`) and
    cross clocks with the existing Gray-coded FIFOs. A board needs SFP+ and 10G-capable
    transceivers (Artix-7 GTP cannot do 10G); check that the device is supported by the
    Vivado edition in use. A 1G version of the same architecture is a smaller first
    hardware milestone.
-3. **Latency measured on hardware** with the timestamp core at ingress and egress.
-4. **Order output without drops** when many triggers fire in a burst.
-5. **Formal checks** (SymbiYosys) on the FIFOs and on the level-quantity to
+4. **Latency measured on hardware** with the timestamp core at ingress and egress.
+5. **Order output without drops** when many triggers fire in a burst.
+6. **Formal checks** (SymbiYosys) on the FIFOs and on the level-quantity to
    occupancy-bit invariant. See [docs/SPEC.md](docs/SPEC.md) section 8.
