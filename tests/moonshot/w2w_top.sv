@@ -1,0 +1,129 @@
+// Wire-to-wire test top (simulation only): the unchanged mdp_itch_top on one clock, between the receive and the transmit side of
+// the open-source 10GBASE-R MAC/PCS eth_mac_phy_10g (verilog-ethernet, 64 bits at 156.25 MHz, see fetch_mac.sh).
+//
+//   serdes_rx (66 bits per cycle) -> PCS + MAC -> mdp_itch_top -> [bypass FIFO] -> MAC + PCS -> serdes_tx
+//
+// tb_txfifo = 0  m_axis is wired straight to the MAC.  mdp_itch_top has no tready, so beats offered while the MAC is not ready are lost.
+// tb_txfifo = 1  a FIFO that is bypassed while empty (no added cycle) catches them, as docs/ITCH50.md asks for.
+// Receive and transmit share one clock, as mdp_itch_top requires.  On a board that means clocking TX from the recovered clock.
+module w2w_top (
+    input  logic         clk, rst,
+    input  logic         tb_txfifo,                      // constant during a run
+    input  logic [2:0]   tb_break,                       // fault planted in the shadow trigger, see fast_trigger.sv
+    input  logic [63:0]  serdes_rx_data,
+    input  logic [1:0]   serdes_rx_hdr,
+    output logic [63:0]  serdes_tx_data,
+    output logic [1:0]   serdes_tx_hdr,
+    // configuration of mdp_itch_top
+    input  logic [15:0]  cfg_md_dport,
+    input  logic [79:0]  cfg_session,
+    input  logic [511:0] cfg_watch,
+    input  logic [31:0]  cfg_base_px, cfg_buy_px, cfg_qty,
+    input  logic         cfg_en, cfg_sig_en,
+    input  logic [3:0]   cfg_sig_edge,
+    input  logic [31:0]  cfg_max_qty, cfg_max_exp, cfg_col_lo, cfg_col_hi,
+    input  logic         risk_kill,
+    input  logic [47:0]  cfg_dst_mac, cfg_src_mac,
+    input  logic [31:0]  cfg_src_ip, cfg_dst_ip,
+    input  logic [15:0]  cfg_sport, cfg_odport, cfg_ip_csum,
+    input  logic [47:0]  cfg_tok_prefix,
+    input  logic [31:0]  cfg_tif, cfg_firm,
+    input  logic [7:0]   cfg_display, cfg_capacity, cfg_iso,
+    input  logic [31:0]  cfg_min_qty,
+    input  logic [7:0]   cfg_cross, cfg_customer,
+    // for the harness
+    output logic         o_ready, block_lock,
+    output logic         rx_v, rx_last, rx_bad,          // receive AXI-Stream; rx_bad: the MAC rejects the frame that ends here
+    output logic         ord_v, ord_last,                // m_axis
+    output logic         lost,                           // a beat of m_axis that nobody took
+    output logic [31:0]  tx_depth,                       // deepest fill of the bypass FIFO
+    output logic         lat_valid,
+    output logic [39:0]  lat_value,
+    output logic         tap_tob_valid, tap_drop_valid, tap_rej_valid,
+    output logic [31:0]  cnt_frm_good, cnt_frm_bad, cnt_msg, cnt_ord, cnt_drop, cnt_rej, cnt_ovf, cnt_trunc,
+    output logic [31:0]  ft_same, ft_missed, ft_false, ft_other, ft_older
+);
+    // ---- MAC and PCS
+    logic [63:0] rx_d, tx_d, m_d;
+    logic [7:0]  rx_k, tx_k, m_k;
+    logic        tx_v, tx_r, tx_l, m_v, m_l;
+    logic        unused_ok;
+    logic [95:0] u0, u1;
+    logic [15:0] u2;
+    logic [1:0]  u4, u6;
+    logic [6:0]  u7;
+    logic        u3, u5, u8, u9, u10, u11, u12, u13, u14;
+    assign unused_ok = &{1'b0, u0, u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11, u12, u13, u14};
+    eth_mac_phy_10g u_mac (
+        .rx_clk(clk), .rx_rst(rst), .tx_clk(clk), .tx_rst(rst),
+        .tx_axis_tdata(tx_d), .tx_axis_tkeep(tx_k), .tx_axis_tvalid(tx_v), .tx_axis_tready(tx_r), .tx_axis_tlast(tx_l), .tx_axis_tuser(1'b0),
+        .rx_axis_tdata(rx_d), .rx_axis_tkeep(rx_k), .rx_axis_tvalid(rx_v), .rx_axis_tlast(rx_last), .rx_axis_tuser(rx_bad),
+        .serdes_tx_data(serdes_tx_data), .serdes_tx_hdr(serdes_tx_hdr), .serdes_rx_data(serdes_rx_data), .serdes_rx_hdr(serdes_rx_hdr),
+        .serdes_rx_bitslip(u13), .serdes_rx_reset_req(u14),
+        .tx_ptp_ts(96'd0), .rx_ptp_ts(96'd0), .tx_axis_ptp_ts(u0), .tx_axis_ptp_ts_tag(u2), .tx_axis_ptp_ts_valid(u3),
+        .tx_start_packet(u4), .tx_error_underflow(u5), .rx_start_packet(u6), .rx_error_count(u7), .rx_error_bad_frame(u8),
+        .rx_error_bad_fcs(u9), .rx_bad_block(u10), .rx_block_lock(block_lock), .rx_high_ber(u11), .rx_status(u12),
+        .cfg_ifg(8'd12), .cfg_tx_enable(1'b1), .cfg_rx_enable(1'b1), .cfg_tx_prbs31_enable(1'b0), .cfg_rx_prbs31_enable(1'b0));
+    assign u1 = '0;
+
+    // ---- the design
+    /* verilator lint_off PINCONNECTEMPTY */
+    mdp_itch_top dut (
+        .clk, .clk_core(1'b0), .rst, .cfg_md_dport, .cfg_session, .cfg_watch, .cfg_base_px, .cfg_buy_px, .cfg_qty, .cfg_en,
+        .cfg_sig_en, .cfg_sig_edge, .cfg_max_qty, .cfg_max_exp, .cfg_col_lo, .cfg_col_hi, .risk_kill, .risk_exp_clr('0),
+        .cfg_dst_mac, .cfg_src_mac, .cfg_src_ip, .cfg_dst_ip, .cfg_sport, .cfg_odport, .cfg_ip_csum, .cfg_tok_prefix, .cfg_tif, .cfg_firm,
+        .cfg_display, .cfg_capacity, .cfg_iso, .cfg_min_qty, .cfg_cross, .cfg_customer,
+        .cfg_ptp_inc(40'h666666666), .cfg_ptp_trim('0), .ptp_set_en(1'b0), .ptp_set_time('0), .stat_clear(1'b0), .ptp_time(),
+        .s_tdata(rx_d), .s_tkeep(rx_k), .s_tvalid(rx_v), .s_tlast(rx_last),
+        .m_tdata(m_d), .m_tkeep(m_k), .m_tvalid(m_v), .m_tlast(m_l),
+        .tap_tob_valid, .tap_tob_sym(), .tap_tob_bid_vld(), .tap_tob_bid_px(), .tap_tob_ask_vld(), .tap_tob_ask_px(),
+        .tap_drop_valid, .tap_drop_reason(), .tap_rej_valid, .tap_rej_sym(), .tap_rej_reason(),
+        .lat_valid, .lat_value, .lat_last(), .lat_min(), .lat_max(), .lat_sum(), .lat_cnt(),
+        .hist_rd_en(1'b0), .hist_rd_bin('0), .hist_rd_valid(), .hist_rd_cnt(),
+        .cnt_frm_good, .cnt_frm_bad, .cnt_hb(), .cnt_eos(), .cnt_gap(), .cnt_dup(), .cnt_trunc, .cnt_msg, .cnt_ign(), .cnt_drop, .cnt_ord,
+        .cnt_ovf, .cnt_rej, .cnt_kill(), .o_ready, .dbg_msgq_count(), .dbg_ordq_count());
+    /* verilator lint_on PINCONNECTEMPTY */
+    assign ord_v    = m_v;
+    assign ord_last = m_l;
+
+    // ---- m_axis -> MAC
+    localparam int AW = 6;
+    logic [72:0] q [0:(1<<AW)-1];
+    logic [AW:0] wp, rp;
+    wire         empty = (wp == rp);
+    wire [AW:0]  fill  = wp - rp;
+    assign tx_v = m_v || !empty;
+    assign {tx_l, tx_k, tx_d} = empty ? {m_l, m_k, m_d} : q[rp[AW-1:0]];
+    wire         miss = m_v && !(empty && tx_r);          // the MAC does not take this beat now
+    assign       lost = miss && (!tb_txfifo || fill[AW]);
+    always_ff @(posedge clk) begin
+        if (miss) q[wp[AW-1:0]] <= {m_l, m_k, m_d};
+        if (rst) begin
+            {wp, rp} <= '0;
+            tx_depth <= '0;
+        end else begin
+            if (miss && !lost)  wp <= wp + 1'b1;
+            if (!empty && tx_r) rp <= rp + 1'b1;
+            if (32'(fill) > tx_depth) tx_depth <= 32'(fill);
+        end
+    end
+
+    // ---- shadow of a trigger that does not wait for the book
+    logic [11:0] i1, i2;
+    wire  [94:0] e1 = dut.u_book.ord_mem[i1];           // {vld, tag[52], sym[3], side, level[6], shares[32]}, as it is in this cycle
+    wire  [94:0] e2 = dut.u_book.ord_mem[i2];
+    always_ff @(posedge clk)                             // the slices below still mean what they say
+        if (dut.u_book.w_v && {dut.u_book.w_ent.vld, dut.u_book.w_ent.tag, dut.u_book.w_ent.sym, dut.u_book.w_ent.side, dut.u_book.w_ent.lvl, dut.u_book.w_ent.rem} != 95'(dut.u_book.w_ent))
+            $fatal(1, "w2w_top: order-table entry changed");
+    fast_trigger u_fast (
+        .clk, .rst, .BREAK(tb_break), .v(dut.f_valid), .len(dut.f_len), .m(dut.f_data[319:32]), .en(dut.u_book.en_q),
+        .base_px(cfg_base_px), .watch(cfg_watch), .thr_mask(dut.u_book.thr_mask), .col_mask(dut.u_book.col_mask),
+        .fired(dut.u_book.fired), .exp_ok(dut.u_book.exp_ok), .kill(dut.u_book.kill), .qty_bad(dut.u_book.qty_bad_q),
+        .idx1(i1), .idx2(i2), .e1_vld(e1[94]), .e1_side(e1[38]), .e2_vld(e2[94]), .e1_tag(e1[93:42]), .e1_sym(e1[41:39]),
+        .w_v(dut.u_book.w_v), .w_fin(dut.u_book.fin), .w_cond(dut.u_book.cond_px), .w_vld(dut.u_book.w_ent.vld),
+        .w_eside(dut.u_book.w_ent.side), .w_idx(dut.u_book.w_idx), .w_tag(dut.u_book.w_ent.tag), .w_sym(dut.u_book.w_sym),
+        .older(dut.u_book.dx_v || dut.u_book.a_v),
+        .b_fire(dut.u_book.go_px || (dut.u_book.go_sig && dut.u_book.z_neg)), .b_rej(dut.u_book.rej_px || (dut.u_book.rej_sig && dut.u_book.z_neg)),
+        .b_sym(dut.u_book.w_sym), .b_lvl(dut.u_book.n_ask_lvl),
+        .n_same(ft_same), .n_missed(ft_missed), .n_false(ft_false), .n_other(ft_other), .n_older(ft_older));
+endmodule

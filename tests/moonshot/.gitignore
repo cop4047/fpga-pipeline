@@ -1,0 +1,5 @@
+# downloaded MAC sources, simulator builds and generated traffic
+third_party/
+build/
+build_fast/
+out/

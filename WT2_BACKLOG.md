@@ -1,0 +1,11 @@
+﻿- [x] M1: Target: match the best published FPGA tick-to-trade systems. Try to disprove this design can. docs/research/MOONSHOT.md: published results with links and measurement endpoints; a wire-to-wire budget (transceiver, PCS, MAC, parse, book, risk, TX) marked measured, datasheet or estimate; the gap; changes ranked by ns saved against effort and risk; the result that would kill each; which board or device is needed, with price.
+- [ ] A1: Test whether the L2 book recovers correctly when more than 4 price levels exist and levels are removed, against an unlimited-depth reference.
+- [ ] A2: List truncations and assumptions the C++ and Python models share with the RTL.
+- [ ] A3: Randomised differential tests: collisions, full table, unknown refs, replaces, back-to-back same-level hits.
+- [ ] A4: Test MoldUDP64 gaps, duplicates, heartbeats, end of session and malformed lengths.
+- [ ] A5: Formal proofs for FIFOs and forwarding, with assumptions and cover points.
+- [ ] A6: Trace every claim in README.md to a log or test.
+- [ ] R1: docs/research/RELATED.md: related work, citing only papers opened, with links.
+- [ ] R2: docs/research/QUESTION.md: test whether the cost and tail-latency benefit of stall-free forwarding is a defensible research question.
+- [ ] R3: Reproducible simulation comparing commits before and after deea6a5 on identical real and synthetic traffic. Report p50, p99, p99.99, max, drops.
+- [ ] R4: docs/research/GAPS.md: what a sceptical FPL or FCCM reviewer would reject, and the experiment answering each.

@@ -1,0 +1,118 @@
+// Shadow trigger (experiment, simulation only, not synthesised).  It decides in the FIRST cycle after the beat with the
+// message's last byte and is compared with what mdp_itch_book decides 3 (A, F) or 4 (U) cycles later.  It drives nothing.
+//
+// Claim under test, for the price-only trigger (cfg_sig_en = 0):
+//   fired[s] always equals "the best ask of s is at or below the threshold".  So an order needs a message that puts a sell
+//   order at or below the threshold while no other is there: an accepted sell Add, or a Replace of a sell order.  The new best
+//   ask is then that message's own price.  Neither the level totals nor the best-price logic are needed for the decision:
+//   the message, one bit per symbol and one or two order-table lookups are enough.
+// Not true for the first message of a stock after cfg_en or the threshold has changed over a filled book: `fired` is out of date
+// until then (`make enable`).  A real version has to leave that one decision to the book.
+//
+// Everything used here is in a register in that cycle, or is forwarded from the book's WR stage.  The table lookups would have to be
+// issued earlier than today: the reference of an A, F or U is complete 16 or more bytes before the message ends, the new
+// reference of a U 8 bytes before.
+// BREAK plants one fault, to show that the comparison notices it:
+//   1 no forwarding of `fired`   2 occupied slot ignored   3 side ignored   4 no forwarding of the table entry
+module fast_trigger #(
+    parameter int SYM_W = 3, LVL_W = 6, ORD_AW = 12, TICK = 100,
+    localparam int TAG_W = 64 - ORD_AW, N_SYM = 1 << SYM_W, N_LVL = 1 << LVL_W
+) (
+    input  logic               clk, rst,
+    input  logic [2:0]         BREAK,
+    input  logic               v,            // message complete (framer output)
+    input  logic [15:0]        len,
+    input  logic [287:0]       m,            // first 36 bytes, byte 0 on top
+    input  logic               en,
+    input  logic [31:0]        base_px,
+    input  logic [N_SYM*64-1:0] watch,
+    input  logic [N_LVL-1:0]   thr_mask, col_mask,
+    input  logic [N_SYM-1:0]   fired, exp_ok,
+    input  logic               kill, qty_bad,
+    // order-table entries at the slots of the first and the second reference
+    output logic [ORD_AW-1:0]  idx1, idx2,
+    input  logic               e1_vld, e1_side, e2_vld,
+    input  logic [TAG_W-1:0]   e1_tag,
+    input  logic [SYM_W-1:0]   e1_sym,
+    // WR stage of the book: the write that is only just happening, and the state bit it leaves
+    input  logic               w_v, w_fin, w_cond, w_vld, w_eside,
+    input  logic [ORD_AW-1:0]  w_idx,
+    input  logic [TAG_W-1:0]   w_tag,
+    input  logic [SYM_W-1:0]   w_sym,
+    input  logic               older,        // the book still has an older message in DX or RD
+    // what the book decides
+    input  logic               b_fire, b_rej,
+    input  logic [SYM_W-1:0]   b_sym,
+    input  logic [LVL_W-1:0]   b_lvl,
+    output logic [31:0]        n_same, n_missed, n_false, n_other, n_older
+);
+    wire [7:0]  t    = m[287:280];
+    wire        af   = (t == 8'h41 && len == 16'd36) || (t == 8'h46 && len == 16'd40);
+    wire        u    = (t == 8'h55 && len == 16'd35);
+    wire [63:0] ref1 = m[199:136], ref2 = m[135:72];
+    wire [31:0] shs  = u ? m[71:40] : m[127:96];
+    wire [31:0] px   = u ? m[39:8]  : m[31:0];
+    assign idx1 = ref1[ORD_AW-1:0];
+    assign idx2 = ref2[ORD_AW-1:0];
+
+    // price -> level
+    logic             px_ok;
+    logic [LVL_W-1:0] lvl;
+    always_comb begin
+        px_ok = 1'b0;
+        lvl   = '0;
+        for (int k = 0; k < N_LVL; k++) if ({1'b0, px} == {1'b0, base_px} + 33'(k * TICK)) begin px_ok = 1'b1; lvl = LVL_W'(k); end
+    end
+    logic             hit;
+    logic [SYM_W-1:0] a_sym;
+    always_comb begin
+        hit   = 1'b0;
+        a_sym = '0;
+        for (int i = N_SYM-1; i >= 0; i--) if (m[95:32] == watch[64*i +: 64]) begin hit = 1'b1; a_sym = SYM_W'(i); end
+    end
+
+    // table entries, the write of this cycle forwarded
+    wire f1 = (BREAK != 4) && w_v && w_idx == idx1;
+    wire f2 = (BREAK != 4) && w_v && w_idx == idx2;
+    wire v1 = f1 ? w_vld : e1_vld;
+    wire v2 = f2 ? w_vld : e2_vld;
+    wire hit1 = v1 && (f1 ? w_tag : e1_tag) == ref1[63:ORD_AW];
+    wire s1   = f1 ? w_eside : e1_side;
+
+    wire add_ok = af && hit && (m[135:128] == 8'h53 || (BREAK == 3 && m[135:128] == 8'h42)) && (!v1 || BREAK == 2);
+    wire rep_ok = u && hit1 && s1 && (!v2 || idx1 == idx2);
+    wire [SYM_W-1:0] sym = u ? (f1 ? w_sym : e1_sym) : a_sym;
+    wire armed  = !((BREAK != 1 && w_fin && w_sym == sym) ? w_cond : fired[sym]);
+    wire go     = v && en && (add_ok || rep_ok) && px_ok && shs != 0 && thr_mask[lvl] && armed;
+    wire pass   = !kill && exp_ok[sym] && col_mask[lvl] && !qty_bad;
+
+    typedef struct packed {
+        logic             fire, rej;
+        logic [SYM_W-1:0] sym;
+        logic [LVL_W-1:0] lvl;
+    } dec_t;
+    localparam int W = $bits(dec_t);
+    dec_t now, af1, af2, af3, u1, u2, u3, u4, x;
+    assign now = {go && pass, go && !pass, sym, lvl};
+    assign x   = (u4.fire || u4.rej) ? u4 : af3;
+    wire   sx = x.fire || x.rej, sb = b_fire || b_rej;
+    always_ff @(posedge clk) begin
+        af1 <= u ? W'(0) : now;
+        af2 <= af1;
+        af3 <= af2;
+        u1  <= u ? now : W'(0);
+        u2  <= u1;
+        u3  <= u2;
+        u4  <= u3;
+        if (rst) begin
+            {af1, af2, af3, u1, u2, u3, u4} <= '0;
+            {n_same, n_missed, n_false, n_other, n_older} <= '0;
+        end else begin
+            n_same   <= n_same   + 32'(sx && sb && x == {b_fire, b_rej, b_sym, b_lvl});
+            n_other  <= n_other  + 32'(sx && sb && x != {b_fire, b_rej, b_sym, b_lvl});
+            n_missed <= n_missed + 32'(sb && !sx);
+            n_false  <= n_false  + 32'(sx && !sb);
+            n_older  <= n_older  + 32'(v && (af || u) && older);
+        end
+    end
+endmodule
