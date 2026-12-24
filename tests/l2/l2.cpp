@@ -6,6 +6,8 @@
 //   l2 nearest SIDE SEED              every (fourth, fifth, sixth) best level: the search for the fifth has to take the nearest
 //   l2 stack SIDE                     the whole order table, 4,096 orders of the largest size, on one level with others behind it
 //   l2 deep SEED MESSAGES             random traffic for 8 stocks, up to 64 levels a side, all message types, refused messages
+//   l2 moves SIDE REFS CYCLES SEED    every history of CYCLES consecutive messages or idle cycles about 3 or 4 references in two slots of the order
+//                                     table: replaces of every kind, and everything else around them
 //   l2 feed SEED MESSAGES             only what an exchange can send, with much that the design cannot store: whatever it holds, the exchange has, too
 //   l2 real FOLDER                    the messages of a folder made by scripts/replay_itch_pcap.py, and what the design's limits cost
 //   l2 show NAME                      ghost | ghost-order: a replace that the design cannot store (docs/AUDIT.md, finding 7)
@@ -756,6 +758,107 @@ void deep(Bench& b, uint64_t seed, uint64_t messages) {
                 commas(b.st.msgs).c_str(), commas(b.st.updates).c_str(), commas(b.st.refused).c_str(), commas(b.st.orders).c_str(), commas(b.st.refills).c_str(), b.st.deepest);
 }
 
+// ------------------------------------------------------------------------------------------------ moves
+// Replaces among all other messages about the same few orders: every history of CYCLES consecutive steps from every state of the table.  A message meets at
+// most the three slots in front of it in the pipeline, so CYCLES = 4 has everything that the last one can meet there.  Sizes are random.
+//   REFS 3   two references share a slot, the third has its own; one refused kind of new order, the reason at random
+//   REFS 4   two references in each slot, a price that does not fit and 0 shares apart
+// One stock and one side with two levels.  Sell orders: the better level is below the threshold.  Buy orders: the microprice against one large sell order.
+void moves(Bench& b, int side, int refs, int cycles, uint64_t seed) {
+    struct Op { char t; int ref, to, what; };                                // what: 0, 1 = level of the new order, 2 = refused (REFS 4: its price), 3 = 0 shares
+    struct Slot { int ref = -1, lvl = 0; uint32_t rem = 0; };
+    Rng g(seed);
+    Cfg c;
+    c.en = true;
+    c.sig = side == BID;
+    c.buy = c.px(c.sig ? N_LVL - 1 : 30);
+    b.reset(c);
+    const int sym = int(below(g, N_SYM)), at[2] = {side == ASK ? 20 : 40, side == ASK ? 40 : 20};
+    const std::string& w = c.watch[size_t(sym)];
+    if (side == BID) b.offer(add(new_ref(g, 4000), ASK, 20'000, w, c.px(41)));
+    std::array<uint64_t, 4> ref{};
+    const uint64_t slot = below(g, N_ORD / 2) * 2;                           // two slots that differ in one bit, references that differ in one bit of the tag
+    for (size_t i = 0; i < 4; i += 2) { ref[i] = new_ref(g, slot + i / 2); ref[i + 1] = ref[i] ^ 1ull << (12 + below(g, 51)); }
+
+    std::vector<Op> ops{{'-', 0, 0, 0}};
+    for (int r = 0; r < refs; r++) {
+        for (const int l : {0, 1}) ops.push_back({'A', r, 0, l});
+        ops.push_back({'D', r, 0, 0});
+        ops.push_back({'X', r, 0, 0});                                       // one share less
+        for (int to = 0; to < refs; to++) for (int k = 0; k < refs; k++) ops.push_back({'U', r, to, k});     // 3 or 4 kinds
+    }
+    const size_t O = ops.size(), N = size_t(cycles), states = refs == 3 ? 15 : 25;
+    std::array<Slot, 2> now{};
+    auto step = [&](std::array<Slot, 2>& s, const Op& x, uint32_t q) {       // what the design has to store
+        Slot& o = s[size_t(x.ref / 2)];
+        if (x.t == 'A') { if (o.ref < 0) o = {x.ref, x.what, q}; return; }
+        if (x.t == '-' || o.ref != x.ref) return;
+        if (x.t == 'X') { o.rem--; return; }
+        o.ref = -1;
+        Slot& n = s[size_t(x.to / 2)];
+        if (x.t == 'U' && x.what < 2 && n.ref < 0) n = {x.to, x.what, q};
+    };
+    auto code = [&](const std::array<Slot, 2>& s) {
+        size_t k = 0;
+        for (const Slot& o : s) k = 5 * k + size_t(o.ref < 0 ? 0 : 1 + 2 * (o.ref % 2) + o.lvl);
+        return k;
+    };
+    std::vector<size_t> pw(N + 1, 1);
+    for (size_t k = 1; k <= N; k++) pw[k] = pw[k - 1] * O;
+    const uint64_t total = states * pw[N];
+    std::vector<uint64_t> hit(25 * pw[N] / 64 + 1);
+    std::vector<std::vector<uint32_t>> left(N);                              // [k][a state and k steps]: how many histories that begin like this are still to come
+    for (size_t k = 0; k < N; k++) left[k].assign(25 * pw[k], uint32_t(pw[N - k]));
+    std::vector<size_t> run(N, 0);                                           // [k]: the state k steps ago and the steps since
+    for (int k = 1; k < cycles; k++) b.edge(nullptr);
+    const uint64_t first = b.now;
+    for (uint64_t seen = 0; seen < total; ) {
+        const bool open = left[N - 1][run[N - 1]] > 0;                       // a step that is new here, if there is one, and of those the one behind which most is still to come
+        std::array<uint32_t, 8> best{};
+        size_t op = O;
+        const size_t from = below(g, O);
+        for (size_t i = 0; i < O; i++) {
+            const size_t x = (from + i) % O, h = run[N - 1] * O + x;
+            if (open && (hit[h / 64] >> (h % 64) & 1)) continue;
+            std::array<uint32_t, 8> rest{};
+            for (size_t k = N - 1; k > 0; k--) rest[N - 1 - k] = left[k][run[k - 1] * O + x];
+            rest[N - 1] = ~0u;
+            if (op < O && rest < best) continue;
+            std::array<Slot, 2> then = now;
+            step(then, ops[x], 0);
+            rest[N - 1] = left[0][code(then)];
+            if (op == O || rest > best) { best = rest; op = x; }
+        }
+        if (open) {
+            const size_t h = run[N - 1] * O + op;
+            hit[h / 64] |= 1ull << (h % 64);
+            for (size_t k = 0; k < N; k++) left[k][h / pw[N - k]]--;
+            seen++;
+        }
+        for (size_t k = N - 1; k > 0; k--) run[k] = run[k - 1] * O + op;
+        const Op& x = ops[op];
+        const uint32_t q = 1000 + uint32_t(below(g, 60'000));
+        const Slot& o = now[size_t(x.ref / 2)];
+        if (x.t == 'X' && o.ref == x.ref && o.rem < 3) { std::printf("moves: an order ran dry\n"); std::exit(2); }
+        step(now, x, q);
+        run[0] = code(now);
+        const uint64_t r = ref[size_t(x.ref)], to = ref[size_t(x.to)];
+        if (x.t == '-') { if (b.bubble) b.edge(nullptr); b.edge(nullptr); }  // the second slot of a replace is no idle cycle
+        else if (x.t == 'A') b.offer(add(r, side, q, w, c.px(at[x.what])));
+        else if (x.t == 'D') b.offer(del(r));
+        else if (x.t == 'X') b.offer(take('X', r, 1));
+        else if (x.what < 2) b.offer(rep(r, to, q, c.px(at[x.what])));
+        else {
+            const uint64_t why = x.what == 3 ? 0 : refs == 4 ? 1 + below(g, 3) : below(g, 4);
+            const uint32_t px = why < 1 ? c.px(at[0]) : why < 2 ? c.px(N_LVL + int(below(g, 9))) : why < 3 ? c.px(-1 - int(below(g, 9))) : c.px(at[0]) + 1 + uint32_t(below(g, 99));
+            b.offer(rep(r, to, why ? q : 0, px));
+        }
+    }
+    b.finish();
+    std::printf("moves %s, %d references: all %s histories of %d consecutive steps from %zu states, %s cycles, %s orders sent\n", name(side), refs, commas(total).c_str(), cycles, states,
+                commas(b.now - first).c_str(), commas(b.st.orders).c_str());
+}
+
 // ------------------------------------------------------------------------------------------------ feed
 // What an exchange can send, with plenty that the design cannot store: prices that drift out of the window and back, prices between its ticks, another
 // stock, references that share their low 12 bits.  The design may lack orders, but each one it holds has to be on the exchange, with the same stock,
@@ -1080,6 +1183,7 @@ int main(int argc, char** argv) {
     else if (a[0] == "real" && a.size() > 1) { Bench b(1); real(b, a[1]); }
     else if (a[0] == "show" && a.size() > 1) { Bench b(1); show(b, a[1]); }
     else if (a[0] == "deep") { Bench b(num(1, 1)); deep(b, num(1, 1), num(2, 1'000'000)); }
+    else if (a[0] == "moves") { Bench b(num(4, 1)); moves(b, side(), int(num(2, 3)), int(num(3, 4)), num(4, 1)); }
     else if (a[0] == "feed") { Bench b(num(1, 1)); feed(b, num(1, 1), num(2, 1'000'000)); }
     else { std::fprintf(stderr, "unknown mode %s\n", a[0].c_str()); return 2; }
     return 0;

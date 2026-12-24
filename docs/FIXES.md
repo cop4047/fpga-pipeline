@@ -78,3 +78,38 @@ the second target was wrong as set.
 - 250 MHz is missed by 0.281 ns with the default flow, on a path in the book (size total to microprice sign), not in the new FIFO. The step from -0.093 is within the placement noise of +/-0.5 ns, but the build that met 250 MHz before
   (high effort) and the two-clock builds have not been repeated with this RTL, so **nothing is claimed for them**.
 - **No second opinion**: the review by `agy` that the project rules ask for was not possible, its quota was used up.
+
+## 2. A replace always takes the old order out (audit finding 7, ghost orders, 2026-12-24)
+
+**The bug.** A replace cancels one order and enters another. If the new one could not be stored (price outside the 64 ticks, its slot in use, 0 shares), the design dropped the *whole* message. On the
+exchange the old order was gone; here it stayed for good. The eight real windows made 358 of these ghosts, and after 61.0 % of the messages for watched stocks the best bid or ask was a price without a single order.
+RTL, C++ and model shared the rule, so no comparison between them could show it.
+
+**The fix.** The first step of a replace (remove the old order) no longer waits for the check of the new one. That check only decides whether the second step (add) follows. The drop is reported with its reason as before.
+**The book may lack orders that the exchange has, but it never holds one that is gone.** No extra cycle, and nothing new in front of a slow path: the check of the new slot now ends in one flop.
+
+| Eight windows of real messages, 150,258 book changes of watched stocks | Before | After | |
+|---|---|---|---|
+| Best bid and ask right, prices | 27.6 % | **72.2 %** | [sim] |
+| Best bid and ask right, prices and sizes | 11.6 % | 21.5 % | [sim] |
+| A best price at which the exchange has no order | 61.0 % | **0** | [sim] |
+| Ghost orders made | 358 | **0** | [sim] |
+| Orders asked for by the exchange's book: on time / later / never, of 266 | 138 / 45 / 83 | **178** / 51 / 37 | [sim] |
+| Area, one clock at 156.25 MHz: LUT / FF / block RAM (36 + 18 Kb) | 15,110 / 10,828 / 11 + 1 | 15,132 / 10,826 / 11 + 1 | [post-route] |
+| Slack at 156 / 200 / 222 / 250 MHz, one clock, default flow, ns | +0.754 / +0.294 / +0.128 / -0.281 | +0.769 / +0.248 / +0.131 / -0.164 (**missed**) | [post-route] |
+
+What is still wrong after it: orders lost to collisions in the order table and to the price window, see [AUDIT.md](AUDIT.md), finding 7.
+
+### Attempts to break it
+
+| Attack | Outcome |
+|---|---|
+| Every reason, with every kind of message right behind it, against results written by hand | right. The same tests fail on the RTL before the fix |
+| The audit's two cases over the wire, one and two clocks | right |
+| 16 million messages as an exchange can send them, prices drifting out of the window and back, references that collide: whatever the design holds, the exchange must have | not one order too many (`make -C tests/l2 ghosts`) |
+| Every history of 4 consecutive messages about three orders in two slots, with every kind of replace, both sides: no message sees further back | 76.8 million histories, no difference. With four orders, every history of 3: 26.6 million, no difference (`make -C tests/l2 moves`) |
+| The eight windows counted again with the Python model alone | all 128 counts agree |
+| The windows through a third-party 10GBASE-R MAC and PCS | 270 of 270 orders valid and equal to the model's |
+| 550 planted faults, nine new ones for this rule, the original bug among them | 547 caught, 3 change nothing (explained in `tb_itch/mutation_test.py`) |
+
+**No second opinion**: the quota of `agy` was used up. 250 MHz is missed by 0.164 ns with the default flow, in the refill of the fourth-best level; the high-effort flow has not been run.
