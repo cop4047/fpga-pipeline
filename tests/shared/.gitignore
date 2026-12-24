@@ -1,0 +1,4 @@
+# simulator build and generated files
+build/
+build_asserted/
+out/
