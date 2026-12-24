@@ -11,6 +11,7 @@ fixed, so that the marker gets removed.
 | 4 | Orders vanish when the MAC is not ready | documented requirement, but the loss is silent | `make -C tests/moonshot direct` |
 | 5 | *Fixed in 958001a.* The README contradicted its own table on 222 MHz | | |
 | 6 | The planned Alveo U50 is discontinued | plan | [AMD XCN26004](https://docs.amd.com/v/u/en-US/XCN26004) |
+| 7 | The L2 book keeps levels that the exchange has removed and never sees some that it has | on real messages 83 of the 266 orders due never leave and 45 leave late; 31 of the 214 sent are surplus or above the best ask | `make -C tests/l2 limits`, `make -C tests/l2 real` |
 
 **1. Target part.** All post-route results are for `xc7k70tfbg676-2`. In the FBG676 package a -2 Kintex-7 transceiver reaches 6.6 Gb/s; 10GBASE-R needs 10.3125 (AMD DS182 v2.16, table 56, read in a
 [mirror copy](https://yibeiic-shop.oss-cn-hangzhou.aliyuncs.com/media/store/1/file/20250403/1743664873861207.pdf)). The same table allows 10.3125 Gb/s in the FBG484 package, in which the data sheet also
@@ -24,12 +25,36 @@ before the verdict existed. Since the fix every message waits for the verdict: 2
 They leave with a *valid* checksum and pieces of the IP header as destination address: nobody receives them, while the design counts them as sent and adds them to the exposure. A 64-beat FIFO that is bypassed while
 empty cures it without an extra cycle (`tb_txfifo` in `tests/moonshot/w2w_top.sv`).
 
-**5. 222 MHz.** The introduction quotes run 19 (+0.134 ns at 222 MHz, -0.320 ns at 250). The table quotes run 21, the current RTL: -0.045 and -0.586 ns [post-route, `syn/runs/21-ram-read-enable`].
+**7. The L2 book on real messages.** The three causes and the 27.6 % are in [OVERNIGHT_SUMMARY.md](OVERNIGHT_SUMMARY.md): ghost orders, collisions, the price window. New is what they do to sizes, depth and orders.
+On the same eight windows, after each of the 150,258 messages that change the exchange's book of a watched stock, the RTL's book against one without limits [simulation, every count repeated with the Python model
+(`make -C tests/l2 recount`); packets rebuilt, prices shifted]:
+
+| Right in the design | Prices | Prices and sizes |
+|---|---|---|
+| Best bid and ask | 27.6 % | 11.6 % |
+| The four best levels of both sides | 19.6 % | 2.8 % |
+
+- **After 61.0 % of these messages the design's best bid or ask is a price at which the exchange has no order.** The windows made 358 ghost orders, and all 358 were still in the book at the end. Only a reset removes
+  one, together with everything else.
+- **Orders** (price trigger alone): the exchange's book asks for 266. Of these 138 leave on time, 45 later at the best ask of that moment, and 83 do not. The design sends 214: the other 31 are 26 that were not asked
+  for and 5 above the exchange's best ask.
+- The microprice needs both best prices *and* sizes, so its inputs would be right after 11.6 % of the messages.
+- `limits` shows four small cases: after one replace out of the window an empty level stays the best ask, and two later offers under the threshold bring no order; with the microprice on, the design buys
+  where nothing is for sale; a collision hides the best offer even when it is the last one left; an order that a replace moves into the window is not seen.
 
 ## Checked without a finding
 
 - **Hardcoded paths to the original repository**, in all tracked files: no script uses one. `syn/build.tcl:4` names the author's folder in a comment, `syn/run_sweep_par.bat:7` the Vivado installation. The reports in
-  `syn/runs` and the two compiled simulations of finding 2 contain old absolute paths.
+  `syn/runs` contain old absolute paths.
+- **Recovery of the L2 book from more than four levels** (backlog A1): right within the design's limits. `make -C tests/l2 search` compares the stored book after every message (occupied levels with shares and order
+  counts, the four cached levels, the size total; empty levels every 4,096 cycles) with a separately written order book, and finds no difference in
+  - every history of 4 consecutive cycles on 0 to 7 levels (2.4 million a side), and of 3 cycles with up to 2 orders a level (7.8 million a side);
+  - every choice of 5 of the 64 levels, each of the five added and removed (7.6 million a side);
+  - every combination of fourth, fifth and sixth best level (35,990 a side);
+  - 4,096 orders of the largest size on one level, and 16 million random messages for 8 stocks with up to 64 levels a side.
+
+  In 66 million cases a level had to come up from behind the fourth. The assertions in the RTL are compiled out, so the comparison has to notice a fault by itself: it finds 162 of 165 planted ones (`make mutants`). Of the
+  other three one changes nothing and two concern the risk limits, which are open here. This is simulation, not a proof.
 - **Trigger switched on over a filled book**: RTL and model agree, but no document says so: nothing is sent at once. The order leaves on the stock's next accepted message, whatever that is, for instance a
   buy order, at the best ask of that moment [simulation, `make -C tests/moonshot enable`].
 - **Orders on the wire**: 10,216 orders from damaged and dependent traffic at line rate and 214 from real messages all left as valid 10GBASE-R frames equal to the golden model's [simulation, `tests/moonshot`].

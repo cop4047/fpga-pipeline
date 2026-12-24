@@ -1,0 +1,11 @@
+`verilator_config
+// Read access to the stored book for view.cpp, so that the RTL needs no extra ports.
+public_flat_rd -module "mdp_itch_book" -var "c?_vld"
+public_flat_rd -module "mdp_itch_book" -var "c?_lvl"
+public_flat_rd -module "mdp_itch_book" -var "c?_sz"
+public_flat_rd -module "mdp_itch_book" -var "c?_ct"
+public_flat_rd -module "mdp_itch_book" -var "c_tot"
+public_flat_rd -module "mdp_itch_book" -var "mask"
+public_flat_rd -module "mdp_itch_book" -var "mem"
+public_flat_rd -module "mdp_itch_book" -var "cmem"
+public_flat_rd -module "mdp_itch_book" -var "init_busy"
