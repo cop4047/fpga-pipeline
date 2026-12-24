@@ -12,6 +12,8 @@ fixed, so that the marker gets removed.
 | 5 | *Fixed in 958001a.* The README contradicted its own table on 222 MHz | | |
 | 6 | The planned Alveo U50 is discontinued | plan | [AMD XCN26004](https://docs.amd.com/v/u/en-US/XCN26004) |
 | 7 | The L2 book keeps levels that the exchange has removed and never sees some that it has | on real messages 83 of the 266 orders due never leave and 45 leave late; 31 of the 214 sent are surplus or above the best ask | `make -C tests/l2 limits`, `make -C tests/l2 real` |
+| 8 | One packet with too high a sequence number silences the design | nothing gets through until the feed reaches that number or a reset | `make -C tests/shared small` (xfail) |
+| 9 | Trading halts are ignored | orders for a stock that does not trade; the one due after the halt is missing | `make -C tests/shared small` (xfail), `make -C tests/shared halts` |
 
 **1. Target part.** All post-route results are for `xc7k70tfbg676-2`. In the FBG676 package a -2 Kintex-7 transceiver reaches 6.6 Gb/s; 10GBASE-R needs 10.3125 (AMD DS182 v2.16, table 56, read in a
 [mirror copy](https://yibeiic-shop.oss-cn-hangzhou.aliyuncs.com/media/store/1/file/20250403/1743664873861207.pdf)). The same table allows 10.3125 Gb/s in the FBG484 package, in which the data sheet also
@@ -42,8 +44,23 @@ On the same eight windows, after each of the 150,258 messages that change the ex
 - `limits` shows four small cases: after one replace out of the window an empty level stays the best ask, and two later offers under the threshold bring no order; with the microprice on, the design buys
   where nothing is for sale; a collision hides the best offer even when it is the last one left; an order that a replace moves into the window is not seen.
 
+**8. Sequence number.** The framer takes any number above the expected one for the new truth. One flipped bit in a packet's number is enough, in data or in a heartbeat: in the test 2 becomes 2 + 2^40, and five
+intact packets after it are thrown away as duplicates, together with the order that was due [simulation; RTL, C++ and model agree]. It lasts until the feed reaches the wrong
+number, which for the upper bits is never. Then only a reset helps, and it empties the book. From outside, `cnt_dup` counts up while `cnt_msg` stands still. The checksum would give the packet away, but its
+verdict has no input (finding 3).
+
+**9. Halts.** Trading Action messages are skipped like every other type without an order. In 7 of 13 real halts and pauses an order left for a stock that was not trading, with the trigger one cent below the last
+best ask [simulation of the real messages]. OUCH 4.2 rejects such orders (page 14, reason `H`). The order also uses up the trigger: when trading resumes with an even cheaper offer, none leaves. The microprice
+condition does not protect.
+
+Both are errors that RTL, C++ and model share, so no comparison between them can show them. The whole list is in [SHARED.md](research/SHARED.md).
+
 ## Checked without a finding
 
+- **What the three implementations share** (backlog A2): 22 assumptions in [SHARED.md](research/SHARED.md), each with a test where one is possible. They read exactly the same input bits (20,683 runs with one bit
+  flipped, `make -C tests/shared map`; 6 of 6 planted faults found). Message lengths, time order, unique references and share counts hold on all 99.2 million messages of the real file.
+- **No orders while the own book is locked or crossed** looks like a cheap safeguard, since that is its state after 54.0 % of the messages for watched stocks. On the eight windows it would do harm: 106 instead of
+  138 orders on time, and 26 with nothing for sale (`make -C tests/shared windows`).
 - **Hardcoded paths to the original repository**, in all tracked files: no script uses one. `syn/build.tcl:4` names the author's folder in a comment, `syn/run_sweep_par.bat:7` the Vivado installation. The reports in
   `syn/runs` contain old absolute paths.
 - **Recovery of the L2 book from more than four levels** (backlog A1): right within the design's limits. `make -C tests/l2 search` compares the stored book after every message (occupied levels with shares and order

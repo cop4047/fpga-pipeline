@@ -1,0 +1,153 @@
+# Blind spots: what the RTL, the C++ port and the Python model assume together
+
+The three implementations are compared bit for bit. That finds an error in one of them. An error in all three shows nowhere (README, limitation 6). This is the list of what they
+share. It was made in three ways: every bit of typical input frames was flipped to see which ones nobody reads, the code of all three was read next to Nasdaq's specifications,
+and each assumption was checked on a real Nasdaq file.
+
+**Two bugs that all three share were not known before** ([audit](../AUDIT.md), findings 8 and 9):
+
+1. **One packet with too high a sequence number silences the design.** The packets after it are thrown away as duplicates until the feed reaches that number or the design is reset.
+2. **Trading halts are ignored.** Orders leave for a stock that does not trade, and the order that is due after the halt does not.
+
+The other assumptions are limits. Some hold on the real file without a single exception (message lengths, time order, unique order references). Others fail there all the time: the
+design's own book is locked or crossed after 54.0 % of the messages for watched stocks, the exchange's never.
+
+Kinds of figures: *simulation* (small cases, same result in RTL, C++ and model), *real file* (counted over all 99,201,118 messages of Nasdaq's file of 28 November 2025 up to 10:03:34),
+*windows* (the eight windows of [LATENCY_REPORT.md](../LATENCY_REPORT.md), packets rebuilt, prices shifted). ITCH version 5.0, OUCH version 4.2.
+The first version of the design (ITCH-lite, [SPEC.md](../SPEC.md)) is not covered.
+
+## 1. Input that nobody reads
+
+`make map` flips every bit of a typical frame of each kind, one at a time, in every byte lane where a message can start: 20,683 runs [simulation]. **RTL, C++ and model read exactly the
+same bits.** What they all leave out:
+
+| Not read | What the design therefore cannot notice |
+|---|---|
+| 36 of the 42 bytes of the Ethernet, IP and UDP headers: addresses, lengths, fragment fields, time to live, both checksums | damage there, and a packet of another multicast group or sender that uses the same port and session name |
+| Stock locate, tracking number, timestamp: 10 bytes of every message | how old a message is |
+| Everything except type and length of the 16 other message types | halts, start and end of trading, circuit breakers |
+| Match number (E, C), printable flag and execution price (C), attribution (F) | nothing that the book needs |
+| Bytes behind the last block | nothing: padding |
+
+All other bits are read, including all 64 of the sequence number and of the order references. Of the first 42 bytes these are EtherType, IP version with header length, protocol and destination port.
+
+## 2. Rules that all three share
+
+*Known*: whether the README or [ITCH50.md](../ITCH50.md) said so before. *Test*: name in `tests/shared/test_shared.py`, without `test_`.
+
+| | All three assume | What goes wrong otherwise | On real data | Known | Test |
+|---|---|---|---|---|---|
+| | **Packets** | | the file has none | | |
+| 1 | The first packet starts the day | After a late start the book lacks everything before, and no counter says so | | no | `limit_start_in_the_middle_of_the_day` |
+| 2 | A higher sequence number is right | **Finding 8** | | no | `bug_one_wrong_sequence_number` |
+| 3 | A packet comes in order or not at all | One that comes late counts as a duplicate, its messages are lost. The second feed line (B) can therefore not fill a gap of the first | | partly | `limit_packet_that_arrives_late` |
+| 4 | After a gap the book is still good enough | Orders leave on a book with holes. The counter counts gaps, not missing messages | | partly | `limit_trades_on_with_messages_missing` |
+| 5 | One session per reset | A new session is refused; with the new name set, its numbers count as duplicates. The end of a session clears nothing | | no | `limit_new_session_and_end_of_session` |
+| 6 | Every block has at least 12 bytes | MoldUDP64 allows 0. Intact messages behind a shorter block are lost | holds, the shortest message has 12 | yes | `limit_short_block_ends_the_packet` |
+| 7 | No VLAN tag, no IP options | Such frames count as bad | | partly | `limit_vlan_tag_and_ip_options` |
+| | **Messages** | | | | |
+| 8 | Lengths exactly as specified, unknown types do not matter | A longer version of a message loses its order | lengths hold for all messages | yes | `limit_longer_message_is_dropped` |
+| 9 | Only messages about orders matter | **Finding 9**. No market phases either | 15 halts and pauses in the 34 minutes after 9:30; 24.0 % of the book changes come before 9:30 | partly | `bug_order_during_a_halt`, `bug_no_order_after_a_halt` |
+| 10 | Messages are fresh | An order leaves on a message that is an hour old | time never runs backwards | partly | `limit_old_message_triggers` |
+| 11 | References are unique, shares are not 0, and no more go than are left | Dropped or clamped | holds without exception, 57,161,845 new orders | yes | `random_traffic_agrees` |
+| | **Book** | | | | |
+| 12 | Every price is a whole cent | An offer in between does not exist for the design, even if it is the best | 0.49 % of the new orders, all below $1 | yes | `limit_price_between_two_cents` |
+| 13 | 64 prices from one base price are enough | An offer *below* the window is not seen: the cheapest ones bring no order | AUDIT, finding 7 | partly | `limit_offer_below_the_window` |
+| 14 | 4,096 slots, one place per order | A collision loses the new order | one stock had up to 166,012 orders at a time, one price level up to 6,987 | yes | `limit_two_orders_in_one_slot` |
+| 15 | A replace that cannot be stored can be ignored | A ghost order stays | AUDIT, finding 7 | yes | `limit_replace_that_does_not_fit_leaves_a_ghost` |
+| 16 | A drop needs no explanation | A lost order looks like one of a foreign stock, and a replace that makes a ghost gives the same reason as a harmless one: the counters cannot show that the book is wrong | | no | `limit_drops_do_not_tell_a_loss_from_a_foreign_message` |
+| 17 | The own book is possible | Nothing checks it: the design also buys when its best bid is above its best ask | windows: locked or crossed after 81,066 of 150,258 messages, 54 of 214 orders sent then | no | `limit_buys_on_a_crossed_book` |
+| | **Trigger and order** | | | | |
+| 18 | One order per change from dear to cheap | One that is refused or finds nothing is not repeated | | yes | `limit_one_order_per_change` |
+| 19 | Enough is for sale | The size of the offer is not compared with the order | windows: below 100 shares at that price or better for 142 of 214 orders, exposure counts 100 each | no | `limit_order_larger_than_the_offer` |
+| 20 | The microprice needs a spread of at most 31 cents and sizes below 2^24 | No signal, no order | spread wider in 9.4 % of the two-sided books after 9:30; sizes never, the largest sum was 1,721,987 | yes | `random_traffic_agrees` |
+| 21 | Nasdaq's best ask is the market's | Another exchange may be cheaper | not in this file | no | none |
+| 22 | The exchange takes OUCH 4.2 | Nasdaq intends to retire it, without a date ([FAQ](https://classic.nasdaqtrader.com/content/productsservices/trading/OUCH_5.0_FAQ.pdf) of 2022, item 9) | | no | `order_frame_field_by_field` checks the layout |
+
+**Rule 12 has a date.** For some stocks at $1 or more the SEC has decided on a step of $0.005. It applies from the first business day of November 2027
+([91 FR 36022](https://www.govinfo.gov/content/pkg/FR-2026-06-15/pdf/2026-11997.pdf), 15 June 2026). From then on rule 12 fails for more than penny stocks.
+
+Where the rules sit:
+
+| | Model (`model/itch50.py`) | C++ (`baseline/cpu_itch50.cpp`) | RTL |
+|---|---|---|---|
+| 1 to 7 | `process_frame` | `Pipeline::frame` | `mdp_itch_frame.sv`: `ok_q`, `gt_q`, `lt_q`, `skip_q`, `MIN_BLOCK` |
+| 8 to 11 | `_message`, `_reduce` | `message`, `reduce` | `mdp_itch_book.sv`: `len_c`, `dec_drop`, `dec_reason` |
+| 12, 13 | `_level` | `level_of` | `mdp_itch_book.sv`: `lvl_tab` |
+| 14 to 16 | `tbl` | `tbl_` | `mdp_itch_book.sv`: `ord_mem`, `dec_reason` |
+| 17 to 20 | `_post_update`, `signal` | `post_update`, `signal` | `mdp_itch_book.sv`, stages RD and WR |
+| 22 | `build_order_frame` | `tmpl_` | `mdp_ouch_tx.sv` |
+
+## 3. The two bugs
+
+**One wrong sequence number.** MoldUDP64's own example of a receiver (page 6) keeps its expected number, asks for the missing packets and waits. This design takes any higher number for the new
+truth. In the test one bit is flipped, so that 2 becomes 2 + 2^40, in a packet with data or in a heartbeat. Five intact packets with the right numbers follow. All five are thrown away, and
+the order that was due does not leave [simulation].
+
+- How long it lasts depends on the bit. Each of the upper 37 of the 64 bits puts the number above everything the exchange had sent by 10:03 [real file: 99.2 million, below 2^27]. The highest are out of reach
+  for good.
+- Only a reset ends it earlier, and that empties the book as well.
+- From outside, `cnt_dup` counts up while `cnt_msg` stands still.
+- The checksum would give the packet away, but the design has no input for the MAC's verdict (finding 3). How often such a packet arrives is not known.
+- A cure to try, not built: take the new number only when the next packet continues it.
+
+**Halts.** ITCH reports a halt or pause with a Trading Action message (page 8). OUCH 4.2 has a reject reason for orders sent then: "There is currently a trading halt so no orders can be accepted in
+this stock at this time" (page 14).
+
+- The real messages of the 13 halts and pauses of ordinary stocks went through all three, with the trigger one cent below the last best ask: "buy if somebody sells for less". **In 7 of the 13 an order
+  left** [simulation]. Apart from the reopening auctions nothing was executed in any of them, so an immediate-or-cancel order could not have traded.
+- That order uses up the trigger. When trading resumes with an even cheaper offer, nothing leaves [simulation, small case].
+- With the microprice condition on, no order left in the 13. That is luck, not protection: where one left without it, the design's own book was crossed (5 times), locked or without a bid, and then there is no
+  signal. With a normal book the order leaves [simulation, small case].
+- A cure needs one bit per stock and the state byte of type `H`; not built.
+
+## 4. What only one of the three has
+
+The three-way comparison cannot check these either, because there is nothing to compare with. `tb_itch` tests some of them on their own.
+
+- **RTL only**: two queues that can overflow (64 messages, 128 orders; counted), the moment at which the kill switch and the clearing of the exposure take effect, time stamps of 40 bits that wrap after 4.29 s,
+  and the sum of the best sizes kept modulo 2^24 (a comment in the code shows why that is safe).
+- **Model only**: its sequence number does not wrap at 2^64. RTL and C++ accept the packet after the wrap, the model calls it a duplicate (`bug_model_sequence_number_beyond_64_bits`). No feed
+  gets there, but the model is meant to be the reference.
+
+## 5. Attempts to prove this wrong
+
+| Doubt | Test | Outcome |
+|---|---|---|
+| The map overlooks bits, or the harness hides a difference | six faults planted, two in each implementation: a bit less read, or a field more | 6 of 6 found, each in exactly the field it touches (`make selftest`) |
+| The harness makes up differences | 96 random streams of 150 frames | no difference |
+| An expected failure fails for another reason | every `test_bug` first runs the same packets without the fault | all of those pass |
+| The census miscounts | the same table in separate Python code for 9 whole stocks, 865,315 messages | all 21 numbers agree |
+| The count on the windows is wrong | the trigger worked out again from the reported tops of book, without the model | the same 214 orders, and the same classes as `make -C tests/l2 real` |
+| **Refusing to buy on a locked or crossed book would help** | the same trigger with that condition [windows] | **it makes things worse**, see below |
+
+The last one looked like a cheap safeguard for rule 17. It is not, because the design's book uncrosses at moments that have nothing to do with a new offer:
+
+| Orders [windows] | Sent | On time | Late | Right price, not asked for | Above the best ask | Nothing for sale |
+|---|---|---|---|---|---|---|
+| Today | 214 | 138 | 45 | 26 | 5 | 0 |
+| None while the own book is locked or crossed | 200 | 106 | 32 | 28 | 8 | 26 |
+
+A crossed book is a symptom of finding 7. It is useful as an alarm, since the exchange's book was never locked or crossed there. It does not replace correct book rules.
+
+## 6. Reproduce
+
+In WSL with Verilator 5, g++ and Python 3 with pytest:
+
+```
+cd tests/shared
+make check                              # small cases, map, self-test: 2.5 minutes
+make census FILE=<Nasdaq daily file>    # real file: 30 s
+make halts                              # after census: the 13 halts, 5 s
+make windows                            # after tests/moonshot/real_windows.sh build: 1 minute
+```
+
+Specifications, read on 24 December 2026: [ITCH 5.0](https://www.nasdaqtrader.com/content/technicalsupport/specifications/dataproducts/NQTVITCHspecification.pdf),
+[MoldUDP64](https://www.nasdaqtrader.com/content/technicalsupport/specifications/dataproducts/moldudp64.pdf),
+[OUCH 4.2](https://www.nasdaqtrader.com/content/technicalsupport/specifications/TradingProducts/OUCH4.2.pdf).
+
+## 7. Not shown
+
+- One day, and only its first 34 minutes of trading. No closing auction, no market-wide halt, no real packets.
+- The map flips one bit at a time in one typical frame per kind. A rule that needs two particular values at once would not show.
+- The list is complete for input bits. For rules it is as complete as reading three programs next to three specifications can make it.

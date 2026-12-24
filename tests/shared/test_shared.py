@@ -1,0 +1,210 @@
+"""What the RTL, the C++ port and the Python model assume together, one small case each:  make -C tests/shared small
+
+The three are compared bit for bit everywhere else, so what they get wrong together shows nowhere.  Here every case goes through all three, and the result
+is held against the specification or against what the exchange's book looks like.  docs/research/SHARED.md explains each of them.
+
+test_bug_*    strict xfail, a finding of docs/AUDIT.md: green while the bug is there, red once it is fixed
+test_limit_*  passes: this is what the design does today; the comment says what would be right
+"""
+import random
+
+import pytest
+
+from trio import I, run
+
+CFG = I.Cfg()                                                        # level 0 = $150.00; buys 100 shares when the best ask is at level 25 or below
+AAPL, IBM = I.STOCKS[0], I.OTHER_STOCKS[0]
+SYSTEM = I.pack_other(ord("S"))                                      # a message that no book needs
+BAD_LEN, NOT_WATCHED, BAD_PRICE, COLLISION, UNK_REF = I.R_BAD_LEN, I.R_NOT_WATCHED, I.R_BAD_PRICE, I.R_COLLISION, I.R_UNK_REF
+
+
+def px(level):
+    return CFG.base_px + level * CFG.tick
+
+
+def sell(ref, level, shs=100, **kw):
+    return I.pack_add(ref, I.SIDE_S, shs, kw.pop("stock", AAPL), px(level), **kw)
+
+
+def buy(ref, level, shs=100):
+    return I.pack_add(ref, I.SIDE_B, shs, AAPL, px(level))
+
+
+def frame(seq, *msgs, **kw):
+    return I.build_frame(list(msgs), CFG, seq, **kw)
+
+
+def trading_action(state, stock=AAPL, reason=b"LUDP"):
+    return I._hdr(ord("H")) + stock + state + b" " + reason
+
+
+def same(frames, cfg=CFG):
+    """The result all three agree on.  A difference is an error of its own, never the expected failure of a test_bug."""
+    r = run([(cfg, frames)])[0]
+    if not r["rtl"] == r["cpp"] == r["model"]:
+        raise RuntimeError(f"RTL, C++ and model differ: {r}")
+    return r["rtl"]
+
+
+def control(ok):
+    """The same case without the fault has to pass, or the expected failure proves nothing."""
+    if not ok:
+        raise RuntimeError("the control fails: this test does not show what it says")
+
+
+def bug(number, reason):
+    return pytest.mark.xfail(strict=True, raises=AssertionError, reason=f"BUG, docs/AUDIT.md, finding {number}: {reason}")
+
+
+# ------------------------------------------------------------------ the harness itself
+def test_random_traffic_agrees():
+    cases = []
+    for seed in range(96):
+        rng = random.Random(seed)
+        cfg = I.Cfg(sig_en=seed & 1, sig_edge=rng.randint(0, 15), qty=rng.choice((100, 100, 1, 0)), max_exp=rng.choice((0xFFFFFFFF, 1000)))
+        cases.append((cfg, (I.gen_quotes if seed % 4 == 3 else I.gen_traffic)(rng, cfg, 150)))
+    res = run(cases)
+    assert not [i for i, r in enumerate(res) if not r["rtl"] == r["cpp"] == r["model"]]
+    assert sum(r["rtl"].n["orders"] for r in res) > 1000
+
+
+# ------------------------------------------------------------------ packets
+@bug(8, "one packet with too high a sequence number silences the design")
+@pytest.mark.parametrize("kind", ("data", "heartbeat"))
+def test_bug_one_wrong_sequence_number(kind):
+    second = frame(2, SYSTEM) if kind == "data" else frame(2)
+    wrong = bytearray(second)
+    wrong[54] ^= 0x01                                                # one bit: 2 becomes 2 + 2^40
+    good = [frame((3 if kind == "data" else 2) + i, sell(10 + i, 20 - i)) for i in range(5)]
+    due = lambda x: (lambda r: r.best() == (None, px(16)) and r.n["orders"] == 1)(same([frame(1, sell(1, 30)), bytes(x)] + good))
+    control(due(second))
+    assert due(wrong)                                                # five intact packets with the right numbers follow
+
+
+def test_limit_packet_that_arrives_late():
+    first, delete, last = frame(1, sell(1, 30), sell(2, 40)), frame(3, I.pack_delete(1)), frame(4, SYSTEM)
+    assert same([first, delete, last]).best() == (None, px(40))
+    r = same([first, last, delete])                                  # the same three packets, or the lost one from the second line a moment later
+    assert r.best() == (None, px(30)) and (r.n["gaps"], r.n["dups"]) == (1, 1)      # right: level 40
+
+
+def test_limit_trades_on_with_messages_missing():
+    r = same([frame(1, sell(1, 30)), frame(9, sell(2, 20))])
+    assert r.n["gaps"] == 1 and r.n["orders"] == 1                   # seven messages are missing, the book may be anything
+
+
+def test_limit_start_in_the_middle_of_the_day():
+    r = same([frame(5_000_000, sell(1, 20))])
+    assert r.n["gaps"] == 0 and r.n["orders"] == 1                   # 4,999,999 messages are missing: no counter says so
+
+
+def test_limit_new_session_and_end_of_session():
+    r = same([frame(1, sell(1, 30)), frame(2, count=I.EOS_COUNT), frame(2, sell(2, 20))])
+    assert r.n["eos"] == 1 and r.best() == (None, px(20)) and r.n["orders"] == 1    # the end of the session clears nothing and stops nothing
+    r = same([frame(900, sell(1, 30)), frame(1, sell(2, 20), session=b"MDPIPE0002")])
+    assert r.n["frm_bad"] == 1 and r.best() == (None, px(30))
+    r = same([frame(900, sell(1, 30)), frame(1, sell(2, 20))])       # and after the host has set the new name the numbers start again: only a reset helps
+    assert r.n["dups"] == 1 and r.best() == (None, px(30))
+
+
+def test_limit_short_block_ends_the_packet():
+    r = same([frame(1, b"", sell(1, 20)), frame(3, SYSTEM)])         # MoldUDP64 allows a message of length 0
+    assert (r.n["trunc"], r.n["gaps"], r.n["msgs"]) == (1, 1, 1) and r.best() == (None, None)       # right: level 20
+
+
+def test_limit_vlan_tag_and_ip_options():
+    f = frame(1, sell(1, 20))
+    tagged = f[:12] + b"\x81\x00\x00\x05" + f[12:]
+    options = f[:14] + b"\x46" + f[15:34] + bytes(4) + f[34:]
+    assert same([tagged, options]).n["frm_bad"] == 2
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG of the model only: its sequence number does not wrap at 2^64, docs/research/SHARED.md")
+def test_bug_model_sequence_number_beyond_64_bits():
+    r = run([(CFG, [frame(2**64 - 1, sell(1, 30)), frame(0, sell(2, 28))])])[0]
+    control(r["rtl"] == r["cpp"] and r["rtl"].n["msgs"] == 2)
+    assert r["model"] == r["rtl"]
+
+
+# ------------------------------------------------------------------ messages
+@bug(9, "orders are sent for a stock whose trading is halted")
+@pytest.mark.parametrize("microprice", (0, 1))
+def test_bug_order_during_a_halt(microprice):
+    sent = lambda *halt: same([frame(1, trading_action(b"T"), sell(1, 30), buy(9, 19, shs=5000)), frame(4, *halt), frame(5, sell(2, 20))], I.Cfg(sig_en=microprice)).n["orders"]
+    control(sent(SYSTEM) == 1)
+    assert sent(trading_action(b"H", reason=b"T1  ")) == 0           # OUCH 4.2: rejected with reason H
+
+
+@bug(9, "the order sent during a halt has used up the trigger")
+def test_bug_no_order_after_a_halt():
+    after = lambda m: same([frame(1, trading_action(b"T"), sell(1, 30)), frame(3, trading_action(b"P")), frame(4, m), frame(5, trading_action(b"T")), frame(6, sell(3, 19))]).orders()[-1:]
+    control(after(SYSTEM) == [(AAPL, 100, px(19))])
+    assert after(sell(2, 20)) == [(AAPL, 100, px(19))]               # trading again, and the best ask is far below the threshold
+
+
+def test_limit_longer_message_is_dropped():
+    assert same([frame(1, sell(1, 20) + bytes(4))]).drop == [BAD_LEN]
+
+
+def test_limit_old_message_triggers():
+    r = same([frame(1, sell(1, 30, ts=36_000 * 10**9)), frame(2, sell(2, 20, ts=32_400 * 10**9))])
+    assert r.n["orders"] == 1                                        # by its timestamp the second message is an hour older than the first
+
+
+# ------------------------------------------------------------------ book
+def test_limit_price_between_two_cents():
+    half = I.pack_add(2, I.SIDE_S, 100, AAPL, px(20) + 50)           # $150.2050
+    r = same([frame(1, sell(1, 30)), frame(2, half)])
+    assert r.drop == [BAD_PRICE] and r.best() == (None, px(30)) and r.n["orders"] == 0             # right: $150.2050, and an order
+
+
+def test_limit_offer_below_the_window():
+    r = same([frame(1, sell(1, 30)), frame(2, sell(2, -1))])
+    assert r.drop == [BAD_PRICE] and r.best() == (None, px(30)) and r.n["orders"] == 0             # right: $149.99, and an order
+
+
+def test_limit_two_orders_in_one_slot():
+    r = same([frame(1, sell(1, 30)), frame(2, sell(1 + I.N_ORD, 20))])
+    assert r.drop == [COLLISION] and r.best() == (None, px(30)) and r.n["orders"] == 0             # right: level 20, and an order
+
+
+def test_limit_replace_that_does_not_fit_leaves_a_ghost():
+    r = same([frame(1, sell(1, 30)), frame(2, I.pack_replace(1, 2, 100, px(I.N_LVL)))])
+    assert r.drop == [BAD_PRICE] and r.best() == (None, px(30))                                     # right: nothing inside the window
+
+
+def test_limit_drops_do_not_tell_a_loss_from_a_foreign_message():
+    lost = same([frame(1, sell(1, 30)), frame(2, sell(1 + I.N_ORD, 20)), frame(3, I.pack_delete(1 + I.N_ORD))])
+    foreign = same([frame(1, sell(1, 30)), frame(2, sell(2, 20, stock=IBM)), frame(3, I.pack_delete(2))])
+    assert (lost.drop, foreign.drop) == ([COLLISION, UNK_REF], [NOT_WATCHED, UNK_REF])
+    ghost = same([frame(1, sell(1, 30)), frame(2, I.pack_replace(1, 2, 100, px(I.N_LVL)))])
+    harmless = same([frame(1, sell(1, 30)), frame(2, I.pack_replace(77, 2, 100, px(I.N_LVL)))])
+    assert ghost == harmless                                         # one of the two books is wrong from here on
+
+
+def test_limit_buys_on_a_crossed_book():
+    frames = [frame(1, buy(1, 22)), frame(2, sell(2, 20))]           # a bid of $150.22 above an offer of $150.20: the exchange would have matched them
+    r = same(frames)
+    assert r.best() == (px(22), px(20)) and r.n["orders"] == 1
+    assert same(frames, I.Cfg(sig_en=1, sig_edge=15)).n["orders"] == 0                              # with the microprice condition nothing leaves
+
+
+# ------------------------------------------------------------------ trigger and order
+def test_limit_order_larger_than_the_offer():
+    assert same([frame(1, sell(1, 20, shs=1))]).orders() == [(AAPL, 100, px(20))]
+
+
+def test_limit_one_order_per_change():
+    r = same([frame(1, sell(1, 20)), frame(2, sell(2, 19)), frame(3, sell(3, 18))])
+    assert r.orders() == [(AAPL, 100, px(20))]                       # whether it was filled is not known
+
+
+def test_order_frame_field_by_field():
+    """Offsets from the table in section 2.1 of OUCH 4.2, not from the model."""
+    f = same([frame(1, sell(1, 20))]).ord[0]
+    o = f[42:]
+    assert len(o) == 49 and o[0:1] == b"O" and o[1:15] == b"MDPIPE00000001" and o[15:16] == b"B" and o[16:20] == (100).to_bytes(4, "big")
+    assert o[20:28] == AAPL and o[28:32] == px(20).to_bytes(4, "big") and o[32:36] == bytes(4) and o[36:40] == b"    " and o[40:43] == b"YPN"
+    assert o[43:47] == bytes(4) and o[47:49] == b"NN"
+    s = sum(int.from_bytes(f[i:i + 2], "big") for i in range(14, 34, 2))
+    assert s % 0xFFFF == 0 and int.from_bytes(f[16:18], "big") == len(f) - 14 and int.from_bytes(f[38:40], "big") == len(f) - 34
