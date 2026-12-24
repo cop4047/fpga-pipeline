@@ -293,27 +293,24 @@ class Model:
             return self._reduce(ref, shs)
         if ch == "D":
             return self._reduce(be(m[11:19]), None)
-        # 'U' replace
+        # 'U' replace: the exchange has cancelled the old order in any case, so it goes even if the new one cannot be stored
         old, new, shs, px = be(m[11:19]), be(m[19:27]), be(m[27:31]), be(m[31:35])
-        lv = self._level(px)
-        if lv is None:
-            return self._drop(R_BAD_PRICE)
-        if shs == 0:
-            return self._drop(R_BAD_QTY)
-        e = self._lookup(old)
-        if e is None:
-            return self._drop(R_UNK_REF)
+        lv, e = self._level(px), self._lookup(old)
         so, sn = old & (N_ORD - 1), new & (N_ORD - 1)
-        occ = self.tbl.get(sn)
-        if occ is not None and sn != so:
-            return self._drop(R_DUP_REF if occ[0] == new else R_COLLISION)
+        occ = self.tbl.get(sn) if sn != so else None
+        why = (R_BAD_PRICE if lv is None else R_BAD_QTY if shs == 0 else R_UNK_REF if e is None else
+               None if occ is None else R_DUP_REF if occ[0] == new else R_COLLISION)
+        if why is not None:
+            self._drop(why)
+        if e is None:
+            return
         _, sym, sd, olv, rem = e
-        ok = (sym, sd, olv)
-        self.lvl[ok] = self.lvl[ok] - rem
+        self.lvl[(sym, sd, olv)] -= rem
         del self.tbl[so]
-        self.tbl[sn] = [new, sym, sd, lv, shs]
-        nk = (sym, sd, lv)
-        self.lvl[nk] = self.lvl.get(nk, 0) + shs
+        if why is None:
+            self.tbl[sn] = [new, sym, sd, lv, shs]
+            nk = (sym, sd, lv)
+            self.lvl[nk] = self.lvl.get(nk, 0) + shs
         self._post_update(sym)
 
     def _reduce(self, ref: int, shs: Optional[int]) -> None:

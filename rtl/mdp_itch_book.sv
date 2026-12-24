@@ -31,6 +31,8 @@
 // No hazard ever stalls.  A message can be accepted in every cycle, except in the one after a replace, which is two
 // steps (remove the old order, add the new one) and takes two slots.  On the wire a replace is 37 bytes (4.6 beats) and
 // the shortest block 14 bytes (1.75 beats), so 64 bits per cycle cannot outrun this.
+// The exchange has cancelled the old order in any case, so it always goes, even if the new one cannot be stored (reported as a drop
+// with its reason).  The book may lack orders that the exchange has, but it never holds one that is gone.
 //
 // Read-after-write hazards, all solved by forwarding (d = how many slots ahead the older message is):
 //   order table   read in accept, written at the end of WR.  d = 1: result taken from RD, d = 2: from WR,
@@ -146,7 +148,7 @@ module mdp_itch_book #(
     // ------------------------------------------------------------------ pipeline control
     //   dx_*: message in DX.   a_*: step in RD.   w_*: step in WR (accepted steps only).   z_v..: the last write
     logic              dx_v, dx_u, dx_ph;                      // dx_u: a well-formed U.  dx_ph: second step of a replace
-    logic              a_v, a_ph, w_v, w_half;                 // w_half: first step of a replace
+    logic              a_v, a_ph, w_v, w_half;                 // w_half: first step of a replace, the second one follows
     logic [ORD_AW-1:0] init_cnt;
     logic              init_busy;
     assign ready    = !init_busy;
@@ -287,7 +289,6 @@ module mdp_itch_book #(
     logic [31:0]       x_diff, x_shs;
     logic              x_borrow, x_ne;
     logic              a_ok;                                   // RD: this step is accepted (defined below)
-    logic              a_fwd;                                  // the same without the first step of a replace
 
     // What the step in RD leaves behind.  An execute / cancel removes x_shs, unless that exceeds the order.
     wire               part   = t_red && !x_borrow;            // reduce by x_shs, x_diff stays (may be 0)
@@ -304,9 +305,7 @@ module mdp_itch_book #(
     // Order-table entry as it will be when this message gets its turn.  Newest first: RD, WR, last write, RAM.
     // The RD result arrives late (it waits for the accept decision), so everything derived from the entry is
     // computed for both cases and selected last.
-    // Behind the first step of a replace comes its own second step, which does not look at the entry.  Leaving that case
-    // out keeps the block RAM (the check of the new slot) off this select.
-    wire               f_a = a_fwd && (a_idx == r_idx1);
+    wire               f_a = a_ok && (a_idx == r_idx1);
     wire               f_w = w_v  && (w_idx == r_idx1);
     wire               f_l = l_v  && (l_idx == r_idx1);
     /* verilator lint_off UNUSEDSIGNAL */
@@ -403,11 +402,12 @@ module mdp_itch_book #(
         end
     end
 
-    // The second step of a replace is accepted exactly when the first one was, which is in WR now.
-    assign a_ok = a_v && (a_ph ? w_v : (!t_ign && len_ok && !dec_drop));
+    // A replace takes the old order out whenever the table has it.  Whether the new one can be stored decides only if the second step
+    // follows (w_half, now in WR); if not, that slot is a bubble and the removal is the last step.  So the block RAM (the check
+    // of the new slot) ends in w_half and is in no path to a_ok.
     wire   ok_add = side_ok && w_hit && px_ok_r && !n_shs_z && !e_occ;
     wire   ok_rem = hit_old && !(t_red && n_shs_z);
-    assign a_fwd = a_v && (a_ph ? w_v : (len_ok && ((t_add && ok_add) || ((t_red || t_del) && ok_rem))));
+    assign a_ok   = a_v && (a_ph ? w_half : (len_ok && ((t_add && ok_add) || ((t_red || t_del || t_rep) && ok_rem))));
 
     // ------------------------------------------------------------- level RAM
     // One bank per {symbol, side}, distributed RAM: one read port for the update, one for the size of c4.
@@ -1027,7 +1027,7 @@ module mdp_itch_book #(
         w_lvl   <= a_lvl;
         w_sub   <= a_sub;
         w_delta <= d_c;
-        w_half  <= t_rep && !a_ph;
+        w_half  <= t_rep && !a_ph && !dec_drop;
         w_ts    <= a_ts;
         // results
         drop_reas_q  <= len_ok ? dec_reason : R_BAD_LEN;
@@ -1080,6 +1080,9 @@ module mdp_itch_book #(
         if (!rst && ord_rd_en && ($realtime - ck_t_addr) < 1000.0) $fatal(1, "mdp_itch_book: order table enabled while its address changes");
 `endif
 `ifndef SYNTHESIS
+    // Applied or reported as dropped, never neither, and both only for a replace whose old order goes alone.
+    always_ff @(posedge clk) if (!rst && a_v && !a_ph && !t_ign)
+        if (a_ok !== (len_ok && (!dec_drop || (t_rep && hit_old)))) $fatal(1, "mdp_itch_book: what is done and what is reported disagree");
     // Occupancy bit == (level total != 0), for what is STORED, on every level and not only on the one just written: one level of
     // all rows per cycle, so the whole book every N_LVL cycles, and the written level in the cycle after the write.
     // Both sides change at the same edge, so this holds in every cycle once the RAMs are cleared.

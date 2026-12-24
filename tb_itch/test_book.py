@@ -5,8 +5,9 @@ dependent messages in neighbouring slots for long.  Here the input is driven dir
 symbols, so that nearly every message depends on the ones just in front of it.
 
 Checked against model/itch50.py: top of book, drop reasons, risk rejects and orders, each in its exact cycle:
-  accept + 3 for a drop / ignored message, + 4 for an update, + 5 for a replace.  A message is accepted in every cycle
-  except the one after a replace.  Any stall anywhere fails the test.
+  accept + 3 for a drop / ignored message, + 4 for an update, + 5 for a replace.  A replace whose new order cannot be stored is both:
+  the drop at + 3, and the update without the old order at + 4.  A message is accepted in every cycle except the one after a
+  replace.  Any stall anywhere fails the test.
 """
 import os
 import random
@@ -27,6 +28,11 @@ def two_slots(m):
     return m[0] == ord("U") and len(m) == 35
 
 
+def two_steps(m, dropped):
+    """The book is written a second time, one cycle later: a replace whose new order could be stored."""
+    return two_slots(m) and not dropped
+
+
 SEEDS = [int(s) for s in os.environ.get("ITCH_SEEDS", "1,2,3").split(",")]
 N_MSG = int(os.environ.get("BOOK_MSGS", "6000"))
 
@@ -45,6 +51,7 @@ def cover(d):
         fa, fw, fl = g("f_a"), g("f_w"), g("f_l")
         out["order d=1"] = fa
         out["order d=2"] = fw and not fa
+        out["order d=2, an old order that went alone"] = fw and not fa and g("drop_valid")      # applied and reported: only such a replace
         out["order d=3"] = fl and not fw and not fa
     if g("a_ok"):
         rep = g("t_rep") and not g("a_ph")
@@ -54,6 +61,7 @@ def cover(d):
         out["second d=1"] = gone and g("f_side")
         out["best removed twice in a row"] = gone and g("f_side") and g("w_gone")
         out["replace accepted"] = rep
+        out["replace: only the old order goes"] = rep and g("dec_drop")
     if g("a_v") and g("t_rep") and not g("a_ph"):
         out["new slot d=1"] = g("fw2")
         out["new slot d=2"] = g("fl2") and not g("fw2")
@@ -176,7 +184,7 @@ class Bench:
         n = (len(m.tobs), len(m.drops), len(m.rejects), len(m.orders_tx), m.st["ignored"])
         m.emitted.append(msg)
         m._message(msg)
-        done = cyc + (5 if msg[0] == ord("U") else 4)
+        done = cyc + 4 + two_steps(msg, len(m.drops) > n[1])
         ev = lambda c, e: want.setdefault(c, []).append(e)
         for t in m.tobs[n[0]:]:
             ev(done, ("tob", t.sym, t.bid_vld, t.bid_px, t.ask_vld, t.ask_px))
@@ -223,7 +231,7 @@ def hot_traffic(rng, cfg, n, slots=6, levels=8, syms=2, base=20, crossed=True, d
             m = I.pack_replace(ref, rng.choice(refs), shs, px(lvl))
         elif k < 0.94:
             m = I.pack_other(ord("S"))
-        else:                                                    # refused, on a slot in use: must leave no trace
+        else:                                                    # refused, on a slot in use: must leave no trace, except that a replace empties it
             m = rng.choice((I.pack_exec(ref, 0), I.pack_replace(ref, ref, 5, px(64)), I.pack_add(ref, 0x58, 1, cfg.watch[0], px(1)),
                             I.pack_add(ref, side, 1, cfg.watch[0], px(64)), I.pack_add(ref, side, 0, cfg.watch[0], px(1)),
                             I.pack_add(ref, side, 1, b"NOTHERE ", px(1)), I.pack_add(ref, side, 1, cfg.watch[0], px(1)) + b"\0",
@@ -258,7 +266,53 @@ async def test_hazards_random(dut):
     dut._log.info(f"hazard coverage: {dict(sorted(COVER.items()))}")
     need = 10 * len(SEEDS) * N_MSG // 6000
     low = {k: v for k, v in COVER.items() if v < need}
-    assert len(COVER) == 18 and not low, f"paths hardly exercised: {low} of {sorted(COVER)}"
+    assert len(COVER) == 20 and not low, f"paths hardly exercised: {low} of {sorted(COVER)}"
+
+
+@cocotb.test()
+async def test_replace_not_stored(dut):
+    """The exchange has cancelled the old order of a replace, whatever this design can do with the new one.  So the old order goes even if the new one
+    cannot be stored (docs/AUDIT.md, finding 7): every reason, with nothing, a sell order above or one below the threshold behind
+    the order that goes, and every kind of message about the freed slot 1 to 4 messages later.  What has to come out is written down here
+    by hand, because the model once had the same bug as the RTL; run() compares the RTL with the model, cycle by cycle."""
+    b = Bench(dut)
+    cfg = I.Cfg(buy_px=1_500_000 + 32 * 100)                                # buy when the best ask is at level 32 or below
+    await b.start(cfg)
+    w, px = cfg.watch[0], lambda l: cfg.base_px + l * cfg.tick
+    new = [(9, 5, px(64), I.R_BAD_PRICE), (9, 5, px(-1), I.R_BAD_PRICE), (9, 5, px(20) + 1, I.R_BAD_PRICE), (9, 0, px(20), I.R_BAD_QTY),
+           (500 + I.N_ORD, 5, px(21), I.R_COLLISION), (500, 5, px(21), I.R_DUP_REF)]                     # reference, shares, price
+    later = [(I.pack_delete(1), None, None), (I.pack_exec(1, 5), None, None), (I.pack_cancel(1, 5), None, None), (I.pack_replace(1, 2, 5, px(9)), None, None),
+             (I.pack_add(1, S, 7, w, px(25)), 1, 25), (I.pack_add(1 + I.N_ORD, S, 7, w, px(25)), 1 + I.N_ORD, 25), (I.pack_add(7, S, 7, w, px(20)), 7, 20),
+             (I.pack_replace(500, 1, 5, px(5)), None, None)]                # message, reference and level of the sell order it adds
+    msgs, asks, bids, drops, orders = [], [], [], [], []
+    low = lambda *l: min((x for x in l if x is not None), default=None)
+    for ref, shs, p, why in new:
+        for behind in (None, 40, 28):
+            for m, added, lvl in later:
+                for gap in range(4):
+                    msgs += [I.pack_add(500, B, 5, w, px(3))] + ([I.pack_add(501, S, 5, w, px(behind))] if behind else [])
+                    msgs += [I.pack_add(1, S, 100, w, px(20)), I.pack_replace(1, ref, shs, p)] + [I.pack_other(ord("S"))] * gap + [m]
+                    a = [None] + [behind] * bool(behind) + [20, behind]     # best ask after each of them: 20 is gone after the replace
+                    drops.append(why)
+                    moved = two_slots(m) and I.be(m[11:19]) == 500          # the buy order moves into the freed slot
+                    if added or moved:
+                        a.append(low(behind, lvl))
+                    else:
+                        drops.append(I.R_UNK_REF)                           # nothing left to delete, execute, cancel or replace
+                    bids += [3] * (len(a) - moved) + [5] * moved
+                    # empty the book again
+                    msgs += ([I.pack_delete(added)] if added else []) + ([I.pack_delete(501)] if behind else []) + [I.pack_delete(1 if moved else 500)]
+                    a += [behind] * bool(added) + [None] * bool(behind)
+                    bids += [5 if moved else 3] * (bool(added) + bool(behind)) + [None]
+                    a.append(None)
+                    orders += [y for x, y in zip([None] + a, a) if y is not None and y <= 32 and not (x is not None and x <= 32)]
+                    asks += a
+    await b.run(msgs)
+    lvl = lambda vld, p: (p - cfg.base_px) // cfg.tick if vld else None
+    m = b.model
+    assert [lvl(t.ask_vld, t.ask_px) for t in m.tobs] == asks and [lvl(t.bid_vld, t.bid_px) for t in m.tobs] == bids
+    assert m.drops == drops and [lvl(1, I.be(f[70:74])) for f in m.orders_tx] == orders and not m.tbl
+    dut._log.info(f"{len(new) * 3 * len(later) * 4} replaces that could not be stored: every old order went, {len(orders)} orders sent as by hand")
 
 
 @cocotb.test()
@@ -369,8 +423,8 @@ async def test_price_single_bit(dut):
                 refused, taken = refused + (not ok), taken + ok
                 if ok or rng.random() < 0.7:
                     msgs += [I.pack_add(ref, rng.choice((S, B)), 5, w, p)] + ([I.pack_delete(ref)] if ok else [])
-                else:
-                    msgs.append(I.pack_replace(1, ref, 5, p))
+                else:                                                            # it takes order 1 away: put it back
+                    msgs += [I.pack_replace(1, ref, 5, p), I.pack_add(1, B, 5, w, base)]
                 ref = ref + 1 if ref < I.N_ORD - 1 else 10
         await b.run(msgs)
         assert len(b.model.tbl) == 1

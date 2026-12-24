@@ -638,8 +638,8 @@ async def test_directed_drops(dut):
         I.pack_exec(998, 5),                                                     # UNK_REF
         I.pack_cancel(10 + I.N_ORD, 5),                                          # UNK_REF (slot occupied, tag differs)
         I.pack_replace(997, 996, 5, px(cfg, 3)),                                 # UNK_REF
-        I.pack_replace(10, 20, 5, px(cfg, 64)),                                  # BAD_PRICE
-        I.pack_replace(10, 20, 0, px(cfg, 3)),                                   # BAD_QTY
+        I.pack_replace(10, 20, 5, px(cfg, 64)), good,                            # BAD_PRICE; it takes order 10 away, so that one comes again
+        I.pack_replace(10, 20, 0, px(cfg, 3)), good,                             # BAD_QTY
         # precedence
         I.pack_add(17, 0x58, 10, b"ZZZZ    ", px(cfg, 99)),                      # BAD_SIDE beats NOT_WATCHED/BAD_PRICE
         I.pack_add(18, B, 0, b"ZZZZ    ", px(cfg, 99)),                          # NOT_WATCHED beats BAD_PRICE/BAD_QTY
@@ -686,7 +686,8 @@ async def test_directed_replace(dut):
         I.pack_exec(3, 1),                                        # fully executes the replacement
         I.pack_replace(4, 9, 5, px(cfg, 5)),                      # old ref no longer present -> UNK_REF
         add(5, S, 10, 2, 50, cfg),
-        I.pack_replace(5, 4 + I.N_ORD, 10, px(cfg, 2)),           # new ref == live order -> DUP_REF
+        I.pack_replace(5, 4 + I.N_ORD, 10, px(cfg, 2)),           # new ref == live order -> DUP_REF; order 5 is gone
+        add(5, S, 10, 2, 50, cfg),
         I.pack_replace(5, 6 + I.N_ORD * 2, 10, px(cfg, 2)),       # fine
         add(7, S, 10, 3, 9, cfg),
         I.pack_replace(7, 7 + I.N_ORD, 10, px(cfg, 9)),           # same slot AND same level
@@ -699,6 +700,41 @@ async def test_directed_replace(dut):
     await env.drain()
     env.check()
     assert any(r in env.drops for r in (I.R_DUP_REF, I.R_COLLISION)) and I.R_UNK_REF in env.drops
+
+
+@cocotb.test()
+async def test_replace_not_stored(dut):
+    """Finding 7 of docs/AUDIT.md over the wire: a replace moves a sell order to a price outside the window.  The design cannot store the new order,
+    but the old one is gone from the exchange.  It used to stay in the book for good: it hid every later offer (one order instead of
+    three), and with the microprice on it was bought from (an order instead of none).  Taking it out is an update like any other and may fire,
+    in the same 4 cycles as a delete.  Prices of the orders by hand, one message per frame and all in one."""
+    env = Env(dut)
+    S, B = I.SIDE_S, I.SIDE_B
+    buy = 1_500_000 + 32 * 100                          # level 32
+    price, micro = I.Cfg(buy_px=buy), I.Cfg(buy_px=buy, sig_en=1, sig_edge=8)
+    away = lambda ref, shs, c: I.pack_replace(ref, ref + 10, shs, px(c, 70))
+    c = price
+    hides = [add(1, S, 100, 0, 30, c), add(2, S, 100, 0, 41, c), away(1, 100, c), I.pack_delete(11), I.pack_delete(2),
+             add(3, S, 100, 0, 31, c), I.pack_delete(3), add(4, S, 100, 0, 25, c)]
+    bought = [add(1, B, 100, 0, 29, c), add(2, S, 1000, 0, 30, c), away(2, 1000, c), add(3, B, 5000, 0, 29, c)]
+    fires = [add(1, B, 300, 0, 10, c), add(2, S, 500, 0, 11, c), add(3, S, 200, 0, 11, c), away(2, 500, c)]     # 300 : 700 is no signal, 300 : 200 is one
+    for cfg, msgs, want, drops in ((price, hides, [30, 31, 25], [I.R_BAD_PRICE, I.R_UNK_REF]), (micro, bought, [], [I.R_BAD_PRICE]),
+                                   (micro, fires, [11], [I.R_BAD_PRICE])):
+        for n in (1, len(msgs)):
+            await env.start(cfg)
+            for i in range(0, len(msgs), n):
+                await env.send_frame(I.build_frame(msgs[i:i + n], cfg, 1 + i), gap=3)
+            await env.drain()
+            env.check()
+            assert [parse_ouch(o)["price"] for o in env.orders] == [px(cfg, l) for l in want]
+            assert env.drops == drops
+    if not ASYNC:                                       # the last one again: the replace is alone in its frame
+        await env.start(micro)
+        for i, m in enumerate(fires):
+            await env.send_frame(I.build_frame([m], micro, 1 + i), gap=20)
+        await env.drain()
+        env.check()
+        assert [round(x / 2 ** (TS_W - 32) / (PERIOD_PS / 1000)) for x in env.lats] == [TTT]
 
 
 @cocotb.test()
@@ -751,7 +787,8 @@ async def test_directed_edges(dut):
         I.pack_delete(big ^ (1 << 40)),                                  # UNK_REF
         I.pack_replace(big, big ^ (1 << 50), 5, base + 7 * tick),        # same slot, new tag: allowed
         I.pack_add(big + 1, S, 5, A0, base + 9 * tick),
-        I.pack_replace(big ^ (1 << 50), (big + 1) ^ (1 << 45), 5, base + 7 * tick),   # onto occupied neighbour slot
+        I.pack_replace(big ^ (1 << 50), (big + 1) ^ (1 << 45), 5, base + 7 * tick),   # onto occupied neighbour slot: only the old order goes
+        I.pack_add(big ^ (1 << 50), B, 5, A0, base + 7 * tick),
         I.pack_replace(big ^ (1 << 50), (big + 1) ^ (1 << 45) ^ 1, 5, base + 7 * tick),  # free slot
         I.pack_delete(big ^ (1 << 50)),                                  # old ref is gone -> UNK_REF
         I.pack_replace(big, big + 5, 5, base + 7 * tick),                # old ref does not match tag -> UNK_REF
@@ -1571,13 +1608,14 @@ async def test_line_rate_burst(dut):
         end = [bt[f][-1] for f, _ in env.model.emit_pos]          # edge that captured its frame's last beat
         wait = [(a - c) // PERIOD_PS - 1 for a, c in zip(acc, cap)]
         ref = I.Model(cfg)                                        # which messages update the book
-        upd = []
+        upd, steps = [], []
         for i, m in enumerate(msgs):
-            k = len(ref.tobs)
+            k, d = len(ref.tobs), len(ref.drops)
             ref.emitted.append(m)
             ref._message(m)
             if len(ref.tobs) > k:
                 upd.append(i)
+                steps.append(1 + test_book.two_steps(m, len(ref.drops) > d))
         assert len(upd) == len(tob_t)
         lat = [(t - cap[i]) // PERIOD_PS - 1 for i, t in zip(upd, tob_t)]
         ttt = [round(x / 2 ** (TS_W - 32) / (PERIOD_PS / 1000)) for x in env.lats]
@@ -1590,7 +1628,7 @@ async def test_line_rate_burst(dut):
                             wait_first_last_quarter=[max(wait[:quarter]), max(wait[-quarter:])])
         dut._log.info(f"{name}: {report[name]}")
         assert acc == env.accept_edges(), f"{name}: the book did not take a message in the cycle in which it could"
-        assert all(t == acc[i] + PERIOD_PS * (TTT + test_book.two_slots(msgs[i])) for i, t in zip(upd, tob_t)), name
+        assert all(t == acc[i] + PERIOD_PS * (TTT - 1 + s) for i, s, t in zip(upd, steps, tob_t)), name
         assert name != "market mix" or len(ttt) >= 45, ttt
     if not ASYNC:
         _save("line_rate_burst", report)
@@ -1631,7 +1669,7 @@ async def test_replay_burst(dut):
     lat, alone, acc = [], 0, env.accept_edges()
     size = [sum(f == i for f, _ in m.emit_pos) for i in range(len(frames))]
     for t, i in zip(tob_t, m.tob_msg):
-        (fno, off), two = m.emit_pos[i], test_book.two_slots(m.emitted[i])
+        (fno, off), two = m.emit_pos[i], test_book.two_steps(m.emitted[i], i in m.half_msg)
         assert t == acc[i] + PERIOD_PS * (TTT + two), i
         lat.append((t - env.frame_beats[fno][off // 8]) // PERIOD_PS - 1)
         if size[fno] == 1:

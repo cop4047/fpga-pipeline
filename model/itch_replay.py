@@ -243,6 +243,7 @@ class Checked(I.Model):
                       bbo_right_in_window=0)
         self.types: Dict[str, int] = {}
         self.tob_msg: List[int] = []                    # per top-of-book event: index into `emitted`
+        self.half_msg: set = set()                      # those of them where a replace only took the old order out (the new one cannot be stored)
 
     def _message(self, m: bytes) -> None:
         nt, nd = len(self.tobs), len(self.drops)
@@ -251,6 +252,8 @@ class Checked(I.Model):
             t = self.tobs[-1]
             self.tob[t.sym] = (t.bid_vld, t.bid_px, t.ask_vld, t.ask_px)
             self.tob_msg.append(len(self.emitted) - 1)
+            if len(self.drops) > nd:
+                self.half_msg.add(len(self.emitted) - 1)
         sym = self.full.apply(m)
         if not self.on:
             self.open_drops += self.drops[nd:]
