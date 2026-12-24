@@ -1,24 +1,21 @@
 # Audit findings
 
-Bugs and limits, **reported and not fixed**. Each has a test or command that shows it. Tests marked *xfail* keep a run green while the bug is there and turn it red once it is
+Bugs and limits, **reported, not fixed by the audit**. Each has a test or command that shows it. Tests marked *xfail* keep a run green while the bug is there and turn it red once it is
 fixed, so that the marker gets removed.
 
 | # | Finding | Weight | Shown by |
 |---|---|---|---|
 | 1 | The target part cannot carry 10GBASE-R | rules out every board with it; the timing of the logic stays valid | `pytest tests/test_repo.py -k 10g` (xfail) |
-| 2 | In a fresh clone `make ptp-sim` runs a design from October, not the RTL | the documented regression fails for everybody else and never reaches the current pipeline | `pytest tests/test_repo.py -k compiled` (xfail) |
+| 2 | *Fixed in 953f436.* In a fresh clone `make ptp-sim` ran a design from October, not the RTL | | `pytest tests/test_repo.py -k compiled` now guards it |
 | 3 | A frame with a wrong checksum still sends an order | a wrong order on a damaged link | `make -C tests/moonshot badfcs` |
 | 4 | Orders vanish when the MAC is not ready | documented requirement, but the loss is silent | `make -C tests/moonshot direct` |
-| 5 | The README says that 222 MHz is met, its own table says that it is not | wording | README, introduction and "Vivado timing" row |
+| 5 | *Fixed in 958001a.* The README contradicted its own table on 222 MHz | | |
 | 6 | The planned Alveo U50 is discontinued | plan | [AMD XCN26004](https://docs.amd.com/v/u/en-US/XCN26004) |
+| 7 | The L2 book keeps levels that the exchange has removed and never sees some that it has | on real messages 83 of the 266 orders due never leave and 45 leave late; 31 of the 214 sent are surplus or above the best ask | `make -C tests/l2 limits`, `make -C tests/l2 real` |
 
 **1. Target part.** All post-route results are for `xc7k70tfbg676-2`. In the FBG676 package a -2 Kintex-7 transceiver reaches 6.6 Gb/s; 10GBASE-R needs 10.3125 (AMD DS182 v2.16, table 56, read in a
 [mirror copy](https://yibeiic-shop.oss-cn-hangzhou.aliyuncs.com/media/store/1/file/20250403/1743664873861207.pdf)). The same table allows 10.3125 Gb/s in the FBG484 package, in which the data sheet also
 lists the XC7K70T, with Vivado 2017.1 or newer.
-
-**2. Compiled simulations in git.** `tb_itch/sim_build_pipeline/sim.vvp` and `tb_itch/sim_build/sim.vvp` have been tracked since 17 October 2026 (89fa290). A checkout writes `rtl/` before `tb_itch/`, so make takes the
-old file for newer than the RTL and skips the compiler. Seen in a fresh clone of a53fa4e: of the five simulations of `make ptp-sim` only the one-clock pipeline has no compile step; it runs a design without
-`mdp_ouch_tx`, fails 25 of its 27 tests (the old watch-list port has half the width) and ends the recipe before the two-clock pipeline. There is no false pass. After `touch rtl/*.sv` make compiles as it should.
 
 **3. Wrong checksum.** `s_axis` has no error input. In the test a sell order at $151.00 arrives as $150.00, the MAC flags the frame, and the buy order leaves 4 cycles later [simulation]. The book keeps the wrong
 order as well. On the eight real windows the MAC's verdict came in the same beat as the message's last byte for 210 of 214 orders [model; packets rebuilt from timestamps], so there an error input would stop the
@@ -28,12 +25,36 @@ order without costing a cycle. For the other 4 the order starts before the verdi
 They leave with a *valid* checksum and pieces of the IP header as destination address: nobody receives them, while the design counts them as sent and adds them to the exposure. A 64-beat FIFO that is bypassed while
 empty cures it without an extra cycle (`tb_txfifo` in `tests/moonshot/w2w_top.sv`).
 
-**5. 222 MHz.** The introduction quotes run 19 (+0.134 ns at 222 MHz, -0.320 ns at 250). The table quotes run 21, the current RTL: -0.045 and -0.586 ns [post-route, `syn/runs/21-ram-read-enable`].
+**7. The L2 book on real messages.** The three causes and the 27.6 % are in [OVERNIGHT_SUMMARY.md](OVERNIGHT_SUMMARY.md): ghost orders, collisions, the price window. New is what they do to sizes, depth and orders.
+On the same eight windows, after each of the 150,258 messages that change the exchange's book of a watched stock, the RTL's book against one without limits [simulation, every count repeated with the Python model
+(`make -C tests/l2 recount`); packets rebuilt, prices shifted]:
+
+| Right in the design | Prices | Prices and sizes |
+|---|---|---|
+| Best bid and ask | 27.6 % | 11.6 % |
+| The four best levels of both sides | 19.6 % | 2.8 % |
+
+- **After 61.0 % of these messages the design's best bid or ask is a price at which the exchange has no order.** The windows made 358 ghost orders, and all 358 were still in the book at the end. Only a reset removes
+  one, together with everything else.
+- **Orders** (price trigger alone): the exchange's book asks for 266. Of these 138 leave on time, 45 later at the best ask of that moment, and 83 do not. The design sends 214: the other 31 are 26 that were not asked
+  for and 5 above the exchange's best ask.
+- The microprice needs both best prices *and* sizes, so its inputs would be right after 11.6 % of the messages.
+- `limits` shows four small cases: after one replace out of the window an empty level stays the best ask, and two later offers under the threshold bring no order; with the microprice on, the design buys
+  where nothing is for sale; a collision hides the best offer even when it is the last one left; an order that a replace moves into the window is not seen.
 
 ## Checked without a finding
 
 - **Hardcoded paths to the original repository**, in all tracked files: no script uses one. `syn/build.tcl:4` names the author's folder in a comment, `syn/run_sweep_par.bat:7` the Vivado installation. The reports in
-  `syn/runs` and the two compiled simulations of finding 2 contain old absolute paths.
+  `syn/runs` contain old absolute paths.
+- **Recovery of the L2 book from more than four levels** (backlog A1): right within the design's limits. `make -C tests/l2 search` compares the stored book after every message (occupied levels with shares and order
+  counts, the four cached levels, the size total; empty levels every 4,096 cycles) with a separately written order book, and finds no difference in
+  - every history of 4 consecutive cycles on 0 to 7 levels (2.4 million a side), and of 3 cycles with up to 2 orders a level (7.8 million a side);
+  - every choice of 5 of the 64 levels, each of the five added and removed (7.6 million a side);
+  - every combination of fourth, fifth and sixth best level (35,990 a side);
+  - 4,096 orders of the largest size on one level, and 16 million random messages for 8 stocks with up to 64 levels a side.
+
+  In 66 million cases a level had to come up from behind the fourth. The assertions in the RTL are compiled out, so the comparison has to notice a fault by itself: it finds 162 of 165 planted ones (`make mutants`). Of the
+  other three one changes nothing and two concern the risk limits, which are open here. This is simulation, not a proof.
 - **Trigger switched on over a filled book**: RTL and model agree, but no document says so: nothing is sent at once. The order leaves on the stock's next accepted message, whatever that is, for instance a
   buy order, at the best ask of that moment [simulation, `make -C tests/moonshot enable`].
 - **Orders on the wire**: 10,216 orders from damaged and dependent traffic at line rate and 214 from real messages all left as valid 10GBASE-R frames equal to the golden model's [simulation, `tests/moonshot`].
