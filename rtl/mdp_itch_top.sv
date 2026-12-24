@@ -32,7 +32,8 @@
 module mdp_itch_top #(
     parameter int SYM_W      = 3,        // 8 symbols
     parameter int LVL_W      = 6,
-    parameter int ORD_AW     = 12,       // 4,096 orders
+    parameter int ORD_AW     = 12,       // 4,096 sets ...
+    parameter int WAY_W      = 2,        // ... of 4 orders each: 16,384 orders
     parameter int TICK       = 100,
     parameter int MSGQ_AW    = 7,        // 128 messages waiting for the verdict on their frame: see the hold FIFO below
     parameter int XMSG_AW    = 5,        // two clocks: 32 places in the message crossing
@@ -256,7 +257,7 @@ module mdp_itch_top #(
     logic [31:0] ord_qty;
     logic [TS_W-1:0] ord_ts;
 
-    mdp_itch_book #(.SYM_W(SYM_W), .LVL_W(LVL_W), .ORD_AW(ORD_AW), .TICK(TICK), .TS_W(TS_W)) u_book (
+    mdp_itch_book #(.SYM_W(SYM_W), .LVL_W(LVL_W), .ORD_AW(ORD_AW), .WAY_W(WAY_W), .TICK(TICK), .TS_W(TS_W)) u_book (
         .clk(clk_c), .rst(rst_c),
         .in_valid(book_in_valid), .in_len(book_word[303:288]), .in_data(book_word[287:0]),
         .in_ts(book_word[MW-1:304]),

@@ -1,5 +1,5 @@
 // Where the design keeps its book.  Only view.cpp knows the layout of the simulation model, so l2.cpp is compiled once for all faults of mutants.py.
-// A row is 2 * stock + side (0 bid, 1 ask).  Order counts are {exactly one, count modulo 4,096}.
+// A row is 2 * stock + side (0 bid, 1 ask).  Order counts are {exactly one, count modulo 16,384}.
 #pragma once
 #include "Vmdp_itch_book.h"
 

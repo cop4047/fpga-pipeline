@@ -39,7 +39,8 @@ namespace {
 
 constexpr int SYM_W = 3, N_SYM = 1 << SYM_W;
 constexpr int LVL_W = 6, N_LVL = 1 << LVL_W;
-constexpr int ORD_AW = 12, N_ORD = 1 << ORD_AW;
+constexpr int N_SET = 4096, N_WAY = 4;          // order table: the low 12 bits of the reference pick the set,
+constexpr uint64_t KEY = (1ull << 24) - 1;      // and no two orders in it may have the same low 24 bits
 constexpr uint32_t TICK = 100;  // $0.01 in Price(4); the loader refuses other values
 constexpr size_t BLOCKS_OFF = 62, ORDER_FRAME_LEN = 91, MIN_BLOCK = 12;
 constexpr uint32_t OUCH_MAX_QTY = 999999, OUCH_MAX_PX = 1999999900;  // see model/itch50.py
@@ -167,6 +168,20 @@ private:
         mask_[sym][sd] = lvl_[sym][sd][lv] ? (mask_[sym][sd] | bit) : (mask_[sym][sd] & ~bit);
     }
 
+    Slot* find(uint64_t ref) {
+        for (Slot& o : tbl_[ref % N_SET]) if (o.valid && o.ref == ref) return &o;
+        return nullptr;
+    }
+    // where a new order goes once `gone` has left, or why it cannot be stored
+    uint8_t place(uint64_t ref, const Slot* gone, Slot*& to) {
+        to = nullptr;
+        for (Slot& o : tbl_[ref % N_SET]) {
+            if (!o.valid || &o == gone) to = &o;
+            else if (((o.ref ^ ref) & KEY) == 0) return o.ref == ref ? R_DUP_REF : R_COLLISION;
+        }
+        return to ? 0 : R_COLLISION;
+    }
+
     void message(const uint8_t* m, size_t ln, Sink& s) {
         const uint8_t t = m[0];
         size_t want;
@@ -194,10 +209,10 @@ private:
             const int lv = level_of(px);
             if (lv < 0) return drop(R_BAD_PRICE, s);
             if (shs == 0) return drop(R_BAD_QTY, s);
-            Slot& sl = tbl_[ref & (N_ORD - 1)];
-            if (sl.valid) return drop(sl.ref == ref ? R_DUP_REF : R_COLLISION, s);
+            Slot* sl;
+            if (const uint8_t why = place(ref, nullptr, sl)) return drop(why, s);
             const uint8_t sd = side == SIDE_S ? 1 : 0;
-            sl = Slot{ref, shs, 1, uint8_t(sym), sd, uint8_t(lv)};
+            *sl = Slot{ref, shs, 1, uint8_t(sym), sd, uint8_t(lv)};
             lvl_[sym][sd][lv] += shs;
             set_mask(sym, sd, lv);
             return post_update(uint8_t(sym), s);
@@ -213,20 +228,17 @@ private:
         const uint64_t oldr = be64(m + 11), newr = be64(m + 19);
         const uint32_t shs = be32(m + 27), px = be32(m + 31);
         const int lv = level_of(px);
-        const size_t so = oldr & (N_ORD - 1), sn = newr & (N_ORD - 1);
-        Slot& o = tbl_[so];
-        const Slot& occ = tbl_[sn];
-        const bool known = o.valid && o.ref == oldr;
-        const uint8_t why = lv < 0 ? R_BAD_PRICE : shs == 0 ? R_BAD_QTY : !known ? R_UNK_REF
-                          : occ.valid && sn != so ? (occ.ref == newr ? R_DUP_REF : R_COLLISION) : 0;
+        Slot* const o = find(oldr);
+        Slot* to = nullptr;
+        const uint8_t why = lv < 0 ? uint8_t(R_BAD_PRICE) : shs == 0 ? uint8_t(R_BAD_QTY) : !o ? uint8_t(R_UNK_REF) : place(newr, o, to);
         if (why) drop(why, s);
-        if (!known) return;
-        const uint8_t sym = o.sym, sd = o.side, olv = o.lvl;
-        lvl_[sym][sd][olv] -= o.rem;
+        if (!o) return;
+        const uint8_t sym = o->sym, sd = o->side, olv = o->lvl;
+        lvl_[sym][sd][olv] -= o->rem;
         set_mask(sym, sd, olv);
-        o.valid = 0;
+        o->valid = 0;
         if (!why) {
-            tbl_[sn] = Slot{newr, shs, 1, sym, sd, uint8_t(lv)};
+            *to = Slot{newr, shs, 1, sym, sd, uint8_t(lv)};
             lvl_[sym][sd][lv] += shs;
             set_mask(sym, sd, lv);
         }
@@ -234,8 +246,9 @@ private:
     }
 
     void reduce(uint64_t ref, uint32_t shs, bool all, Sink& s) {
-        Slot& o = tbl_[ref & (N_ORD - 1)];
-        if (!(o.valid && o.ref == ref)) return drop(R_UNK_REF, s);
+        Slot* const found = find(ref);
+        if (!found) return drop(R_UNK_REF, s);
+        Slot& o = *found;
         const uint32_t delta = (all || shs >= o.rem) ? o.rem : shs;
         lvl_[o.sym][o.side][o.lvl] -= delta;
         set_mask(o.sym, o.side, o.lvl);
@@ -283,7 +296,7 @@ private:
     }
 
     Cfg c_;
-    Slot tbl_[N_ORD];
+    Slot tbl_[N_SET][N_WAY];
     uint64_t lvl_[N_SYM][2][N_LVL];  // 64-bit: a level total never wraps
     uint32_t exposure_[N_SYM];
     uint64_t mask_[N_SYM][2];

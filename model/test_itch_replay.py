@@ -121,14 +121,14 @@ def test_full_book_against_model():
         assert b.best(s) == (int(bool(bids)), max(bids, default=0), int(bool(asks)), min(asks, default=0))
 
 
-@pytest.mark.parametrize("slots", (3, 40, 2000))
-def test_model_holds_nothing_the_exchange_has_not(slots):
-    """What an exchange can send, with everything the design cannot store: prices outside the window and between its ticks, references that share
-    their low 12 bits.  Orders may be missing from the design, but each one it holds is on the exchange, with the same stock, side, price and
+@pytest.mark.parametrize("sets, keys", ((3, 4096), (40, 4096), (40, 3), (2000, 2)))
+def test_model_holds_nothing_the_exchange_has_not(sets, keys):
+    """What an exchange can send, with everything the design cannot store: prices outside the window and between its ticks, more than four references
+    in one set of the order table, references that share their low 24 bits.  Orders may be missing from the design, but each one it holds is on the exchange, with the same stock, side, price and
     shares.  So none of its best prices is better than the real one.  Broken by a replace that is dropped as a whole (docs/AUDIT.md, finding 7)."""
-    rng, m, live, n = random.Random(slots), R.Checked(CFG), {}, 0
+    rng, m, live, n = random.Random(sets * keys), R.Checked(CFG), {}, 0
     for k in range(1, 12001):
-        ref = k << 12 | rng.randrange(slots)                                    # unique, but few different slots
+        ref = k << 24 | rng.randrange(keys) << 12 | rng.randrange(sets)         # unique, but few different sets or keys
         px = CFG.base_px + rng.randrange(-8, 72) * CFG.tick + (rng.randrange(1, 100) if rng.random() < 0.05 else 0)
         q = rng.randint(1, 500)
         old = rng.choice(list(live)) if live and rng.random() > 0.9 / (1 + len(live) / 30) else None
@@ -155,7 +155,7 @@ def test_model_holds_nothing_the_exchange_has_not(slots):
         for t in m.tobs[nt:]:
             assert (not t.bid_vld or t.bid_px in m.full.lvl[t.sym][0]) and (not t.ask_vld or t.ask_px in m.full.lvl[t.sym][1]), k
     assert set(m.full.orders) == set(live) and all(m.full.orders[r][3] == q for r, q in live.items())
-    print(f"{slots} slots: {len(m.half_msg)} replaces only took the old order out, {n / 12000:.1f} orders stored on average, {len(m.full.orders)} on the exchange")
+    print(f"{sets} sets, {keys} keys: {len(m.half_msg)} replaces only took the old order out, {n / 12000:.1f} orders stored on average, {len(m.full.orders)} on the exchange")
     assert len(m.half_msg) > 50 and n > 12000 and {I.R_BAD_PRICE, I.R_COLLISION, I.R_UNK_REF} == set(m.drops)
 
 

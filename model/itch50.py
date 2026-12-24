@@ -25,7 +25,12 @@ N_SYM = 1 << SYM_W
 LVL_W = 6
 N_LVL = 1 << LVL_W
 ORD_AW = int(os.environ.get("ORD_AW", "12"))
-N_ORD = 1 << ORD_AW
+N_SET = 1 << ORD_AW            # the order table has N_SET sets, picked by the low bits of the reference,
+WAY_W = 2
+N_WAY = 1 << WAY_W             # of N_WAY orders each,
+N_ORD = N_SET * N_WAY
+KEY_W = 12                     # which must differ in the next KEY_W bits
+N_KEY = 1 << (ORD_AW + KEY_W)  # so two references that are equal modulo N_KEY are never stored at the same time
 
 MOLD_OFF = 42          # MoldUDP64 header
 BLOCKS_OFF = 62        # first message block
@@ -173,7 +178,8 @@ def build_order_frame(cfg: Cfg, sym: int, px: int, qty: int, cid: int) -> bytes:
 class Model:
     def __init__(self, cfg: Cfg):
         self.cfg = cfg
-        self.tbl: Dict[int, list] = {}              # slot -> [ref, sym, side(0=B,1=S), lvl, rem]
+        self.tbl: Dict[int, list] = {}              # reference modulo N_KEY -> [ref, sym, side(0=B,1=S), lvl, rem]
+        self.used: Dict[int, int] = {}              # set -> orders in it
         self.lvl: Dict[Tuple[int, int, int], int] = {}
         self.fired = [False] * N_SYM
         self.exposure = [0] * N_SYM
@@ -255,8 +261,25 @@ class Model:
         return lv if lv < N_LVL else None
 
     def _lookup(self, ref: int):
-        e = self.tbl.get(ref & (N_ORD - 1))
+        e = self.tbl.get(ref % N_KEY)
         return e if (e is not None and e[0] == ref) else None
+
+    def _no_place(self, ref: int, gone: Optional[int] = None) -> Optional[int]:
+        """Why the table cannot take a new order with this reference (None: it can), once the stored order `gone` has left."""
+        o = self.tbl.get(ref % N_KEY)
+        if o is not None and o[0] != gone:
+            return R_DUP_REF if o[0] == ref else R_COLLISION
+        left = gone is not None and gone % N_SET == ref % N_SET
+        return R_COLLISION if self.used.get(ref % N_SET, 0) - left == N_WAY else None
+
+    def _store(self, ref: int, sym: int, sd: int, lv: int, shs: int) -> None:
+        self.tbl[ref % N_KEY] = [ref, sym, sd, lv, shs]
+        self.used[ref % N_SET] = self.used.get(ref % N_SET, 0) + 1
+        self.lvl[(sym, sd, lv)] = self.lvl.get((sym, sd, lv), 0) + shs
+
+    def _forget(self, ref: int) -> None:
+        del self.tbl[ref % N_KEY]
+        self.used[ref % N_SET] -= 1
 
     def _message(self, m: bytes) -> None:
         t = m[0]
@@ -278,13 +301,11 @@ class Model:
                 return self._drop(R_BAD_PRICE)
             if shs == 0:
                 return self._drop(R_BAD_QTY)
-            occ = self.tbl.get(ref & (N_ORD - 1))
-            if occ is not None:
-                return self._drop(R_DUP_REF if occ[0] == ref else R_COLLISION)
-            sym, sd = self.cfg.watch.index(stock), (1 if side == SIDE_S else 0)
-            self.tbl[ref & (N_ORD - 1)] = [ref, sym, sd, lv, shs]
-            k = (sym, sd, lv)
-            self.lvl[k] = self.lvl.get(k, 0) + shs
+            why = self._no_place(ref)
+            if why is not None:
+                return self._drop(why)
+            sym = self.cfg.watch.index(stock)
+            self._store(ref, sym, 1 if side == SIDE_S else 0, lv, shs)
             return self._post_update(sym)
         if ch in "EC" or ch == "X":
             ref, shs = be(m[11:19]), be(m[19:23])
@@ -296,21 +317,16 @@ class Model:
         # 'U' replace: the exchange has cancelled the old order in any case, so it goes even if the new one cannot be stored
         old, new, shs, px = be(m[11:19]), be(m[19:27]), be(m[27:31]), be(m[31:35])
         lv, e = self._level(px), self._lookup(old)
-        so, sn = old & (N_ORD - 1), new & (N_ORD - 1)
-        occ = self.tbl.get(sn) if sn != so else None
-        why = (R_BAD_PRICE if lv is None else R_BAD_QTY if shs == 0 else R_UNK_REF if e is None else
-               None if occ is None else R_DUP_REF if occ[0] == new else R_COLLISION)
+        why = R_BAD_PRICE if lv is None else R_BAD_QTY if shs == 0 else R_UNK_REF if e is None else self._no_place(new, gone=old)
         if why is not None:
             self._drop(why)
         if e is None:
             return
         _, sym, sd, olv, rem = e
         self.lvl[(sym, sd, olv)] -= rem
-        del self.tbl[so]
+        self._forget(old)
         if why is None:
-            self.tbl[sn] = [new, sym, sd, lv, shs]
-            nk = (sym, sd, lv)
-            self.lvl[nk] = self.lvl.get(nk, 0) + shs
+            self._store(new, sym, sd, lv, shs)
         self._post_update(sym)
 
     def _reduce(self, ref: int, shs: Optional[int]) -> None:
@@ -322,7 +338,7 @@ class Model:
         k = (sym, sd, lv)
         self.lvl[k] = self.lvl[k] - delta
         if rem - delta == 0:
-            del self.tbl[ref & (N_ORD - 1)]
+            self._forget(ref)
         else:
             e[4] = rem - delta
         self._post_update(sym)
@@ -407,9 +423,9 @@ def gen_traffic(rng: random.Random, cfg: Cfg, nframes: int, max_msgs: int = 10) 
         st["ts"] += rng.randint(50, 5000)
         return st["ts"]
 
-    def fresh_ref() -> int:
+    def fresh_ref() -> int:                                       # one in four goes to one of four crowded sets of the order table
         st["ref"] += 1
-        return st["ref"]
+        return st["ref"] * N_SET + rng.randrange(4) if rng.random() < 0.25 else st["ref"]
 
     def px_of(lvl: int) -> int:
         return base + lvl * tick
@@ -443,9 +459,9 @@ def gen_traffic(rng: random.Random, cfg: Cfg, nframes: int, max_msgs: int = 10) 
             lr = live_refs()
             return pack_add(rng.choice(lr) if lr else fresh_ref(), SIDE_B, 5,
                             rng.choice(cfg.watch), px_of(9), ts=ts())
-        if kind == 5:                                             # same slot, different ref
+        if kind == 5:                                             # same set and key, different ref
             lr = live_refs()
-            r = (rng.choice(lr) if lr else 7) + N_ORD * rng.randint(1, 3)
+            r = (rng.choice(lr) if lr else 7) + N_KEY * rng.randint(1, 3)
             return pack_add(r, SIDE_B, 5, rng.choice(cfg.watch), px_of(9), ts=ts())
         if kind == 6:                                             # unknown refs
             r = rng.choice([10**11 + rng.randrange(10**6), (unwatched_refs or [123])[-1]])
@@ -459,7 +475,7 @@ def gen_traffic(rng: random.Random, cfg: Cfg, nframes: int, max_msgs: int = 10) 
         if kind == 8:                                             # replace with bad price
             lr = live_refs()
             return pack_replace(rng.choice(lr) if lr else 5, fresh_ref(), 5, px_of(N_LVL + 3), ts())
-        if kind == 9:                                             # replace onto an occupied slot
+        if kind == 9:                                             # replace by a reference that is in use
             lr = live_refs()
             if len(lr) >= 2:
                 a, b = rng.sample(lr, 2)
@@ -473,7 +489,7 @@ def gen_traffic(rng: random.Random, cfg: Cfg, nframes: int, max_msgs: int = 10) 
         if len(gm.tbl) > 100 and rng.random() < 0.8:
             lr = live_refs()
             ref = rng.choice(lr)
-            rem = gm.tbl[ref & (N_ORD - 1)][4]
+            rem = gm.tbl[ref % N_KEY][4]
             return rng.choice((pack_delete(ref, ts()), pack_exec(ref, rem, ts=ts()),
                                pack_cancel(ref, max(rem // 2, 1), ts())))
         r = rng.random()
@@ -503,7 +519,7 @@ def gen_traffic(rng: random.Random, cfg: Cfg, nframes: int, max_msgs: int = 10) 
         lr = live_refs()
         if lr:
             ref = rng.choice(lr)
-            rem = gm.tbl[ref & (N_ORD - 1)][4]
+            rem = gm.tbl[ref % N_KEY][4]
             q = rng.choice((1, max(rem // 2, 1), rem, rem + 7))
             k = rng.randrange(4)
             if k == 0:
