@@ -6,9 +6,9 @@
 //   A/F add, E/C/X reduce, D delete, U replace, every other type is "ignored".
 //
 // Data structures
-//   ord_mem : direct-mapped order table indexed by ref[ORD_AW-1:0].  Each entry
-//             holds {valid, tag = ref[63:ORD_AW], sym, side, level, remaining}
-//             so a lookup is exact on the full 64-bit reference.
+//   ord_mem : order table, 2^ORD_AW sets of 2^WAY_W orders.  The set is ref[ORD_AW-1:0]; an order may rest in any place (way) of
+//             it.  Each entry holds {valid, tag = ref[63:ORD_AW], sym, side, level, remaining}, so a lookup is exact on the full
+//             64-bit reference.  One way (direct-mapped) lost 35 % of the new orders on real messages, see docs/FIXES.md, 3.
 //   lvl     : aggregate shares per level, one 2^LVL_W-deep bank per {symbol, side}, wide enough never to wrap,
 //             and next to it the number of orders on the level (cnt_t), which tells when a level becomes empty.
 //   mask    : occupancy bit per level per {symbol, side} (flops).
@@ -22,10 +22,10 @@
 // Prices live in a window of N_LVL ticks (TICK price units each) from cfg_base_px.
 //
 // Pipeline, cycles counted from the cycle the message is accepted:
-//   accept   capture the message, issue the order-table read                            (cycle 0)
+//   accept   capture the message, issue the order-table read of its set                 (cycle 0)
 //   DX       decode; price -> level (equality against a registered price table); order-table
 //            entry with the results of the three messages ahead forwarded into it; remaining -
-//            shares; a replace issues the read of its new slot                             (cycle 1)
+//            shares; a place for a new order; a replace issues the read for its new order   (cycle 1)
 //   RD       final accept/drop decision; level read; new best bid/ask, sizes, spread      (cycle 2)
 //   WR       every table is written; microprice, price test, risk gate -> order request   (cycle 3)
 // No hazard ever stalls.  A message can be accepted in every cycle, except in the one after a replace, which is two
@@ -36,8 +36,9 @@
 //
 // Read-after-write hazards, all solved by forwarding (d = how many slots ahead the older message is):
 //   order table   read in accept, written at the end of WR.  d = 1: result taken from RD, d = 2: from WR,
-//                 d = 3: from a copy of the last write (block RAM returns old data on a collision)
-//   new slot of a replace   read one cycle later, checked in RD: d = 1 from WR, d = 2 from that copy
+//                 d = 3: from a copy of the last write (block RAM returns old data on a collision).
+//                 Two things are forwarded: the entry, to whoever has the same reference, and "this place is now taken / free",
+//                 to every new order of the same set.  The two steps of a replace are ordinary steps here
 //   level RAM     read in RD, written at the end of WR: d = 1, the sum itself is forwarded
 //   c1, sizes     computed in RD: d = 1 from the RD/WR registers (n_*)
 //   c2            d = 1: from the c2 update in WR, all four possible results prepared, selected last
@@ -47,7 +48,8 @@
 module mdp_itch_book #(
     parameter int SYM_W  = 3,
     parameter int LVL_W  = 6,
-    parameter int ORD_AW = 12,
+    parameter int ORD_AW = 12,          // order table: 2^ORD_AW sets ...
+    parameter int WAY_W  = 2,           // ... of 2^WAY_W orders each
     parameter int TICK   = 100,
     parameter int TS_W   = 40,
     parameter int SIG_QW = 24           // microprice signal only while bid + ask size < 2^SIG_QW shares
@@ -111,26 +113,32 @@ module mdp_itch_book #(
     localparam int TAG_W  = 64 - ORD_AW;
     localparam int LAW    = SYM_W + 1 + LVL_W;                    // level-RAM address
     localparam int DW     = $clog2(N_LVL * TICK);                 // bits of (px - base) that matter
-    localparam int LQ_W   = 32 + ORD_AW;                          // level total: every order at 2^32-1 still fits
+    localparam int N_WAY  = 1 << WAY_W;
+    localparam int OC_W   = ORD_AW + WAY_W;                       // the table holds 2^OC_W orders
+    localparam int LQ_W   = 32 + OC_W;                            // level total: every order at 2^32-1 still fits
+    // The way that holds an order is picked by KEY_W bits of its tag: two LUTs behind the block RAM, not the four of a 52-bit compare, which runs next
+    // to it and only decides whether the lookup counts.  So the references in a set must differ in these bits, and a new order that has the same
+    // ones as a stored one is refused like an order for a full set: 2 of 49,387 new orders in eight real windows (make -C tests/l2 tables).
+    localparam int KEY_W  = 12;
     // T = best bid size + best ask size, kept modulo 2^SIG_QW; the full 45-bit sum was the worst path of run 22.  Only the
     // microprice reads it.  No signal is allowed for T >= 2^SIG_QW, and none can come out: sig_usable requires both sizes below
     // 2^SIG_QW, so a sum that wraps reads T' = T - 2^SIG_QW < ask size A, and E*T' < 16*A <= 16*S*A because E <= 15 and S >= 1.
     localparam int TQ_W   = SIG_QW;
 
     // How many orders rest on a level, kept next to its total and moved together with it.  "This removal empties the level" is then
-    // "a whole order goes, and `one` was set": one LUT.  Comparing the order with the 44-bit total gives the same answer
+    // "a whole order goes, and `one` was set": one LUT.  Comparing the order with the total gives the same answer
     // (every order holds at least one share) but was the worst path (run 17).
-    // n is modulo 2^ORD_AW: a full table on one level reads 0, and nothing can be added then.
+    // n is modulo 2^OC_W: a full table on one level reads 0, and nothing can be added then.
     typedef struct packed {
-        logic              one;                                   // exactly one order
-        logic [ORD_AW-1:0] n;
+        logic            one;                                     // exactly one order
+        logic [OC_W-1:0] n;
     } cnt_t;
-    localparam cnt_t CNT_ONE = {1'b1, ORD_AW'(1)};
+    localparam cnt_t CNT_ONE = {1'b1, OC_W'(1)};
     function automatic cnt_t cnt_upd(input cnt_t c, input logic sub, input logic ord);    // ord: an order comes or goes
         cnt_upd = c;
         if (ord) begin
             cnt_upd.n   = sub ? (c.n - 1'b1) : (c.n + 1'b1);
-            cnt_upd.one = sub ? (c.n == ORD_AW'(2)) : (c.n == '0);
+            cnt_upd.one = sub ? (c.n == OC_W'(2)) : (c.n == '0);
         end
     endfunction
 
@@ -143,6 +151,9 @@ module mdp_itch_book #(
     end
     if (ORD_AW < LAW) begin : g_chk
         $error("mdp_itch_book: ORD_AW must be >= SYM_W+1+LVL_W so one sweep clears both RAMs");
+    end
+    if (WAY_W < 1 || TAG_W <= KEY_W) begin : g_chk_way
+        $error("mdp_itch_book: the order table needs at least two ways and a tag longer than its key");
     end
 
     // ------------------------------------------------------------------ pipeline control
@@ -160,17 +171,18 @@ module mdp_itch_book #(
     // ------------------------------------------------------- captured message
     //   byte k of the message is raw[287-8k -: 8]
     /* verilator lint_off UNUSEDSIGNAL */
-    logic [287:0] raw;             // bytes 1..10 (locate, tracking, timestamp) are never used
+    logic [287:0] raw;             // bytes 1..10 (locate, tracking, timestamp) are never used, the reference is in k_ref
     /* verilator lint_on UNUSEDSIGNAL */
     logic [15:0]  raw_len;
     logic [TS_W-1:0] raw_ts, a_ts, w_ts;
     wire  [7:0]   r_type  = raw[287:280];
-    wire  [63:0]  r_ref   = raw[199:136];                      // bytes 11..18 (all types)
     wire  [63:0]  r_ref2  = raw[135:72];                       // U: new reference, bytes 19..26
-    wire  [ORD_AW-1:0] r_idx1 = r_ref[ORD_AW-1:0];
-    wire  [ORD_AW-1:0] r_idx2 = r_ref2[ORD_AW-1:0];
-    wire  [TAG_W-1:0]  r_tag1 = r_ref[63:ORD_AW];
-    wire  [TAG_W-1:0]  r_tag2 = r_ref2[63:ORD_AW];
+
+    // The reference that the step in DX looks up: that of the message (bytes 11..18 in all types), in the second step of a replace the new one.
+    logic [63:0]  k_ref;
+    always_ff @(posedge clk) if (accept || dx_first) k_ref <= dx_first ? r_ref2 : in_data[199:136];
+    wire  [ORD_AW-1:0] k_idx = k_ref[ORD_AW-1:0];
+    wire  [TAG_W-1:0]  k_tag = k_ref[63:ORD_AW];
 
     // live (not yet captured) index for the order-table read issued at accept
     wire  [ORD_AW-1:0] in_idx = in_data[136 +: ORD_AW];        // low bits of ref (bytes 11..18)
@@ -187,10 +199,10 @@ module mdp_itch_book #(
         logic [31:0]      rem;
     } ord_t;
     localparam int OW = $bits(ord_t);
-    (* ram_style = "block" *) logic [OW-1:0] ord_mem [0:(1<<ORD_AW)-1];
-    ord_t              ord_q;
+    typedef logic [WAY_W-1:0] way_t;
     ord_t              w_ent, l_ent;                           // entry written by WR; copy of the last write
     logic [ORD_AW-1:0] w_idx, l_idx;
+    way_t              w_way, l_way;                           // the place it went to
     logic              l_v;
 
     // ---------------------------------------------------------------- DX: decode
@@ -279,9 +291,12 @@ module mdp_itch_book #(
 
     // ------------------------------------------------------------- DX -> RD registers
     logic              t_add, t_red, t_del, t_ign, t_rep, len_ok;
-    logic              side_ok, w_hit, px_ok_r, n_shs_z, e_occ, e_tag_eq;
+    logic              side_ok, w_hit, px_ok_r, n_shs_z;
+    logic              e_hit;                                  // the table has this order
+    logic              e_occ;                                  // the table cannot take this order: its key is in use or its set is full
     logic [ORD_AW-1:0] a_idx;
     logic [TAG_W-1:0]  a_tag;
+    way_t              a_way;                                  // where it is, or where it will go
     logic [SYM_W-1:0]  a_sym;
     logic              a_side, a_sub;
     logic [LVL_W-1:0]  a_lvl;
@@ -302,28 +317,64 @@ module mdp_itch_book #(
         a_ent.rem  = part ? x_diff : (a_sub ? 32'd0 : a_delta);
     end
 
+    // The set as the block RAM has it.  q_key: this way holds an order with the wanted key, at most one does.
+    logic [N_WAY-1:0]          q_vld, q_key, q_tag, q_ne;
+    logic [N_WAY-1:0][OW-1:0]  q_ent;
+    (* keep = "true" *) logic [N_WAY-1:0][32:0] q_diff;        // remaining - shares, bit 32: shares > remaining
+    ord_t                      m_ent;                          // the way with the wanted key; all 0 if there is none
+    logic [32:0]               m_diff;
+    way_t                      m_way;
+    always_comb begin
+        m_ent  = '0;
+        m_diff = '0;
+        m_way  = '0;
+        for (int i = 0; i < N_WAY; i++) begin
+            m_ent  |= {OW{q_key[i]}} & q_ent[i];
+            m_diff |= {33{q_key[i]}} & q_diff[i];
+            m_way  |= {WAY_W{q_key[i]}} & WAY_W'(i);
+        end
+    end
+
     // Order-table entry as it will be when this message gets its turn.  Newest first: RD, WR, last write, RAM.
     // The RD result arrives late (it waits for the accept decision), so everything derived from the entry is
     // computed for both cases and selected last.
-    wire               f_a = a_ok && (a_idx == r_idx1);
-    wire               f_w = w_v  && (w_idx == r_idx1);
-    wire               f_l = l_v  && (l_idx == r_idx1);
+    //   s_*: a step in front works on the same set   k_*: and with the same key, so on the same order or on one that shuts this one out
+    wire               s_a = (a_idx == k_idx);
+    wire               s_w = w_v && (w_idx == k_idx);
+    wire               s_l = l_v && (l_idx == k_idx);
+    wire               k_a = s_a && (a_tag[KEY_W-1:0] == k_tag[KEY_W-1:0]);
+    wire               f_a = a_ok && k_a;
+    wire               f_w = s_w  && (w_ent.tag[KEY_W-1:0] == k_tag[KEY_W-1:0]);
+    wire               f_l = s_l  && (l_ent.tag[KEY_W-1:0] == k_tag[KEY_W-1:0]);
     /* verilator lint_off UNUSEDSIGNAL */
     ord_t              o_old, o_ent;                           // the tags are compared per source, below
     /* verilator lint_on UNUSEDSIGNAL */
-    assign o_old = f_w ? w_ent : (f_l ? l_ent : ord_q);
+    assign o_old = f_w ? w_ent : (f_l ? l_ent : m_ent);
     assign o_ent = f_a ? a_ent : o_old;
-    // remaining - shares, bit 32: shares > remaining.  One subtractor per source; that of the block RAM (1.8 ns clock to out) has no
-    // select in front of it and one LUT behind it.
-    (* keep = "true" *) wire [32:0] diff_q = {1'b0, ord_q.rem} - {1'b0, r_shs_r};
+    // One subtractor per source.
     (* keep = "true" *) wire [32:0] diff_w = {1'b0, f_w ? w_ent.rem : l_ent.rem} - {1'b0, r_shs_r};
     (* keep = "true" *) wire [32:0] diff_a = {1'b0, a_ent.rem} - {1'b0, r_shs_r};
     wire               f_q  = !f_a && !f_w && !f_l;
     wire [32:0]        diff_fw = ({33{f_a}} & diff_a) | ({33{!f_a && !f_q}} & diff_w);
+    // The same reference, not only the same key?
+    wire               hit_a = a_ent.vld && (a_tag == k_tag);
+    wire               hit_o = f_w ? (w_ent.vld && w_ent.tag == k_tag) : (f_l ? (l_ent.vld && l_ent.tag == k_tag) : |(q_key & q_tag));
+    wire               ne_o  = f_w ? (w_ent.rem != r_shs_r) : (f_l ? (l_ent.rem != r_shs_r) : |(q_key & q_ne));
 
-    // The new slot of a replace is looked up one cycle later (ord_q in RD).  By then RD has moved to WR and WR to the copy.
-    logic              same_slot, f2_w, f2_l, f2_w_tag, f2_l_tag;
-    logic [TAG_W-1:0]  a_tag2;
+    // A place for a new order.  u0: which ways are in use after WR and the last write, u1: after the step in RD, too.
+    logic [N_WAY-1:0]  u0, u1;
+    always_comb begin
+        for (int i = 0; i < N_WAY; i++) begin
+            u0[i] = (s_w && w_way == WAY_W'(i)) ? w_ent.vld : ((s_l && l_way == WAY_W'(i)) ? l_ent.vld : q_vld[i]);
+            u1[i] = (s_a && a_way == WAY_W'(i)) ? a_ent.vld : u0[i];
+        end
+    end
+    function automatic way_t free_way(input logic [N_WAY-1:0] u);                   // the first free one; any would do
+        free_way = '0;
+        for (int i = N_WAY-1; i >= 0; i--) if (!u[i]) free_way = WAY_W'(i);
+    endfunction
+    wire               occ_0 = o_old.vld || (&u0);
+    wire               occ_1 = (k_a ? a_ent.vld : o_old.vld) || (&u1);
 
     always_ff @(posedge clk) begin
         t_add     <= is_a || is_f;
@@ -336,20 +387,16 @@ module mdp_itch_book #(
         w_hit     <= |hit_c;
         px_ok_r   <= px_ok_c;
         n_shs_z   <= (shs_c == 32'd0);
-        e_occ     <= o_ent.vld;
-        e_tag_eq  <= f_a ? (a_tag == r_tag1) : (f_w ? (w_ent.tag == r_tag1) : (f_l ? (l_ent.tag == r_tag1) : (ord_q.tag == r_tag1)));
-        {x_borrow, x_diff} <= diff_fw | ({33{f_q}} & diff_q);
-        x_ne      <= f_a ? (a_ent.rem != r_shs_r) : (o_old.rem != r_shs_r);
+        e_hit     <= f_a ? hit_a : hit_o;
+        e_occ     <= a_ok ? occ_1 : occ_0;
+        {x_borrow, x_diff} <= diff_fw | ({33{f_q}} & m_diff);
+        x_ne      <= f_a ? (a_ent.rem != r_shs_r) : ne_o;
         x_shs     <= r_shs_r;
-        a_idx     <= dx_ph ? r_idx2 : r_idx1;
-        a_tag     <= dx_ph ? r_tag2 : r_tag1;
-        a_tag2    <= r_tag2;
+        a_idx     <= k_idx;
+        a_tag     <= k_tag;
+        if (dx_ph || is_a || is_f) a_way <= a_ok ? free_way(u1) : free_way(u0);
+        else                       a_way <= f_a ? a_way : (f_w ? w_way : (f_l ? l_way : m_way));
         a_ts      <= raw_ts;
-        same_slot <= (r_idx1 == r_idx2);
-        f2_w      <= (a_idx == r_idx2);                        // valid only together with w_v / l_v in the next cycle
-        f2_l      <= (w_idx == r_idx2);
-        f2_w_tag  <= (a_tag == r_tag2);
-        f2_l_tag  <= (w_ent.tag == r_tag2);
         if (dx_ph) begin                                       // the replacement: symbol and side stay
             a_lvl   <= lvl_c;
             a_delta <= r_shs_u;
@@ -370,13 +417,12 @@ module mdp_itch_book #(
     end
 
     // ------------------------------------------------------- final decision (RD)
-    logic       dec_drop, dec_new;                         // dec_new: the reason depends on the tag in the replace's new slot
+    // While the first step of a replace is here, the second one is in DX and looks up the new reference.  occ_1 is its answer for the case
+    // that this step takes the old order out, which it does whenever that answer matters.
+    logic       dec_drop, dec_new;                         // dec_new: the reason depends on the tag the new reference finds
     logic [3:0] dec_reason;
-    wire        hit_old  = e_occ && e_tag_eq;
-    wire        fw2      = f2_w && w_v;
-    wire        fl2      = f2_l && l_v;
-    wire        occ_new  = (fw2 ? w_ent.vld : (fl2 ? l_ent.vld : ord_q.vld)) && !same_slot;
-    wire        tag_new  = fw2 ? f2_w_tag : (fl2 ? f2_l_tag : (ord_q.tag == a_tag2));
+    wire        occ_new  = occ_1;
+    wire        tag_new  = !k_a && hit_o;
     always_comb begin
         dec_drop   = 1'b0;
         dec_new    = 1'b0;
@@ -387,16 +433,16 @@ module mdp_itch_book #(
                 else if (!w_hit)    begin dec_drop = 1'b1; dec_reason = R_NOT_WATCHED; end
                 else if (!px_ok_r)  begin dec_drop = 1'b1; dec_reason = R_BAD_PRICE;   end
                 else if (n_shs_z)   begin dec_drop = 1'b1; dec_reason = R_BAD_QTY;     end
-                else if (e_occ)     begin dec_drop = 1'b1; dec_reason = e_tag_eq ? R_DUP_REF : R_COLLISION; end
+                else if (e_occ)     begin dec_drop = 1'b1; dec_reason = e_hit ? R_DUP_REF : R_COLLISION; end
             end else if (t_red) begin
                 if      (n_shs_z)   begin dec_drop = 1'b1; dec_reason = R_BAD_QTY;     end
-                else if (!hit_old)  begin dec_drop = 1'b1; dec_reason = R_UNK_REF;     end
+                else if (!e_hit)    begin dec_drop = 1'b1; dec_reason = R_UNK_REF;     end
             end else if (t_del) begin
-                if (!hit_old)       begin dec_drop = 1'b1; dec_reason = R_UNK_REF;     end
+                if (!e_hit)         begin dec_drop = 1'b1; dec_reason = R_UNK_REF;     end
             end else begin                                    // replace
                 if      (!px_ok_r)  begin dec_drop = 1'b1; dec_reason = R_BAD_PRICE;   end
                 else if (n_shs_z)   begin dec_drop = 1'b1; dec_reason = R_BAD_QTY;     end
-                else if (!hit_old)  begin dec_drop = 1'b1; dec_reason = R_UNK_REF;     end
+                else if (!e_hit)    begin dec_drop = 1'b1; dec_reason = R_UNK_REF;     end
                 else if (occ_new)   begin dec_drop = 1'b1; dec_reason = R_COLLISION; dec_new = 1'b1; end
             end
         end
@@ -404,9 +450,9 @@ module mdp_itch_book #(
 
     // A replace takes the old order out whenever the table has it.  Whether the new one can be stored decides only if the second step
     // follows (w_half, now in WR); if not, that slot is a bubble and the removal is the last step.  So the block RAM (the check
-    // of the new slot) ends in w_half and is in no path to a_ok.
+    // for the new order) ends in w_half and is in no path to a_ok.
     wire   ok_add = side_ok && w_hit && px_ok_r && !n_shs_z && !e_occ;
-    wire   ok_rem = hit_old && !(t_red && n_shs_z);
+    wire   ok_rem = e_hit && !(t_red && n_shs_z);
     assign a_ok   = a_v && (a_ph ? w_half : (len_ok && ((t_add && ok_add) || ((t_red || t_del || t_rep) && ok_rem))));
 
     // ------------------------------------------------------------- level RAM
@@ -433,11 +479,11 @@ module mdp_itch_book #(
     cnt_t               bc_rd [0:2*N_SYM-1], bc_s4 [0:2*N_SYM-1];
     for (genvar g = 0; g < 2*N_SYM; g++) begin : g_bank
         (* ram_style = "distributed" *) logic [LQ_W-1:0] mem [0:N_LVL-1];
-        (* ram_style = "distributed" *) logic [ORD_AW:0] cmem [0:N_LVL-1];         // cnt_t
+        (* ram_style = "distributed" *) logic [OC_W:0] cmem [0:N_LVL-1];           // cnt_t
         wire             we = init_busy | (w_v && w_row[g]);
         wire [LVL_W-1:0] wa = init_busy ? init_cnt[LVL_W-1:0] : w_lvl;
         wire [LQ_W-1:0]  wd = init_busy ? '0 : new_q;
-        wire [ORD_AW:0]  wc = init_busy ? '0 : new_ct;
+        wire [OC_W:0]    wc = init_busy ? '0 : new_ct;
         initial for (int i = 0; i < N_LVL; i++) begin
             mem[i]  = '0;
             cmem[i] = '0;
@@ -465,22 +511,35 @@ module mdp_itch_book #(
     wire            lvl_nz  = !(w_sub && w_ord && lvl_ct.one);
 
     // ---------------------------------------------- memory writes and the order-table read port
-    // One cycle after accept the port fetches the slot of a replace's new reference; in_ready is low then.
-    wire [ORD_AW-1:0] ord_raddr   = dx_first ? r_idx2 : in_idx;
+    // One cycle after accept the port fetches the set of a replace's new reference; in_ready is low then.
+    wire [ORD_AW-1:0] ord_raddr   = dx_first ? r_ref2[ORD_AW-1:0] : in_idx;
     // Read only when there is something to read.  With a separate core clock in_idx comes straight from the asynchronous FIFO, and
     // while that is empty it moves with the OTHER clock.  A block RAM whose address changes inside the setup window of an
     // enabled port may lose stored data, even on a read; with the port disabled the address does not matter.
     wire              ord_rd_en   = accept || dx_first;
-    // Exactly ONE write port and ONE read port (run 02: a separate clear branch cost the block RAM).
-    wire              ord_wr_en   = init_busy | w_v;
+    // Exactly ONE write port and ONE read port per way (run 02: a separate clear branch cost the block RAM).
     wire [ORD_AW-1:0] ord_wr_addr = init_busy ? init_cnt : w_idx;
     wire [OW-1:0]     ord_wr_data = init_busy ? '0       : w_ent;
-    initial for (int i = 0; i < (1<<ORD_AW); i++) ord_mem[i] = '0;
+    for (genvar w = 0; w < N_WAY; w++) begin : g_way
+        (* ram_style = "block" *) logic [OW-1:0] ord_mem [0:(1<<ORD_AW)-1];
+        ord_t ord_q;
+        wire  ord_wr_en = init_busy | (w_v && w_way == WAY_W'(w));
+        initial for (int i = 0; i < (1<<ORD_AW); i++) ord_mem[i] = '0;
+        always_ff @(posedge clk) begin
+            if (ord_rd_en) ord_q <= ord_mem[ord_raddr];
+            if (ord_wr_en) ord_mem[ord_wr_addr] <= ord_wr_data;
+        end
+        assign q_ent[w]  = ord_q;
+        assign q_vld[w]  = ord_q.vld;
+        assign q_key[w]  = ord_q.vld && (ord_q.tag[KEY_W-1:0] == k_tag[KEY_W-1:0]);
+        assign q_tag[w]  = (ord_q.tag[TAG_W-1:KEY_W] == k_tag[TAG_W-1:KEY_W]);
+        assign q_ne[w]   = (ord_q.rem != r_shs_r);
+        assign q_diff[w] = {1'b0, ord_q.rem} - {1'b0, r_shs_r};
+    end
     always_ff @(posedge clk) begin
-        if (ord_rd_en) ord_q <= ord_mem[ord_raddr];
-        if (ord_wr_en) ord_mem[ord_wr_addr] <= ord_wr_data;
         l_v   <= w_v && !rst;
         l_idx <= w_idx;
+        l_way <= w_way;
         l_ent <= w_ent;
     end
 
@@ -493,11 +552,11 @@ module mdp_itch_book #(
     //   else   : unchanged
     // Flops, not distributed RAM (which Vivado picks on its own): the read is in the RD path.
     (* ram_style = "registers" *) logic [LQ_W-1:0] c1_sz [0:2*N_SYM-1];
-    (* ram_style = "registers" *) logic [ORD_AW:0] c1_ct [0:2*N_SYM-1];    // cnt_t
+    (* ram_style = "registers" *) logic [OC_W:0]   c1_ct [0:2*N_SYM-1];    // cnt_t
     (* ram_style = "registers" *) logic [LQ_W-1:0] c2_sz [0:2*N_SYM-1];
-    (* ram_style = "registers" *) logic [ORD_AW:0] c2_ct [0:2*N_SYM-1];    // cnt_t
+    (* ram_style = "registers" *) logic [OC_W:0]   c2_ct [0:2*N_SYM-1];    // cnt_t
     (* ram_style = "registers" *) logic [LQ_W-1:0] c3_sz [0:2*N_SYM-1];
-    (* ram_style = "registers" *) logic [ORD_AW:0] c3_ct [0:2*N_SYM-1];    // cnt_t
+    (* ram_style = "registers" *) logic [OC_W:0]   c3_ct [0:2*N_SYM-1];    // cnt_t
     (* ram_style = "registers" *) logic [TQ_W-1:0] c_tot [0:N_SYM-1];    // best bid size + best ask size mod 2^TQ_W (meaningful when both exist)
 
     // RD -> WR registers: the top of book after the step
@@ -614,7 +673,7 @@ module mdp_itch_book #(
     wire              gone     = f_sym ? gone_f : gone_c;
 
     wire              ord_c   = !a_sub || whole;                              // a whole order comes or goes
-    // New best sizes.  One adder per side and source, each fed by a register or by the symbol multiplexer directly, so the 44-bit
+    // New best sizes.  One adder per side and source, each fed by a register or by the symbol multiplexer directly, so the 46-bit
     // carry chain has no select in front of it, and the sums meet in the last LUT (run 22: two selects before and two after).
     // keep: otherwise Vivado shares one adder behind a multiplexer again.
     function automatic logic [LQ_W-1:0] moved(input logic sub, input logic [LQ_W-1:0] q, input logic [31:0] d);
@@ -1020,6 +1079,7 @@ module mdp_itch_book #(
         end
         // RD -> WR
         w_idx   <= a_idx;
+        w_way   <= a_way;
         w_ent   <= a_ent;
         w_sym   <= a_sym;
         w_side  <= a_side;
@@ -1082,7 +1142,18 @@ module mdp_itch_book #(
 `ifndef SYNTHESIS
     // Applied or reported as dropped, never neither, and both only for a replace whose old order goes alone.
     always_ff @(posedge clk) if (!rst && a_v && !a_ph && !t_ign)
-        if (a_ok !== (len_ok && (!dec_drop || (t_rep && hit_old)))) $fatal(1, "mdp_itch_book: what is done and what is reported disagree");
+        if (a_ok !== (len_ok && (!dec_drop || (t_rep && e_hit)))) $fatal(1, "mdp_itch_book: what is done and what is reported disagree");
+    // The order table.  In WR all steps in front have been written, so the RAM itself can be asked: a new order goes to a free place of its set, and no
+    // other place there has its key; an order that changes or goes is the one stored in that place.
+    for (genvar w = 0; w < N_WAY; w++) begin : g_ord
+        wire [TAG_W:0] ck_o = g_way[w].ord_mem[w_idx][OW-1 -: TAG_W+1];                 // {vld, tag}
+        always_ff @(posedge clk) if (!rst && w_v) begin
+            if (!w_sub && ck_o[TAG_W] && (w_way == WAY_W'(w) || ck_o[KEY_W-1:0] == w_ent.tag[KEY_W-1:0]))
+                $fatal(1, "mdp_itch_book: a new order on top of another one, or next to one with its key");
+            if (w_sub && w_way == WAY_W'(w) && ck_o != {1'b1, w_ent.tag})
+                $fatal(1, "mdp_itch_book: the order that changes is not in the place that is written");
+        end
+    end
     // Occupancy bit == (level total != 0), for what is STORED, on every level and not only on the one just written: one level of
     // all rows per cycle, so the whole book every N_LVL cycles, and the written level in the cycle after the write.
     // Both sides change at the same edge, so this holds in every cycle once the RAMs are cleared.
@@ -1099,7 +1170,7 @@ module mdp_itch_book #(
                 $fatal(1, "mdp_itch_book: occupancy bit of side %0d level %0d does not match its total", g, ck_lvl);
             if (mask[g][ck_wl] !== (g_bank[g].mem[ck_wl] != '0))
                 $fatal(1, "mdp_itch_book: occupancy bit of side %0d level %0d is wrong after a write", g, ck_wl);
-            if (g_bank[g].cmem[ck_lvl][ORD_AW] !== (g_bank[g].cmem[ck_lvl][ORD_AW-1:0] == ORD_AW'(1)))
+            if (g_bank[g].cmem[ck_lvl][OC_W] !== (g_bank[g].cmem[ck_lvl][OC_W-1:0] == OC_W'(1)))
                 $fatal(1, "mdp_itch_book: order count of side %0d level %0d is inconsistent", g, ck_lvl);
         end
     end
@@ -1137,7 +1208,7 @@ module mdp_itch_book #(
             (k3_vld && (k3_lvl !== c3_lvl[ck_ix] || k3_sz !== c3_sz[ck_ix] || k3_ct !== c3_ct[ck_ix])) ||
             (k1_vld && k1_ct !== c1_ct[ck_ix]) || (k2_vld && k2_ct !== c2_ct[ck_ix]) || (k4_vld && k4_lvl !== c4_lvl[ck_ix]))
             $fatal(1, "mdp_itch_book: the row in WR is not the cached row");
-        if (lvl_nz !== (new_q != '0) || new_ct.one !== (new_ct.n == ORD_AW'(1))) $fatal(1, "mdp_itch_book: order count and level total disagree");
+        if (lvl_nz !== (new_q != '0) || new_ct.one !== (new_ct.n == OC_W'(1))) $fatal(1, "mdp_itch_book: order count and level total disagree");
         if (w_row !== (2*N_SYM)'(1) << ck_ix) $fatal(1, "mdp_itch_book: wrong row selected for writing");
     end
     always_ff @(posedge clk)

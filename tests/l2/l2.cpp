@@ -4,24 +4,26 @@
 //                                     levels with up to ORDERS orders each
 //   l2 fives SIDE PART PARTS          every choice of five of the 64 levels: each of the five is put in and taken out
 //   l2 nearest SIDE SEED              every (fourth, fifth, sixth) best level: the search for the fifth has to take the nearest
-//   l2 stack SIDE                     the whole order table, 4,096 orders of the largest size, on one level with others behind it
-//   l2 deep SEED MESSAGES             random traffic for 8 stocks, up to 64 levels a side, all message types, refused messages
-//   l2 moves SIDE REFS CYCLES SEED    every history of CYCLES consecutive messages or idle cycles about 3 or 4 references in two slots of the order
-//                                     table: replaces of every kind, and everything else around them
+//   l2 stack SIDE                     the whole order table, 16,384 orders of the largest size, on one level with others behind it
+//   l2 deep SEED MESSAGES             random traffic for 8 stocks, up to 64 levels a side, all message types, refused messages, full sets of the table
+//   l2 moves SIDE REFS CYCLES SEED PLACES   every history of CYCLES consecutive messages or idle cycles about 3 or 4 references that get in each other's
+//                                     way in the order table, with 1 or 2 places left for them: replaces of every kind, and everything else around them
 //   l2 feed SEED MESSAGES             only what an exchange can send, with much that the design cannot store: whatever it holds, the exchange has, too
 //   l2 real FOLDER                    the messages of a folder made by scripts/replay_itch_pcap.py, and what the design's limits cost
-//   l2 show NAME                      ghost | ghost-order: a replace that the design cannot store (docs/AUDIT.md, finding 7)
-//                                     collision | window: a level that is missing in the design
+//   l2 tables FOLDER                  the same messages, no RTL: what order tables of other shapes would lose
+//   l2 show NAME                      ghost | ghost-order | collision: bugs of the past (docs/AUDIT.md, finding 7)
+//                                     full | window: a level that is missing in the design
 //
 // Two references, both written here from docs/ITCH50.md and sharing nothing with model/itch50.py:
 //   Book   what the exchange has: any price, any number of levels and orders
-//   Held   what is left of it under the design's documented limits: 64 ticks, one order per low 12 bits of the reference.  An order that cannot be
-//          stored is missing; one that the exchange has cancelled or replaced always goes
+//   Held   what is left of it under the design's documented limits: 64 ticks, and an order table in which the low 12 bits of a reference pick one of
+//          4,096 sets with room for four orders, no two of them with the same low 24 bits.  An order that cannot be stored is missing; one that
+//          the exchange has cancelled or replaced always goes
 // After every message the design must equal Held in what it stores for that stock: which levels are occupied, their shares and order
 // counts, the four cached levels, the size total.  All rows, and zero in every empty level, are compared every 4,096 cycles and at the
 // end.  The result pulses (book update, drop reason, order) are compared in every cycle.  Book is what Held is judged by.
 //
-// Exit code 0: no difference (show collision, show window: the known wrong behaviour is still there).  1: a difference, printed with the messages before it.
+// Exit code 0: no difference (show full, show window: the known wrong behaviour is still there).  1: a difference, printed with the messages before it.
 #include <algorithm>
 #include <array>
 #include <cstdarg>
@@ -46,7 +48,10 @@
 #include "view.h"
 
 namespace {
-constexpr int N_SYM = 8, N_LVL = 64, N_ORD = 4096, BID = 0, ASK = 1;
+constexpr int N_SYM = 8, N_LVL = 64, BID = 0, ASK = 1;
+struct Shape { uint64_t ways, sets, key; };                                  // orders per set, sets, and the modulus under which no two references are equal
+constexpr Shape TABLE{4, 1 << 12, 1 << 24};                                  // the design's
+constexpr uint64_t N_WAY = TABLE.ways, N_SET = TABLE.sets, N_KEY = TABLE.key, N_ORD = N_WAY * N_SET;
 constexpr uint32_t TICK = 100;
 using Rng = std::mt19937_64;
 uint64_t below(Rng& r, uint64_t n) { return r() % n; }                       // 0 .. n-1; the bias is irrelevant here
@@ -172,22 +177,30 @@ enum Why { OK = 0, BAD_LEN, BAD_SIDE, NOT_WATCHED, BAD_PRICE, BAD_QTY, COLLISION
 
 struct Held : Book {                                                         // plus the limits of docs/ITCH50.md
     const Cfg* c = nullptr;
-    std::array<uint64_t, N_ORD> slot{};
-    std::array<bool, N_ORD> used{};
+    Shape t = TABLE;
+    std::vector<std::vector<uint64_t>> set = std::vector<std::vector<uint64_t>>(TABLE.sets);      // the references in each set
     bool in_window(uint32_t px) const { return px >= c->base && (px - c->base) % TICK == 0 && (px - c->base) / TICK < N_LVL; }
-    int taken(uint64_t ref) const { return !used[ref % N_ORD] ? OK : slot[ref % N_ORD] == ref ? DUP_REF : COLLISION; }
+    int full(uint64_t ref, const uint64_t* gone = nullptr) const {           // why the table cannot take this new order, once `gone` has left it
+        uint64_t n = 0;
+        for (const uint64_t r : set[ref % t.sets]) {
+            if (gone && r == *gone) continue;
+            if (r % t.key == ref % t.key) return r == ref ? DUP_REF : COLLISION;
+            n++;
+        }
+        return n < t.ways ? OK : COLLISION;
+    }
     int refuse(const Fields& f) const {
         if (!f.known) return IGNORED;
         if (!f.len_ok) return BAD_LEN;
         if (f.t == 'A' || f.t == 'F')
-            return f.side < 0 ? BAD_SIDE : f.sym < 0 ? NOT_WATCHED : !in_window(f.px) ? BAD_PRICE : !f.shs ? BAD_QTY : taken(f.ref);
+            return f.side < 0 ? BAD_SIDE : f.sym < 0 ? NOT_WATCHED : !in_window(f.px) ? BAD_PRICE : !f.shs ? BAD_QTY : full(f.ref);
         if (f.t == 'U' && !in_window(f.px)) return BAD_PRICE;
         if (f.t != 'D' && !f.shs) return BAD_QTY;
-        if (taken(f.ref) != DUP_REF) return UNK_REF;
-        return f.t == 'U' && f.ref % N_ORD != f.ref2 % N_ORD ? taken(f.ref2) : OK;
+        if (!ord.count(f.ref)) return UNK_REF;
+        return f.t == 'U' ? full(f.ref2, &f.ref) : OK;
     }
-    void insert(uint64_t ref, const Order& o) { Book::insert(ref, o); slot[ref % N_ORD] = ref; used[ref % N_ORD] = true; }
-    void remove(uint64_t ref, uint64_t shs) { Book::remove(ref, shs); used[ref % N_ORD] = ord.count(ref) != 0; }
+    void insert(uint64_t ref, const Order& o) { Book::insert(ref, o); set[ref % t.sets].push_back(ref); }
+    void remove(uint64_t ref, uint64_t shs) { Book::remove(ref, shs); if (!ord.count(ref)) std::erase(set[ref % t.sets], ref); }
 };
 
 // price and microprice condition of docs/ITCH50.md, for either book
@@ -262,7 +275,7 @@ struct Bench {
         d->rst = 1;
         for (int i = 0; i < 4; i++) clock();
         d->rst = 0;
-        for (int i = 0; !d->ready; i++) { clock(); if (i > 2 * N_ORD) fail("the book never gets ready"); }
+        for (uint64_t i = 0; !d->ready; i++) { clock(); if (i > 2 * N_SET) fail("the book never gets ready"); }
         for (int i = 0; i < 300; i++) clock();                               // tables of prices and thresholds
         everything();
     }
@@ -342,7 +355,7 @@ struct Bench {
         if (!q.empty() && now == q.front().at + 2) {
             Pend& p = q.front();
             why = p.why = held.refuse(p.f);
-            p.changes = why == OK || (p.f.t == 'U' && p.f.len_ok && held.taken(p.f.ref) == DUP_REF);     // on the exchange the old order is gone in any case
+            p.changes = why == OK || (p.f.t == 'U' && p.f.len_ok && held.ord.count(p.f.ref));     // on the exchange the old order is gone in any case
         }
         const bool drop = why != OK && why != IGNORED;
         if (drop != bool(d->drop_valid) || (drop && d->drop_reason != why)) fail("refused: expected reason %d, design %d", drop ? why : 0, d->drop_valid ? d->drop_reason : 0);
@@ -361,7 +374,7 @@ struct Bench {
         if (sent && (d->ord_sym != sym || cfg.px(d->ord_lvl) != ap || d->ord_ts != (no & 0xFF'FFFF'FFFF) || d->ord_qty != 100)) fail("wrong order");
     }
 
-    static unsigned count(uint32_t n) { return (n == 1) << 12 | (n & 4095); }        // {exactly one, n}
+    static unsigned count(uint32_t n) { return (n == 1) << 14 | (n & (N_ORD - 1)); }        // {exactly one, n}
 
     void compare(int sym, int side) {
         const int g = 2 * sym + side;
@@ -372,7 +385,7 @@ struct Bench {
             occ |= 1ull << lv;
             if (v.shares[g][lv] != l.shs || v.orders[g][lv] != count(l.n))
                 fail("stock %d %s level %d: expected %llu shares in %u orders, design %llu in %u", sym, side ? "ask" : "bid", lv, (unsigned long long)l.shs, l.n,
-                     (unsigned long long)v.shares[g][lv], v.orders[g][lv] & 4095u);
+                     (unsigned long long)v.shares[g][lv], v.orders[g][lv] & unsigned(N_ORD - 1));
             const bool have = k < 4 && *v.best_vld[k] >> g & 1;
             if (k < 4 && (!have || v.best_lvl[k][g] != lv)) fail("stock %d %s: best level number %d should be %d, design %d%s", sym, side ? "ask" : "bid", k + 1, lv, v.best_lvl[k][g], have ? "" : " (invalid)");
             if (k < 3 && (v.best_shares[k][g] != l.shs || v.best_orders[k][g] != count(l.n)))
@@ -420,7 +433,10 @@ std::string commas(uint64_t v) {
     return s;
 }
 const char* name(int side) { return side == ASK ? "ask" : "bid"; }
-uint64_t new_ref(Rng& g, uint64_t slot) { return g() >> 1 << 12 | slot; }
+uint64_t new_ref(Rng& g, uint64_t set) { return g() >> 1 << 12 | set; }      // the other bits at random
+uint64_t new_ref(Rng& g, uint64_t set, const std::vector<uint64_t>& others) {   // and not the key of any of these
+    for (;;) if (const uint64_t r = new_ref(g, set); std::none_of(others.begin(), others.end(), [&](uint64_t x) { return x % N_KEY == r % N_KEY; })) return r;
+}
 
 // remove a whole order in one of the five ways a feed (or a damaged one) can do it
 Msg gone(Rng& g, uint64_t ref, uint32_t rem) {
@@ -497,10 +513,12 @@ void walk(Bench& b, int side, int orders, int cycles, uint64_t seed) {
         const int i = op / 3;
         auto& v = live[size_t(i)];
         Msg m;
-        if (op % 3 == 0) {                                                   // a slot is used again as soon as it is free
-            uint64_t slot = uint64_t(8 * i + 1);
-            while (std::any_of(v.begin(), v.end(), [&](const O& o) { return o.ref % N_ORD == slot; })) slot++;
-            v.push_back({new_ref(g, slot), 1000 + uint32_t(below(g, 100'000))});
+        if (op % 3 == 0) {                                                   // at most 14 orders in four sets: a place is used again soon
+            std::vector<uint64_t> all;
+            for (const auto& l : live) for (const O& o : l) all.push_back(o.ref);
+            uint64_t set = below(g, 4);
+            while (std::count_if(all.begin(), all.end(), [&](uint64_t r) { return r % N_SET == set; }) == int(N_WAY)) set = (set + 1) % 4;
+            v.push_back({new_ref(g, set, all), 1000 + uint32_t(below(g, 100'000))});
             m = add(v.back().ref, side, v.back().rem, c.watch[size_t(sym)], c.px(at[size_t(i)]), chance(g, 0.1));
         } else {
             const size_t k = below(g, v.size());
@@ -596,73 +614,116 @@ void nearest(Bench& b, int side, uint64_t seed) {
 
 // ------------------------------------------------------------------------------------------------ deep
 struct Deep {
-    struct O { bool used = false; uint64_t ref = 0; int row = 0, lvl = 0; uint32_t rem = 0; size_t in_live = 0; };
+    struct O { int row = 0, lvl = 0; uint32_t rem = 0; size_t in_live = 0; };
     Rng g;
     const Cfg& c;
-    std::array<O, N_ORD> o;
-    std::vector<size_t> live;
-    std::vector<size_t> at[2 * N_SYM][N_LVL];
+    Held h;                                                                  // the design's book once every message so far is through: the next one is chosen to hurt it
+    std::unordered_map<uint64_t, O> o;
+    std::vector<uint64_t> live;
+    std::vector<uint64_t> at[2 * N_SYM][N_LVL];
     int hot = 0;                                                             // the row most messages are about
     double p_hot = 0.8, p_add = 0.5, p_top = 0.5, p_odd = 0.03;
+    uint64_t sets = N_SET;                                                   // so many sets of the table are in use: few are full all the time
     int left = 0;
-    size_t prev = 0, prev2 = 0;                                              // slots of the two messages in front
-    uint64_t again = 0;                                                      // its reference, if it was a refused one: the next message is often about it
-    Deep(uint64_t seed, const Cfg& cfg) : g(seed), c(cfg) {}
+    uint64_t prev = 0, prev2 = 0;                                            // references of the two messages in front
+    Deep(uint64_t seed, const Cfg& cfg) : g(seed), c(cfg) { h.c = &c; }
 
-    void in(size_t s, uint64_t ref, int row, int lvl, uint32_t q) {
-        o[s] = {true, ref, row, lvl, q, live.size()};
-        live.push_back(s);
-        at[row][lvl].push_back(s);
+    void in(uint64_t ref, int row, int lvl, uint32_t q) {
+        o[ref] = {row, lvl, q, live.size()};
+        live.push_back(ref);
+        at[row][lvl].push_back(ref);
+        h.insert(ref, {row / 2, row % 2, c.px(lvl), q});
     }
-    void out(size_t s) {
-        auto& v = at[o[s].row][o[s].lvl];
-        v.erase(std::find(v.begin(), v.end(), s));
-        live[o[s].in_live] = live.back();
-        o[live.back()].in_live = o[s].in_live;
+    void out(uint64_t ref) {
+        const O x = o.at(ref);
+        std::erase(at[x.row][x.lvl], ref);
+        live[x.in_live] = live.back();
+        o.at(live.back()).in_live = x.in_live;
         live.pop_back();
-        o[s].used = false;
+        o.erase(ref);
+        h.remove(ref, ~0ull);
     }
-    void touch(size_t s) { prev2 = prev; prev = s; }
+    void note(const Msg& m) {                                                // m is on its way
+        const Fields f = decode(m, c);
+        const int why = h.refuse(f);
+        prev2 = prev;
+        prev = f.t == 'U' && why == OK ? f.ref2 : f.ref;
+        const int lvl = int((f.px - c.base) / TICK);
+        if (f.t == 'A' || f.t == 'F') { if (why == OK) in(f.ref, 2 * f.sym + f.side, lvl, f.shs); return; }
+        if (!f.known || !f.len_ok || (f.t != 'U' && why != OK) || !o.count(f.ref)) return;
+        const O x = o.at(f.ref);
+        if (f.t != 'D' && f.t != 'U' && f.shs < x.rem) { o.at(f.ref).rem -= f.shs; h.remove(f.ref, f.shs); return; }
+        out(f.ref);
+        if (f.t == 'U' && why == OK) in(f.ref2, x.row, lvl, f.shs);
+    }
     int best(int row, int skip = 0) const {                                  // level, -1 if there are not that many
         for (int k = 0; k < N_LVL; k++) { const int l = row % 2 ? k : N_LVL - 1 - k; if (!at[row][l].empty() && skip-- == 0) return l; }
         return -1;
     }
     uint32_t shares() { const uint64_t k = below(g, 20); return k == 0 ? ~0u - uint32_t(below(g, 3)) : k < 4 ? 1 : 1 + uint32_t(below(g, k < 12 ? 100 : 1'000'000)); }
+    int row() { return chance(g, p_hot) ? hot : int(below(g, 2 * N_SYM)); }
     int level(int row) {                                                     // half of them close to the best one
         // with the microprice on, bids stay below asks: in a crossed book there is no signal, so nothing would depend on sizes and spread
         const int lo = c.sig && row % 2 ? N_LVL / 2 : 0, hi = c.sig && !(row % 2) ? N_LVL / 2 - 1 : N_LVL - 1, b = best(row);
         if (b < 0 || chance(g, 0.5)) return lo + int(below(g, uint64_t(hi - lo + 1)));
         return std::clamp(b + int(below(g, 13)) - 6, lo, hi);
     }
-    size_t victim() {
-        if (o[prev].used && chance(g, 0.15)) return prev;
-        const int row = chance(g, p_hot) ? hot : int(below(g, 2 * N_SYM));
-        if (chance(g, p_top)) { const int l = best(row, int(below(g, chance(g, 0.5) ? 1 : 5))); if (l >= 0) return at[row][l][below(g, at[row][l].size())]; }
+    uint64_t fresh() {                                                       // a new reference: often next to the messages in front, now and then with a key in use there
+        const uint64_t set = chance(g, 0.3) ? (chance(g, 0.5) ? prev : prev2) % N_SET : below(g, sets) * 1365 % N_SET, r = new_ref(g, set);
+        const auto& s = h.set[set];
+        return !s.empty() && chance(g, 0.05) ? r / N_KEY * N_KEY + s[below(g, s.size())] % N_KEY : r;
+    }
+    uint64_t victim() {
+        if (o.count(prev) && chance(g, 0.15)) return prev;
+        const int r = row();
+        if (chance(g, p_top)) { const int l = best(r, int(below(g, chance(g, 0.5) ? 1 : 5))); if (l >= 0) return at[r][l][below(g, at[r][l].size())]; }
         return live[below(g, live.size())];
     }
-    Msg refused() {                                                          // needs a live order
+    Msg enter(uint64_t ref) {                                                // a new order; refused if its set is full or has the key
+        const int r = row();
+        return add(ref, r % 2, shares(), c.watch[size_t(r / 2)], c.px(level(r)), chance(g, 0.1));
+    }
+    Msg change(uint64_t ref) {                                               // of a stored order
+        const O x = o.at(ref);
+        const uint64_t k = below(g, 10);
+        if (k < 2 && x.rem > 1) return take("ECX"[below(g, 3)], ref, 1 + uint32_t(below(g, x.rem - 1)));              // a part of it
+        if (k < 5) {                                                         // replace: the same reference, another one in its set, one that is in use, or any
+            const uint64_t to = chance(g, 0.1) ? ref : chance(g, 0.3) ? new_ref(g, ref % N_SET) : chance(g, 0.1) ? live[below(g, live.size())] : fresh();
+            return rep(ref, to, shares(), c.px(chance(g, 0.2) ? x.lvl : level(x.row)));
+        }
+        return x.rem > ~0u - 10 ? del(ref) : gone(g, ref, x.rem);
+    }
+    Msg about(uint64_t ref) {                                                // whether the table has it or not
+        switch (below(g, 6)) {
+        case 0: case 1: return enter(ref);
+        case 2: return del(ref);
+        case 3: return take("ECX"[below(g, 3)], ref, 1);
+        case 4: return take('X', ref, 0);
+        default: return rep(ref, fresh(), 5, c.px(level(row())));
+        }
+    }
+    Msg refused() {                                                          // for a reason other than the table; needs a live order
         const std::string& w = c.watch[below(g, N_SYM)];
-        const uint64_t ref = o[prev].used && chance(g, 0.3) ? o[prev].ref : o[live[below(g, live.size())]].ref;
+        const uint64_t ref = o.count(prev) && chance(g, 0.3) ? prev : live[below(g, live.size())];
         Msg m;
         switch (below(g, 14)) {
         case 0: return add(ref, ASK, 5, w, c.px(3));                                             // same reference again
-        case 1: return add(ref ^ 1ull << (12 + below(g, 52)), BID, 5, w, c.px(4));               // its slot, another reference
-        case 2: return add(new_ref(g, below(g, N_ORD)), ASK, 5, w, c.px(N_LVL + int(below(g, 9)))); // outside the window
-        case 3: return add(new_ref(g, below(g, N_ORD)), BID, 5, w, c.px(9) + 1 + uint32_t(below(g, 99))); // between two ticks
-        case 4: return add(new_ref(g, below(g, N_ORD)), BID, 0, w, c.px(9));
-        case 5: return add(new_ref(g, below(g, N_ORD)), BID, 5, "IBM     ", c.px(9));
-        case 6: m = add(new_ref(g, below(g, N_ORD)), BID, 5, w, c.px(9)); m.b[19] = 'X'; return m;
+        case 1: return add(ref ^ 1ull << (24 + below(g, 40)), BID, 5, w, c.px(4));               // its set and key, another reference
+        case 2: return add(fresh(), ASK, 5, w, c.px(N_LVL + int(below(g, 9))));                  // outside the window
+        case 3: return add(fresh(), BID, 5, w, c.px(9) + 1 + uint32_t(below(g, 99)));            // between two ticks
+        case 4: return add(fresh(), BID, 0, w, c.px(9));
+        case 5: return add(fresh(), BID, 5, "IBM     ", c.px(9));
+        case 6: m = add(fresh(), BID, 5, w, c.px(9)); m.b[19] = 'X'; return m;
         case 7: return take('E', ref, 0);
         case 8: return del(ref ^ 1ull << (12 + below(g, 52)));
         case 9: {                                                                                // the old order goes, no new one comes
-            const uint64_t r = new_ref(g, ref % N_ORD);
-            out(ref % N_ORD);
+            const uint64_t r = new_ref(g, ref % N_SET);
             return std::array{rep(ref, r, 5, c.px(N_LVL)), rep(ref, r, 5, c.px(9) + 1 + uint32_t(below(g, 99))), rep(ref, r, 0, c.px(5))}[below(g, 3)];
         }
         case 10: m = del(ref); m.len = 20; return m;                                             // wrong lengths
-        case 11: m = rep(ref, new_ref(g, ref % N_ORD), 5, c.px(5)); m.len = chance(g, 0.5) ? 34 : 36; return m;
+        case 11: m = rep(ref, new_ref(g, ref % N_SET), 5, c.px(5)); m.len = chance(g, 0.5) ? 34 : 36; return m;
         case 12: m = take('E', ref, 1); m.len = 30; return m;
-        default: return rep(ref ^ 1ull << (12 + below(g, 52)), new_ref(g, 9), 5, c.px(5));
+        default: return rep(ref ^ 1ull << (12 + below(g, 52)), fresh(), 5, c.px(5));
         }
     }
     Msg next() {
@@ -672,60 +733,17 @@ struct Deep {
             p_hot = 0.5 + 0.5 * double(below(g, 11)) / 10;
             p_add = std::array<double, 5>{0.9, 0.7, 0.5, 0.3, 0.05}[below(g, 5)];
             p_top = double(below(g, 11)) / 10;
+            sets = std::array<uint64_t, 4>{3, 40, 700, N_SET}[below(g, 4)];
         }
-        if (again && chance(g, 0.7)) {                                       // right behind a refused message: its slot must be as before, behind a replace free
-            const uint64_t ref = again;
-            const size_t s = ref % N_ORD;
-            again = 0;
-            if (o[s].used && chance(g, 0.7)) return change(s);
-            if (!o[s].used && chance(g, 0.4)) return enter(s, ref);
-            touch(s);
-            if (o[s].used && o[s].ref == ref) return take('X', ref, 0);
-            return std::array{del(ref), take('E', ref, 1), rep(ref, new_ref(g, s), 5, c.px(5))}[below(g, 3)];
-        }
-        if (!live.empty() && chance(g, p_odd)) {
-            const Msg m = refused();
-            again = get(&m.b[11], 8);
-            touch(again % N_ORD);
-            return m;
-        }
-        if (chance(g, 0.01)) { Msg m = start("SRPQ"[below(g, 4)], 12, g()); return m; }
-        if (live.empty() || (live.size() < N_ORD - 64 && chance(g, p_add))) {
-            size_t s = !o[prev].used && chance(g, 0.15) ? prev : below(g, N_ORD);
-            while (o[s].used) s = (s + 1) % N_ORD;
-            return enter(s, new_ref(g, s));
-        }
-        return change(victim());
+        const Msg m = pick();
+        note(m);
+        return m;
     }
-    Msg enter(size_t s, uint64_t ref) {                                      // a new order in a free slot
-        const int row = chance(g, p_hot) ? hot : int(below(g, 2 * N_SYM)), l = level(row);
-        const uint32_t q = shares();
-        in(s, ref, row, l, q);
-        touch(s);
-        return add(ref, row % 2, q, c.watch[size_t(row / 2)], c.px(l), chance(g, 0.1));
-    }
-    Msg change(size_t s) {                                                   // of the order in this slot
-        const O x = o[s];
-        const uint64_t k = below(g, 10);
-        const size_t near = chance(g, 0.5) ? prev : prev2;
-        touch(s);
-        if (k < 2 && x.rem > 1) {                                            // a part of it
-            const uint32_t q = 1 + uint32_t(below(g, x.rem - 1));
-            o[s].rem -= q;
-            return take("ECX"[below(g, 3)], x.ref, q);
-        }
-        if (k < 5) {                                                         // replace: same slot, one just used, a free one, or one in use (only x goes)
-            const size_t n = chance(g, 0.3) ? s : chance(g, 0.3) ? near : below(g, N_ORD);
-            const uint64_t ref = o[n].used && n != s && chance(g, 0.5) ? o[n].ref : new_ref(g, n);
-            const int l = chance(g, 0.2) ? x.lvl : level(x.row);
-            const uint32_t q = shares();
-            out(s);
-            if (!o[n].used) { in(n, ref, x.row, l, q); touch(n); }
-            else again = x.ref;
-            return rep(x.ref, ref, q, c.px(l));
-        }
-        out(s);
-        return x.rem > ~0u - 10 ? del(x.ref) : gone(g, x.ref, x.rem);
+    Msg pick() {
+        if (chance(g, 0.06)) return about(chance(g, 0.7) ? prev : prev2);
+        if (!live.empty() && chance(g, p_odd)) return refused();
+        if (chance(g, 0.01)) return start("SRPQ"[below(g, 4)], 12, g());
+        return live.empty() || (live.size() < 12'000 && chance(g, p_add)) ? enter(fresh()) : change(victim());
     }
 };
 
@@ -747,10 +765,9 @@ void deep(Bench& b, uint64_t seed, uint64_t messages) {
     // everything goes, best level first or in any order: the design has to be empty again
     while (!t.live.empty()) {
         const int row = int(below(g, 2 * N_SYM)), l = t.best(row);
-        const size_t s = l >= 0 && seed % 3 ? t.at[row][l][0] : t.live[below(g, t.live.size())];
-        const Deep::O x = t.o[s];
-        t.out(s);
-        b.offer(del(x.ref));
+        const Msg m = del(l >= 0 && seed % 3 ? t.at[row][l][0] : t.live[below(g, t.live.size())]);
+        t.note(m);
+        b.offer(m);
     }
     b.finish();
     if (!b.held.ord.empty()) b.fail("the book is not empty at the end");
@@ -761,10 +778,11 @@ void deep(Bench& b, uint64_t seed, uint64_t messages) {
 // ------------------------------------------------------------------------------------------------ moves
 // Replaces among all other messages about the same few orders: every history of CYCLES consecutive steps from every state of the table.  A message meets at
 // most the three slots in front of it in the pipeline, so CYCLES = 4 has everything that the last one can meet there.  Sizes are random.
-//   REFS 3   two references share a slot, the third has its own; one refused kind of new order, the reason at random
-//   REFS 4   two references in each slot, a price that does not fit and 0 shares apart
+//   REFS 3   one set of the table: two references with the same key and one with another; one refused kind of new order, the reason at random
+//   REFS 4   and a fourth in a set of its own; a price that does not fit and 0 shares apart
+//   PLACES   of the four places in that set 1 or 2 are left for them, orders of another stock have the rest.  With 1, each shuts out the other two
 // One stock and one side with two levels.  Sell orders: the better level is below the threshold.  Buy orders: the microprice against one large sell order.
-void moves(Bench& b, int side, int refs, int cycles, uint64_t seed) {
+void moves(Bench& b, int side, int refs, int cycles, uint64_t seed, int places) {
     struct Op { char t; int ref, to, what; };                                // what: 0, 1 = level of the new order, 2 = refused (REFS 4: its price), 3 = 0 shares
     struct Slot { int ref = -1, lvl = 0; uint32_t rem = 0; };
     Rng g(seed);
@@ -776,9 +794,12 @@ void moves(Bench& b, int side, int refs, int cycles, uint64_t seed) {
     const int sym = int(below(g, N_SYM)), at[2] = {side == ASK ? 20 : 40, side == ASK ? 40 : 20};
     const std::string& w = c.watch[size_t(sym)];
     if (side == BID) b.offer(add(new_ref(g, 4000), ASK, 20'000, w, c.px(41)));
-    std::array<uint64_t, 4> ref{};
-    const uint64_t slot = below(g, N_ORD / 2) * 2;                           // two slots that differ in one bit, references that differ in one bit of the tag
-    for (size_t i = 0; i < 4; i += 2) { ref[i] = new_ref(g, slot + i / 2); ref[i + 1] = ref[i] ^ 1ull << (12 + below(g, 51)); }
+    const uint64_t first_ref = new_ref(g, below(g, N_SET / 2));              // they differ in one bit each: of the tag behind the key, of the key, of the set
+    const std::array<uint64_t, 4> ref{first_ref, first_ref ^ 1ull << (24 + below(g, 40)), first_ref ^ 1ull << (12 + below(g, 12)), first_ref ^ 1ull << below(g, 11)};
+    std::vector<uint64_t> others(ref.begin(), ref.end());
+    for (uint64_t i = 0; i < N_WAY; i++) { others.push_back(new_ref(g, first_ref % N_SET, others)); b.offer(add(others.back(), below(g, 2) ? ASK : BID, 9, c.watch[size_t(sym + 1) % N_SYM], c.px(9))); }
+    std::shuffle(others.begin() + 4, others.end(), g);                       // so that any of the places may be free
+    for (int i = 0; i < places; i++) b.offer(del(others[size_t(4 + i)]));
 
     std::vector<Op> ops{{'-', 0, 0, 0}};
     for (int r = 0; r < refs; r++) {
@@ -787,28 +808,29 @@ void moves(Bench& b, int side, int refs, int cycles, uint64_t seed) {
         ops.push_back({'X', r, 0, 0});                                       // one share less
         for (int to = 0; to < refs; to++) for (int k = 0; k < refs; k++) ops.push_back({'U', r, to, k});     // 3 or 4 kinds
     }
-    const size_t O = ops.size(), N = size_t(cycles), states = refs == 3 ? 15 : 25;
-    std::array<Slot, 2> now{};
-    auto step = [&](std::array<Slot, 2>& s, const Op& x, uint32_t q) {       // what the design has to store
-        Slot& o = s[size_t(x.ref / 2)];
-        if (x.t == 'A') { if (o.ref < 0) o = {x.ref, x.what, q}; return; }
+    using State = std::array<Slot, 3>;                                       // the order with the first key, with the second one, in the other set
+    const size_t O = ops.size(), N = size_t(cycles), states = size_t((places == 1 ? 7 : 15) * (refs == 3 ? 1 : 3)), CODES = 45;
+    State now{};
+    auto at_ref = [](int r) { return size_t(r < 2 ? 0 : r - 1); };
+    auto fits = [&](const State& s, int r) { return s[at_ref(r)].ref < 0 && (r == 3 || (s[0].ref >= 0) + (s[1].ref >= 0) < places); };
+    auto step = [&](State& s, const Op& x, uint32_t q) {                     // what the design has to store
+        Slot& o = s[at_ref(x.ref)];
+        if (x.t == 'A') { if (fits(s, x.ref)) o = {x.ref, x.what, q}; return; }
         if (x.t == '-' || o.ref != x.ref) return;
         if (x.t == 'X') { o.rem--; return; }
         o.ref = -1;
-        Slot& n = s[size_t(x.to / 2)];
-        if (x.t == 'U' && x.what < 2 && n.ref < 0) n = {x.to, x.what, q};
+        if (x.t == 'U' && x.what < 2 && fits(s, x.to)) s[at_ref(x.to)] = {x.to, x.what, q};
     };
-    auto code = [&](const std::array<Slot, 2>& s) {
-        size_t k = 0;
-        for (const Slot& o : s) k = 5 * k + size_t(o.ref < 0 ? 0 : 1 + 2 * (o.ref % 2) + o.lvl);
-        return k;
+    auto code = [&](const State& s) {
+        auto one = [](const Slot& o, int first) { return size_t(o.ref < 0 ? 0 : 1 + 2 * (o.ref - first) + o.lvl); };
+        return 9 * one(s[0], 0) + 3 * one(s[1], 2) + one(s[2], 3);
     };
     std::vector<size_t> pw(N + 1, 1);
     for (size_t k = 1; k <= N; k++) pw[k] = pw[k - 1] * O;
     const uint64_t total = states * pw[N];
-    std::vector<uint64_t> hit(25 * pw[N] / 64 + 1);
+    std::vector<uint64_t> hit(CODES * pw[N] / 64 + 1);
     std::vector<std::vector<uint32_t>> left(N);                              // [k][a state and k steps]: how many histories that begin like this are still to come
-    for (size_t k = 0; k < N; k++) left[k].assign(25 * pw[k], uint32_t(pw[N - k]));
+    for (size_t k = 0; k < N; k++) left[k].assign(CODES * pw[k], uint32_t(pw[N - k]));
     std::vector<size_t> run(N, 0);                                           // [k]: the state k steps ago and the steps since
     for (int k = 1; k < cycles; k++) b.edge(nullptr);
     const uint64_t first = b.now;
@@ -824,7 +846,7 @@ void moves(Bench& b, int side, int refs, int cycles, uint64_t seed) {
             for (size_t k = N - 1; k > 0; k--) rest[N - 1 - k] = left[k][run[k - 1] * O + x];
             rest[N - 1] = ~0u;
             if (op < O && rest < best) continue;
-            std::array<Slot, 2> then = now;
+            State then = now;
             step(then, ops[x], 0);
             rest[N - 1] = left[0][code(then)];
             if (op == O || rest > best) { best = rest; op = x; }
@@ -838,7 +860,7 @@ void moves(Bench& b, int side, int refs, int cycles, uint64_t seed) {
         for (size_t k = N - 1; k > 0; k--) run[k] = run[k - 1] * O + op;
         const Op& x = ops[op];
         const uint32_t q = 1000 + uint32_t(below(g, 60'000));
-        const Slot& o = now[size_t(x.ref / 2)];
+        const Slot& o = now[at_ref(x.ref)];
         if (x.t == 'X' && o.ref == x.ref && o.rem < 3) { std::printf("moves: an order ran dry\n"); std::exit(2); }
         step(now, x, q);
         run[0] = code(now);
@@ -855,13 +877,13 @@ void moves(Bench& b, int side, int refs, int cycles, uint64_t seed) {
         }
     }
     b.finish();
-    std::printf("moves %s, %d references: all %s histories of %d consecutive steps from %zu states, %s cycles, %s orders sent\n", name(side), refs, commas(total).c_str(), cycles, states,
+    std::printf("moves %s, %d references, %d places: all %s histories of %d consecutive steps from %zu states, %s cycles, %s orders sent\n", name(side), refs, places, commas(total).c_str(), cycles, states,
                 commas(b.now - first).c_str(), commas(b.st.orders).c_str());
 }
 
 // ------------------------------------------------------------------------------------------------ feed
 // What an exchange can send, with plenty that the design cannot store: prices that drift out of the window and back, prices between its ticks, another
-// stock, references that share their low 12 bits.  The design may lack orders, but each one it holds has to be on the exchange, with the same stock,
+// stock, references that share their set or their key.  The design may lack orders, but each one it holds has to be on the exchange, with the same stock,
 // side, price and shares.  So no level is larger than the real one, no best price is better, and nothing is left when the exchange's book is empty.
 void feed(Bench& b, uint64_t seed, uint64_t messages) {
     struct Live { uint64_t ref; int sym, side; uint32_t rem; };              // sym 8: a stock that is not watched
@@ -891,13 +913,13 @@ void feed(Bench& b, uint64_t seed, uint64_t messages) {
                 if (e == full.lad[s][side].end() || e->second.shs < l.shs || e->second.n < l.n) b.fail("stock %d %s: the design has more at price %u than the exchange", s, side ? "ask" : "bid", px);
             }
     };
-    const uint64_t slots = std::array<uint64_t, 4>{12, 300, 2500, N_ORD}[seed % 4], most = std::array<uint64_t, 4>{40, 500, 2500, 1800}[seed % 4];
+    const uint64_t sets = std::array<uint64_t, 4>{12, 300, 2500, N_SET}[seed % 4], most = std::array<uint64_t, 4>{60, 1200, 2500, 4000}[seed % 4], keys = seed % 8 < 4 ? 4096 : 9;
     const double far = seed % 8 < 4 ? 52 : 14;                               // how far the middle of the prices drifts from the middle of the window
     const uint64_t moves = std::array<uint64_t, 4>{5, 2, 5, 1}[seed / 2 % 4]; // replaces, in tenths of what happens to an order
     std::vector<Live> live;
     std::array<double, N_SYM + 1> mid;
     mid.fill(32);
-    auto fresh = [&] { return ++serial << 12 | below(g, slots); };           // never used twice
+    auto fresh = [&] { return ++serial << 24 | below(g, keys) << 12 | below(g, sets); };           // never used twice
     auto size = [&] { return 1 + uint32_t(below(g, chance(g, 0.5) ? 200 : 50'000)); };
     auto price = [&](int sym, int side) {
         double& m = mid[size_t(sym)];
@@ -943,7 +965,7 @@ void feed(Bench& b, uint64_t seed, uint64_t messages) {
 }
 
 // ------------------------------------------------------------------------------------------------ stack
-// The order count of a level is kept modulo 4,096 next to a flag "exactly one".  The levels behind must come up when the last order goes, not earlier.
+// The order count of a level is kept modulo 16,384 next to a flag "exactly one".  The levels behind must come up when the last order goes, not earlier.
 void stack(Bench& b, int side) {
     Rng g(uint64_t(side) + 5);
     Cfg c;
@@ -952,8 +974,10 @@ void stack(Bench& b, int side) {
         const std::string& w = c.watch[2];
         auto px = [&](int rank) { return c.px(side == ASK ? 5 + 9 * rank : 58 - 9 * rank); };
         std::vector<uint64_t> top;
-        for (int i = 0; i < behind; i++) b.offer(add(new_ref(g, uint64_t(i)), side, uint32_t(i + 1), w, px(1 + i)));
-        for (int i = behind; i < N_ORD; i++) { top.push_back(new_ref(g, uint64_t(i))); b.offer(add(top.back(), side, ~0u, w, px(0))); }
+        auto place = [&](uint64_t i) { return (g() >> 1 << 10 | below(g, 1 << 10)) << 14 | i / N_SET << 12 | i % N_SET; };       // four orders in every set, no two with the same key
+        for (int i = 0; i < behind; i++) b.offer(add(place(uint64_t(i)), side, uint32_t(i + 1), w, px(1 + i)));
+        for (uint64_t i = uint64_t(behind); i < N_ORD; i++) { top.push_back(place(i)); b.offer(add(top.back(), side, ~0u, w, px(0))); }
+        b.offer(add(new_ref(g, below(g, N_SET)), side, 1, w, px(0)));        // one too many
         b.idle(5);
         if (b.held.ord.size() != N_ORD) b.fail("the table is not full");
         std::shuffle(top.begin(), top.end(), g);
@@ -964,7 +988,7 @@ void stack(Bench& b, int side) {
         b.finish();
         if (b.held.lad[2][side].size() != size_t(behind)) b.fail("wrong number of levels left");
     }
-    std::printf("stack %s: 4,096 orders of 4,294,967,295 shares on one level, with 0, 1 and 6 levels behind it, %s messages\n", name(side), commas(b.st.msgs).c_str());
+    std::printf("stack %s: 16,384 orders of 4,294,967,295 shares on one level, with 0, 1 and 6 levels behind it, %s messages\n", name(side), commas(b.st.msgs).c_str());
 }
 
 // ------------------------------------------------------------------------------------------------ real
@@ -989,33 +1013,61 @@ bool same(const Book& a, const Book& b, int sym, size_t depth, bool sizes) {
     return true;
 }
 
+struct Window {                                                              // a replay folder
+    Cfg c;
+    std::string name;
+    size_t open_frames = 0;                                                  // the opening book: from here on it counts
+    std::vector<std::array<uint32_t, 5>> tob;                                // of the golden model (model/itch50.py)
+    std::vector<std::pair<std::string, uint32_t>> ord;                       // stock and price of its orders
+    std::vector<uint8_t> raw;
+    explicit Window(const std::string& dir) : name(dir.substr(dir.find_last_of('/') + 1)) {
+        std::ifstream f(dir + "/expected.txt");
+        for (std::string l; std::getline(f, l);) {
+            std::istringstream is(l);
+            std::string t, k, v;
+            is >> t;
+            if (t == "TOB") { std::array<uint32_t, 5> x{}; for (auto& e : x) is >> e; tob.push_back(x); }
+            else if (t == "ORD") { is >> v; ord.emplace_back(from_hex(v.substr(2 * 62, 16)), uint32_t(std::stoul(v.substr(2 * 70, 8), nullptr, 16))); }
+            else if (t == "OPEN") is >> open_frames;
+            else if (t == "CFG") {
+                is >> k >> v;
+                if (k == "base_px") c.base = uint32_t(std::stoul(v));
+                if (k == "buy_px") c.buy = uint32_t(std::stoul(v));
+                if (k == "en") c.en = v == "1";
+                if (k == "sig_en") c.sig = v == "1";
+                if (k == "sig_edge") c.edge = uint32_t(std::stoul(v));
+                if (k.rfind("watch", 0) == 0) c.watch[size_t(k[5] - '0')] = from_hex(v);
+            }
+        }
+        if (tob.empty()) { std::fprintf(stderr, "%s: no replay folder\n", dir.c_str()); std::exit(2); }
+        raw = load<std::vector<uint8_t>>(dir + "/frames.bin");
+    }
+    template <class F> void each(F f) const {                                // f(message, behind the opening book?)
+        size_t frames = 0;
+        for (size_t p = 0; p < raw.size(); frames++) {
+            uint32_t len;
+            std::memcpy(&len, &raw[p], 4);
+            const uint8_t* e = &raw[p + 4];
+            const auto blocks = get(e + 60, 2);
+            for (size_t k = 0, at = 62; k < blocks; k++) {
+                Msg m;
+                m.len = uint16_t(get(e + at, 2));
+                std::memcpy(m.b.data(), e + at + 2, std::min<size_t>(m.len, m.b.size()));
+                at += 2u + m.len;
+                f(m, frames >= open_frames);
+            }
+            p += 4 + len;
+        }
+    }
+};
+
 // Every message of the folder's frames goes in at one message per cycle, denser than any wire.  Counted from the end of the opening book on, for
 // the messages that change the exchange's book of a watched stock.
 void real(Bench& b, const std::string& dir) {
-    Cfg c;
-    size_t open_frames = 0;
-    std::vector<std::array<uint32_t, 5>> tob;                                // of the golden model (model/itch50.py)
-    std::vector<std::pair<std::string, uint32_t>> ord;                       // stock and price of its orders
-    std::ifstream f(dir + "/expected.txt");
-    for (std::string l; std::getline(f, l);) {
-        std::istringstream is(l);
-        std::string t, k, v;
-        is >> t;
-        if (t == "TOB") { std::array<uint32_t, 5> x{}; for (auto& e : x) is >> e; tob.push_back(x); }
-        else if (t == "ORD") { is >> v; ord.emplace_back(from_hex(v.substr(2 * 62, 16)), uint32_t(std::stoul(v.substr(2 * 70, 8), nullptr, 16))); }
-        else if (t == "OPEN") is >> open_frames;
-        else if (t == "CFG") {
-            is >> k >> v;
-            if (k == "base_px") c.base = uint32_t(std::stoul(v));
-            if (k == "buy_px") c.buy = uint32_t(std::stoul(v));
-            if (k == "en") c.en = v == "1";
-            if (k == "sig_en") c.sig = v == "1";
-            if (k == "sig_edge") c.edge = uint32_t(std::stoul(v));
-            if (k.rfind("watch", 0) == 0) c.watch[size_t(k[5] - '0')] = from_hex(v);
-        }
-    }
-    if (tob.empty()) { std::fprintf(stderr, "%s: no replay folder\n", dir.c_str()); std::exit(2); }
-    const auto raw = load<std::vector<uint8_t>>(dir + "/frames.bin");
+    const Window win(dir);
+    const Cfg& c = win.c;
+    const auto& tob = win.tob;
+    const auto& ord = win.ord;
 
     b.reset(c);
     Book full;
@@ -1070,33 +1122,65 @@ void real(Bench& b, const std::string& dir) {
         for (const int side : {BID, ASK}) phantom |= b.held.best(s, side, 0, px, l) && !full.lad[s][side].count(px);
         n.phantom += phantom;
     };
-    size_t frames = 0;
-    for (size_t p = 0; p < raw.size(); frames++) {
-        uint32_t len;
-        std::memcpy(&len, &raw[p], 4);
-        const uint8_t* e = &raw[p + 4];
-        if (frames == open_frames) from = b.st.msgs;
-        const auto blocks = get(e + 60, 2);
-        for (size_t k = 0, at = 62; k < blocks; k++) {
-            Msg m;
-            m.len = uint16_t(get(e + at, 2));
-            std::memcpy(m.b.data(), e + at + 2, std::min<size_t>(m.len, m.b.size()));
-            at += 2u + m.len;
-            b.offer(m);
-        }
-        p += 4 + len;
-    }
+    win.each([&](const Msg& m, bool on) {
+        if (on && from == ~0ull) from = b.st.msgs;
+        b.offer(m);
+    });
     b.finish();
     if (nt != tob.size() || no != ord.size()) b.fail("%zu of %zu book updates and %zu of %zu orders of the golden model", nt, tob.size(), no, ord.size());
     uint64_t left = 0;                                                       // orders in the design that the exchange does not have, at the end
     for (const auto& [ref, o] : b.held.ord) left += !full.ord.count(ref);
-    std::printf("real %s messages=%llu refills=%llu deepest=%zu held=%zu ghosts_left=%llu", dir.substr(dir.find_last_of('/') + 1).c_str(), (unsigned long long)(b.st.msgs - from),
+    std::printf("real %s messages=%llu refills=%llu deepest=%zu held=%zu ghosts_left=%llu", win.name.c_str(), (unsigned long long)(b.st.msgs - from),
                 (unsigned long long)b.st.refills, b.st.deepest, b.held.ord.size(), (unsigned long long)left);
     for (const auto& [k, v] : std::initializer_list<std::pair<const char*, uint64_t>>{{"watched", n.watched}, {"best_px", n.best_px}, {"best", n.best}, {"four_px", n.four_px},
              {"four", n.four}, {"phantom", n.phantom}, {"ghosts", n.ghosts}, {"sent", n.sent}, {"right", n.right}, {"elsewhere", n.elsewhere}, {"late", n.late},
              {"better", n.better}, {"nothing", n.nothing}, {"wanted", n.wanted}, {"missed", n.missed}})
         std::printf(" %s=%llu", k, (unsigned long long)v);
     std::printf("\n");
+}
+
+// ------------------------------------------------------------------------------------------------ tables
+// Which order table would do?  The same messages as `real`, the design's rules without the RTL, one book per shape of the table.
+void tables(const std::string& dir) {
+    const Window w(dir);
+    struct Try { const char* name; Shape t; Held h{}; Trigger trig{}; uint64_t fresh = 0, lost = 0, right = 0, sent = 0, on_time = 0; };
+    std::vector<Try> all{{"1x4096", {1, 1 << 12, 1 << 12}}, {"1x16384", {1, 1 << 14, 1 << 14}}, {"1x65536", {1, 1 << 16, 1 << 16}}, {"2x4096", {2, 1 << 12, 1 << 24}}, {"2x8192", {2, 1 << 13, 1 << 25}},
+                         {"4x2048", {4, 1 << 11, 1 << 23}}, {"4x4096", TABLE}, {"4x4096-key8", {4, 1 << 12, 1 << 20}}, {"4x4096-no-key", {4, 1 << 12, ~0ull}}, {"8x2048", {8, 1 << 11, 1 << 23}}, {"no-limit", {1ull << 40, 1 << 12, ~0ull}}};
+    for (Try& x : all) { x.h.c = &w.c; x.h.t = x.t; x.h.set.assign(x.t.sets, {}); }
+    Book full;
+    Trigger full_trig;
+    uint64_t watched = 0, wanted = 0;
+    w.each([&](const Msg& m, bool on) {
+        const Fields f = decode(m, w.c);
+        const int s = full.apply(f);
+        if (s < 0) return;                                                   // then no table has the order either
+        const bool want = full_trig.fires(full, w.c, s);
+        watched += on;
+        wanted += on && want;
+        for (Try& x : all) {
+            const int why = x.h.refuse(f);
+            const bool add = f.t == 'A' || f.t == 'F', known = !add && x.h.ord.count(f.ref);
+            bool sent = false;
+            x.fresh += on && (add || (f.t == 'U' && known)) && (why == OK || why == COLLISION);        // orders that only the table can refuse
+            x.lost += on && why == COLLISION;
+            if (add ? why == OK : known) {
+                Order o{f.sym, f.side, f.px, f.shs};
+                if (!add) { o = x.h.ord.at(f.ref); x.h.remove(f.ref, f.t == 'D' || f.t == 'U' ? ~0ull : f.shs); }
+                if (f.t == 'U') { o.px = f.px; o.shs = f.shs; }
+                if (why == OK && (add || f.t == 'U')) x.h.insert(add ? f.ref : f.ref2, o);
+                sent = x.trig.fires(x.h, w.c, s);
+            }
+            if (!on) continue;
+            uint32_t p = 0, q = 1;
+            Level l;
+            x.right += same(x.h, full, s, 1, false);
+            x.sent += sent;
+            x.on_time += sent && want && x.h.best(s, ASK, 0, p, l) && full.best(s, ASK, 0, q, l) && p == q;
+        }
+    });
+    for (const Try& x : all)
+        std::printf("tables %s shape=%s watched=%llu wanted=%llu fresh=%llu lost=%llu right=%llu sent=%llu on_time=%llu\n", w.name.c_str(), x.name, (unsigned long long)watched, (unsigned long long)wanted,
+                    (unsigned long long)x.fresh, (unsigned long long)x.lost, (unsigned long long)x.right, (unsigned long long)x.sent, (unsigned long long)x.on_time);
 }
 
 // ------------------------------------------------------------------------------------------------ show
@@ -1130,14 +1214,19 @@ void show(Bench& b, const std::string& which) {
         s = {buy(1, 100, 29), sell(2, 1000, 30), move(2, 12, 1000, 70), buy(3, 5000, 29)};
         want_orders = 0; sent_orders = 0;
     } else if (which == "collision") {
-        claim = "#5002 and #906 share the low 12 bits of the reference, so the best offer was never stored; with the other five gone the design sees no seller";
+        open = false;
+        claim = "#5002 and #906 share the low 12 bits of the reference; until 2026-12-24 the best offer was therefore never stored";
         s = {sell(5001, 100, 41), sell(5002, 100, 42), sell(5003, 100, 43), sell(5004, 100, 44), sell(5005, 100, 45), sell(906, 100, 30), away(5001), away(5002), away(5003), away(5004), away(5005)};
+        want_orders = 1; sent_orders = 1;
+    } else if (which == "full") {
+        claim = "five orders with the same low 12 bits of the reference, places for four: the best offer is never stored, and with the others gone the design sees no seller";
+        s = {sell(5002, 100, 41), sell(9098, 100, 42), sell(13194, 100, 43), sell(17290, 100, 44), sell(906, 100, 30), away(5002), away(9098), away(13194), away(17290)};
         want_orders = 1; sent_orders = 0;
     } else if (which == "window") {
         claim = "an order that starts outside the 64 ticks stays invisible when it moves into them";
         s = {sell(1, 100, 41), sell(2, 100, 42), sell(3, 100, 43), sell(4, 100, 44), sell(5, 100, 45), sell(6, 100, 64), away(1), away(2), away(3), away(4), away(5), move(6, 16, 100, 20)};
         want_orders = 1; sent_orders = 0;
-    } else { std::fprintf(stderr, "show ghost | ghost-order | collision | window\n"); std::exit(2); }
+    } else { std::fprintf(stderr, "show ghost | ghost-order | collision | full | window\n"); std::exit(2); }
 
     b.reset(c);
     Book full;
@@ -1183,7 +1272,8 @@ int main(int argc, char** argv) {
     else if (a[0] == "real" && a.size() > 1) { Bench b(1); real(b, a[1]); }
     else if (a[0] == "show" && a.size() > 1) { Bench b(1); show(b, a[1]); }
     else if (a[0] == "deep") { Bench b(num(1, 1)); deep(b, num(1, 1), num(2, 1'000'000)); }
-    else if (a[0] == "moves") { Bench b(num(4, 1)); moves(b, side(), int(num(2, 3)), int(num(3, 4)), num(4, 1)); }
+    else if (a[0] == "moves") { Bench b(num(4, 1)); moves(b, side(), int(num(2, 3)), int(num(3, 4)), num(4, 1), int(num(5, 2))); }
+    else if (a[0] == "tables" && a.size() > 1) tables(a[1]);
     else if (a[0] == "feed") { Bench b(num(1, 1)); feed(b, num(1, 1), num(2, 1'000'000)); }
     else { std::fprintf(stderr, "unknown mode %s\n", a[0].c_str()); return 2; }
     return 0;

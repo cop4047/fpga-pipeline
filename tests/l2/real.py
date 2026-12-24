@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """The design's L2 book next to the exchange's on real Nasdaq messages: `l2 real` on every window, in parallel, and the pooled counts.
 
-  python3 real.py [--recount] [FOLDER ...]        default: the windows of tests/moonshot/real_windows.sh
+  python3 real.py [--recount | --tables] [FOLDER ...]        default: the windows of tests/moonshot/real_windows.sh
 
 --recount  every count a second time from model/itch50.py and model/itch_replay.py, without the RTL and without l2.cpp; both have to agree
+--tables   no RTL: the same messages through the design's rules with order tables of other shapes (`l2 tables`)
 """
 import argparse
 import glob
@@ -13,7 +14,7 @@ import re
 import struct
 import subprocess
 import sys
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "model"))
@@ -101,16 +102,39 @@ def recount(folder):
     return m.c
 
 
+def tables(folders):
+    # one simulator run per window; threads are enough
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        runs = list(pool.map(lambda f: subprocess.run([os.path.join(HERE, "build", "l2"), "tables", f.rstrip("/")], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True), folders))
+    if any(p.returncode for p in runs):
+        print(next(p.stdout for p in runs if p.returncode))
+        return 1
+    shapes = {}
+    for shape, rest in re.findall(r"shape=(\S+) (.*)", "\n".join(p.stdout for p in runs)):
+        t = shapes.setdefault(shape, {})
+        for k, v in re.findall(r"(\w+)=(\d+)", rest):
+            t[k] = t.get(k, 0) + int(v)
+    print(f"{'sets, places':<14}{'new orders':>12}{'lost':>9}{'':>10}{'best prices right':>19}{'sent':>7}{'on time':>9}")
+    for shape, t in shapes.items():
+        print(f"{shape:<14}{t['fresh']:>12,}{t['lost']:>9,}{100 * t['lost'] / t['fresh']:>8.3f} %{100 * t['right'] / t['watched']:>17.2f} %{t['sent']:>7}{t['on_time']:>9}")
+    t = next(iter(shapes.values()))
+    print(f"{len(folders)} windows, {t['watched']:,} changes of a watched book, {t['wanted']} orders wanted.  New orders: also those of replaces; only the ones whose price the design can hold.")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("folders", nargs="*")
     ap.add_argument("--recount", action="store_true")
+    ap.add_argument("--tables", action="store_true")
     a = ap.parse_args()
     folders = a.folders or sorted(glob.glob(os.path.join(HERE, "..", "moonshot", "out", "real", "*", "")))
     folders = [f for f in folders if os.path.exists(os.path.join(f, "replay.json"))]
     if not folders:
         print("no windows; tests/moonshot/real_windows.sh build <Nasdaq daily file> makes them")
         return 2
+    if a.tables:
+        return tables(folders)
     with ProcessPoolExecutor(max_workers=8) as pool:
         sim = list(pool.map(simulate, folders))
         again = list(pool.map(recount, folders)) if a.recount else None
