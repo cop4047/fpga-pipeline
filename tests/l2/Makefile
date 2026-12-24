@@ -2,13 +2,14 @@
 # Times: Ryzen 9 8945HX under WSL2 with 16 of its 32 threads (J, half of what there is unless given).
 #   make check      limits, fixed, ghosts and search: everything that needs no Nasdaq file, 3 minutes
 #   make limits     REPRODUCES LIMITS: levels that never get into the design (docs/AUDIT.md, finding 7)
-#   make fixed      three bugs of the past by hand: two orders that share the low 12 bits of their reference, and two replaces that cannot be stored
+#   make fixed      four bugs of the past by hand: two orders that share the low 12 bits of their reference, two replaces that cannot be stored, a trading halt
 #   make ghosts     no order in the design that the exchange has not: 16 million messages as an exchange can send them, with prices outside the
 #                   window, full sets of the order table and references with the same key
 #   make search     no difference allowed: every short history of a ladder of 0 to 7 levels, every choice of five of the 64 levels, every
 #                   (fourth, fifth, sixth) best level, a full order table on one level, 16 million random messages, and every history of three
-#                   consecutive messages about three orders in one set of the table with one or two places left, with every kind of replace
-#   make moves      the last of these with four messages (no message sees further back than that) and with four orders: long, eight runs
+#                   consecutive messages about three orders in one set of the table with one or two places left, with every kind of replace, and every
+#                   history of four consecutive cycles around the beginning and the end of a trading halt
+#   make moves      replaces with four messages (no message sees further back than that) and with four orders, halts with five cycles: long, nine runs
 #   make asserted   some of the random messages with the assertions inside the RTL compiled in as well
 #   make mutants    faults planted in the RTL, one at a time: does the comparison find them?  5 minutes
 #   make real       the eight Nasdaq windows of tests/moonshot/real_windows.sh: what the design's limits cost
@@ -40,6 +41,7 @@ fixed: $(SIM)
 	$(SIM) show collision
 	$(SIM) show ghost
 	$(SIM) show ghost-order
+	$(SIM) show halt
 
 ghosts: $(SIM)
 	@$(MAKE) --no-print-directory -j $(J) feeds
@@ -49,19 +51,20 @@ feeds: $(addprefix run-,$(FEED))
 search: $(SIM)
 	@$(MAKE) --no-print-directory -j $(J) runs
 
-runs: $(addprefix run-,walk-ask-2-3-11 walk-bid-2-3-12 $(FIVES) walk-ask-1-4-13 walk-bid-1-4-14 $(DEEP) nearest-ask-21 nearest-bid-22 stack-ask stack-bid moves-ask-3-3-1-1 moves-bid-3-3-2-1 moves-ask-3-3-1-2 moves-bid-3-3-2-2)
+runs: $(addprefix run-,walk-ask-2-3-11 walk-bid-2-3-12 $(FIVES) walk-ask-1-4-13 walk-bid-1-4-14 $(DEEP) nearest-ask-21 nearest-bid-22 stack-ask stack-bid moves-ask-3-3-1-1 moves-bid-3-3-2-1 moves-ask-3-3-1-2 moves-bid-3-3-2-2 halts-4-1)
 run-%:
 	@$(SIM) $(subst -, ,$*)
 
 moves: $(SIM)
 	@$(MAKE) --no-print-directory -j $(J) long
 
-long: $(addprefix run-,$(MOVES))
+long: $(addprefix run-,$(MOVES) halts-5-2)
 
 asserted: build_asserted/l2
 	$< deep 1 200000
 	$< deep 2 200000
 	$< feed 1 200000
+	$< halts 3 2
 	$< nearest ask 3
 	$< nearest bid 4
 

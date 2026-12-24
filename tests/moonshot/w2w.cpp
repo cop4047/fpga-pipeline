@@ -247,6 +247,7 @@ int main(int argc, char** argv) {
     d.tb_nofcs = ignore_fcs;
     auto num = [&](const char* k) { return std::stoull(cfg.at(k)); };
     d.cfg_md_dport = num("md_dport"); d.cfg_base_px = num("base_px"); d.cfg_buy_px = num("buy_px"); d.cfg_qty = num("qty");
+    d.cfg_trading = CData(cfg.count("trading") ? num("trading") : 0xFF);           // folders written before there was this key: every stock trades
     d.cfg_en = num("en"); d.cfg_sig_en = num("sig_en"); d.cfg_sig_edge = num("sig_edge"); d.cfg_max_qty = num("max_qty");
     d.cfg_max_exp = num("max_exp"); d.cfg_col_lo = num("col_lo"); d.cfg_col_hi = num("col_hi"); d.risk_kill = num("kill");
     d.cfg_dst_mac = num("dst_mac"); d.cfg_src_mac = num("src_mac"); d.cfg_src_ip = num("src_ip"); d.cfg_dst_ip = num("dst_ip");

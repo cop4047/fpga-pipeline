@@ -6,6 +6,7 @@ mutation -- inspect it).
     python3 tb_itch/mutation_test.py                  framer suite  (tb_itch/test_framer.py)
     python3 tb_itch/mutation_test.py --suite book     book suite    (tb_itch/test_book.py, then test_pipeline.py)
     python3 tb_itch/mutation_test.py --suite hazard   forwarding paths, places in the order table and cached levels of the book
+    python3 tb_itch/mutation_test.py --suite halt     trading halts: what counts as one, from when on, and what it does to the trigger
     python3 tb_itch/mutation_test.py --suite ouch     OUCH transmitter and early start (whole pipeline)
     python3 tb_itch/mutation_test.py --suite size     capacity: address, tag, symbol and level-total widths
     python3 tb_itch/mutation_test.py --suite hist     latency histogram        (tb_itch/test_hist.py)
@@ -226,8 +227,8 @@ BOOK_MUTANTS = [
     (BOOK, "sig_usable = n_bid_vld &&", "sig_usable =", "microprice: missing bid accepted"),
     (BOOK, "c_px       = px_ok && !sig_en_q;", "c_px       = px_ok;", "microprice ignored"),
     (BOOK, "c_px       = px_ok && !sig_en_q;", "c_px       = 1'b0;", "microprice cannot be switched off"),
-    (BOOK, "px_ok      = en_q && n_ask_vld &&", "px_ok      = en_q &&", "trigger without an ask"),
-    (BOOK, "px_ok      = en_q &&", "px_ok      =", "trigger enable ignored"),
+    (BOOK, "px_ok      = w_on && n_ask_vld &&", "px_ok      = w_on &&", "trigger without an ask"),
+    (BOOK, "w_on      <= en_q && trading[a_sym];", "w_on      <= trading[a_sym];", "trigger enable ignored"),
     (BOOK, "go_sig  = armed &&  pass && c_sig;", "go_sig  = armed &&  pass && px_ok && sig_en_q;", "microprice: order sent without a usable signal"),
     (BOOK, "rej_sig = armed && !pass && c_sig;", "rej_sig = 1'b0;", "risk: microprice order refused silently"),
     (BOOK, "fin   = w_v && !w_half;", "fin   = w_v;", "replace triggers on its removal half"),
@@ -254,6 +255,45 @@ BOOK_MUTANTS = [
     (BOOK, "thr_never <= !thr_ge_q;", "thr_never <= 1'b0;", "threshold below window not handled"),
     (BOOK, "armed = fin && !fired[w_sym];", "armed = fin;", "fire on every update (no edge arming)"),
     (BOOK, "ord_lvl      <= n_ask_lvl;", "ord_lvl      <= n_bid_lvl;", "order priced at best bid"),
+]
+
+
+# Trading halts (docs/AUDIT.md, finding 9).
+TA = "ta_v <= dx_v && r_type == 8'h48 && raw_len == 16'd25;"
+TA_SET = "else if (ta_v && (&eq)) trading[i] <= ta_t;"
+HALT_MUTANTS = [
+    (BOOK, "w_on      <= en_q && trading[a_sym];", "w_on      <= en_q;", "halt: the original bug, orders in spite of it"),
+    (BOOK, "w_on      <= en_q && trading[a_sym];", "w_on      <= en_q && trading[w_sym];", "halt: state of the stock of the message in front"),
+    (BOOK, "w_on      <= en_q && trading[a_sym];", "w_on      <= en_q && (&trading);", "halt: one halted stock stops all"),
+    # (Reading the state in WR instead of RD would be right as well: it is written between the RD and the WR of the message in front.)
+    (BOOK, "px_ok      = w_on &&", "px_ok      = w_on && !(ta_v && !ta_t) &&", "halt: it already stops the message in front of it"),
+    (BOOK, [("    logic       w_on;", "    logic [N_SYM-1:0] tr_q;\n    logic       w_on;"), ("w_on      <= en_q && trading[a_sym];", "tr_q <= trading;\n        w_on      <= en_q && tr_q[a_sym];")],
+     None, "halt: the message right behind it still orders"),
+    (BOOK, [("k_ref ^ cfg_watch[64*i +: 64]};\n        logic [21:0] eq;", "k_ref ^ cfg_watch[64*i +: 64]};\n        logic [21:0] eq;\n        logic tv, tq;"),
+            ("if (rst)                trading[i] <= cfg_trading[i];\n            " + TA_SET,
+             "begin\n                tv <= ta_v && (&eq);\n                tq <= ta_t;\n                if (rst) trading[i] <= cfg_trading[i];\n                else if (tv) trading[i] <= tq;\n            end")],
+     None, "halt: state written one cycle late"),
+    (BOOK, TA_SET, "else if (dx_v && r_type == 8'h48 && raw_len == 16'd25 && diff == '0) trading[i] <= (r_side == 8'h54);", "halt: state written one cycle early"),
+    (BOOK, [("armed = fin && !fired[w_sym];", "armed = fin && !fired[w_sym] && w_on;"), ("px_ok      = w_on &&", "px_ok      = en_q &&")], None, "halt: an order that is held back uses up the trigger"),
+    (BOOK, "if (fin_sym[i]) fired[i] <=", "if (fin_sym[i] && w_on) fired[i] <=", "halt: an update in a halt does not arm the trigger again"),
+    (BOOK, TA, "ta_v <= dx_v && r_type == 8'h48;", "halt: length not checked"),
+    (BOOK, TA, "ta_v <= dx_v && raw_len == 16'd25;", "halt: type not checked"),
+    (BOOK, TA, "ta_v <= dx_v && (r_type & 8'hDF) == 8'h48 && raw_len == 16'd25;", "halt: type h taken for H"),
+    (BOOK, TA, "ta_v <= r_type == 8'h48 && raw_len == 16'd25;", "halt: the last message counts again after a reset"),
+    (BOOK, "ta_t <= r_side == 8'h54;", "ta_t <= r_side != 8'h48;", "halt: only state H stops orders"),
+    (BOOK, "ta_t <= r_side == 8'h54;", "ta_t <= r_side == 8'h54 || r_side == 8'h51;", "halt: quotation only taken for trading"),
+    (BOOK, "ta_t <= r_side == 8'h54;", "ta_t <= r_side[6:0] == 7'h54;", "halt: top bit of the state not compared"),
+    (BOOK, "ta_t <= r_side == 8'h54;", "ta_t <= 1'b0;", "halt: never ends"),
+    (BOOK, "always_ff @(posedge clk) eq[k] <= (diff[3*k +: 3] == 3'd0);\n        end\n        always_ff", "always_ff @(posedge clk) eq[k] <= (diff[3*k +: 3] == 3'd0) || k == 21;\n        end\n        always_ff", "halt: first bit of the name not compared"),
+    (BOOK, "always_ff @(posedge clk) eq[k] <= (diff[3*k +: 3] == 3'd0);\n        end\n        always_ff", "always_ff @(posedge clk) eq[k] <= (diff[3*k +: 3] == 3'd0) || k == 0;\n        end\n        always_ff", "halt: last three bits of the name not compared"),
+    (BOOK, TA_SET, "else if (ta_v) trading[i] <= ta_t;", "halt: one message stops every stock"),
+    (BOOK, TA_SET, "else if (ta_v && (&eq) && (i == 0 || !(&g_ta[0].eq))) trading[i] <= ta_t;", "halt: only the first of two places with the same name"),
+    (BOOK, "if (rst)                trading[i] <= cfg_trading[i];", "if (rst)                trading[i] <= 1'b1;", "halt: every stock trades after a reset"),
+    (BOOK, "if (rst)                trading[i] <= cfg_trading[i];", "if (rst)                trading[i] <= 1'b0;", "halt: no stock trades after a reset"),
+    (BOOK, "if (rst)                trading[i] <= cfg_trading[i];", "if (rst)                trading[i] <= cfg_trading[N_SYM-1-i];", "halt: start state of another stock"),
+    (BOOK, "if (rst)                trading[i] <= cfg_trading[i];", "if (rst && trading[i] === 1'bx) trading[i] <= cfg_trading[i];", "halt: state survives a reset"),
+    (TOP, ".cfg_trading(cfg_trading),", ".cfg_trading('1),", "halt: start state not connected"),
+    (TOP, ".trading(tap_trading),", ".trading(),", "halt: state not reported"),
 ]
 
 
@@ -714,6 +754,7 @@ INV_BOOK_MUTANTS = [
     (BOOK, "init_busy | (w_v && w_row[g]);", "w_v && w_row[g];", "totals survive a reset", "does not match its total|is wrong after a write"),
     (BOOK, "cnt_upd.one = sub ? (c.n == OC_W'(2)) :", "cnt_upd.one = sub ? (c.n == OC_W'(3)) :", "single-order flag set one order early", "order count"),
     (BOOK, "&& !n_shs_z && !e_occ;", "&& !n_shs_z;", "refused duplicate applied", "what is done and what is reported disagree"),
+    (BOOK, "w_on      <= en_q && trading[a_sym];", "w_on      <= en_q;", "orders in spite of a halt", "an order for a stock that does not trade"),
     (BOOK, "a_way <= a_ok ? free_way(u1) : free_way(u0);", "a_way <= free_way(u0);", "two new orders in one place", "a new order on top of another one"),
     (BOOK, "occ_0 = o_old.vld || (&u0);", "occ_0 = (&u0);", "two orders with one key", "a new order on top of another one, or next to one with its key"),
     (BOOK, "(f_l ? l_way : m_way)", "m_way", "an order that has just come is changed in another place", "the order that changes is not in the place that is written"),
@@ -733,6 +774,7 @@ SUITES = {
     "framer": (FRAMER_MUTANTS, [[]], False),
     "book": (BOOK_MUTANTS, [["TOP=book"], ["TOP=pipeline"]], False),
     "hazard": (HAZARD_MUTANTS, [["TOP=book"], ["TOP=pipeline"]], True),
+    "halt": (HALT_MUTANTS, [["TOP=book"], ["TOP=pipeline"]], True),
     "ouch": (OUCH_MUTANTS, [["TOP=pipeline"]], True),
     "size": (SIZE_MUTANTS, [["TOP=book"], ["TOP=pipeline"]], True),
     "hist": (HIST_MUTANTS, [["TOP=hist"]], True),

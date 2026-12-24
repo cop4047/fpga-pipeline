@@ -12,7 +12,8 @@
 //   ask is then that message's own price.  Neither the level totals nor the best-price logic are needed for the decision:
 //   the message, one bit per symbol and one or two sets of the order table are enough.
 // Not true for the first message of a stock after cfg_en or the threshold has changed over a filled book: `fired` is out of date
-// until then (`make enable`).  A real version has to leave that one decision to the book.
+// until then (`make enable`).  The same goes for the first one after a halt, and during a halt there is no order at all: this experiment
+// knows no halts, so it is only right for a feed without them.  A real version has to leave these decisions to the book.
 //
 // Everything used here is in a register in that cycle, or is forwarded from the book's WR stage.  The table lookups would have to be
 // issued earlier than today: the reference of an A, F or U is complete 16 or more bytes before the message ends, the new

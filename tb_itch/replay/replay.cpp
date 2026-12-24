@@ -123,6 +123,7 @@ int main(int argc, char** argv) {
     d.cfg_max_exp = num("max_exp"); d.cfg_col_lo = num("col_lo"); d.cfg_col_hi = num("col_hi"); d.risk_kill = num("kill");
     d.cfg_dst_mac = num("dst_mac"); d.cfg_src_mac = num("src_mac"); d.cfg_src_ip = num("src_ip"); d.cfg_dst_ip = num("dst_ip");
     d.cfg_sport = num("sport"); d.cfg_odport = num("o_dport"); d.cfg_tif = num("tif"); d.cfg_min_qty = num("min_qty");
+    d.cfg_trading = cfg.count("trading") ? num("trading") : 0xFF;       // folders from before 2026-12-24 do not say
     const std::string& ses = cfg.at("session");
     d.cfg_session[0] = hex(ses, 6, 4); d.cfg_session[1] = hex(ses, 2, 4); d.cfg_session[2] = hex(ses, 0, 2);
     for (int i = 0; i < 8; i++) {

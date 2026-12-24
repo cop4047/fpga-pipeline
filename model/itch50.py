@@ -22,6 +22,7 @@ import mdp_model as L  # legacy ITCH-lite model: Cfg, Tob
 # SYM_W and ORD_AW follow the RTL parameters; the environment selects another size (the testbench Makefile sets both)
 SYM_W = int(os.environ.get("SYM_W", "3"))
 N_SYM = 1 << SYM_W
+N_SYM_ALL = (1 << N_SYM) - 1
 LVL_W = 6
 N_LVL = 1 << LVL_W
 ORD_AW = int(os.environ.get("ORD_AW", "12"))
@@ -38,9 +39,10 @@ MIN_BLOCK = 12         # shortest real ITCH message; shorter blocks end the pack
 EOS_COUNT = 0xFFFF
 
 SIDE_B, SIDE_S = 0x42, 0x53
-# message length by type (known types only; everything else is "ignored")
+# length of the messages about orders; every other type is counted as "ignored", also H, which only says whether a stock trades
 MSG_LEN = {ord("A"): 36, ord("F"): 40, ord("E"): 31, ord("C"): 36,
            ord("X"): 23, ord("D"): 19, ord("U"): 35}
+TRADING_ACTION, TRADING_ACTION_LEN = ord("H"), 25
 # lengths used when generating messages the book ignores
 IGNORED_LEN = {ord("S"): 12, ord("R"): 39, ord("H"): 25, ord("Y"): 20, ord("P"): 44,
                ord("Q"): 40, ord("B"): 19, ord("I"): 50, ord("N"): 20}
@@ -78,6 +80,7 @@ class Cfg(L.Cfg):
     tick: int = 100                    # $0.01
     session: bytes = b"MDPIPE0001"
     watch: List[bytes] = field(default_factory=lambda: list(STOCKS))
+    trading: int = N_SYM_ALL           # bit i: stock i trades when the reset ends; 0: not before the feed says so
     # microprice signal: with sig_en, also require  best ask - microprice <= sig_edge / 16 tick
     sig_en: int = 0
     sig_edge: int = 8                  # 0..15 sixteenths of a tick; 0 never fires
@@ -136,6 +139,11 @@ def pack_replace(old: int, new: int, shs: int, px: int, ts: int = 0) -> bytes:
     return _hdr(ord("U"), 0, 0, ts) + struct.pack(">QQII", old, new, shs, px)
 
 
+def pack_trading_action(stock: bytes, state: bytes, reason: bytes = b"    ", ts: int = 0, locate: int = 0) -> bytes:
+    """state: T trading, H halted, P paused, Q quotation only."""
+    return _hdr(TRADING_ACTION, locate, 0, ts) + stock + state + b" " + reason
+
+
 def pack_other(t: int, n: Optional[int] = None, ts: int = 0) -> bytes:
     n = IGNORED_LEN[t] if n is None else n
     return (_hdr(t, 0, 0, ts) + bytes(max(0, n - 11)))[:n]
@@ -182,6 +190,7 @@ class Model:
         self.used: Dict[int, int] = {}              # set -> orders in it
         self.lvl: Dict[Tuple[int, int, int], int] = {}
         self.fired = [False] * N_SYM
+        self.trading = [bool(cfg.trading >> i & 1) for i in range(N_SYM)]
         self.exposure = [0] * N_SYM
         self.rejects: List[Tuple[int, int]] = []    # (symbol, reason mask) of every order the risk gate refused
         self.sig_stats = {"true": 0, "false": 0, "no_signal": 0}   # evaluations with the price condition true
@@ -285,6 +294,10 @@ class Model:
         t = m[0]
         if t not in MSG_LEN:
             self.st["ignored"] += 1
+            if t == TRADING_ACTION and len(m) == TRADING_ACTION_LEN:
+                for i, stock in enumerate(self.cfg.watch):
+                    if stock == m[11:19]:
+                        self.trading[i] = m[19] == ord("T")     # halted, paused, quotation only, anything else: no orders
             return
         if len(m) != MSG_LEN[t]:
             return self._drop(R_BAD_LEN)
@@ -381,7 +394,7 @@ class Model:
     def _post_update(self, sym: int) -> None:
         (bv, bp), (av, ap) = self._best(sym)
         self.tobs.append(L.Tob(sym, bv, bp, av, ap))
-        cond = bool(self.cfg.en and av and ap <= self.cfg.buy_px)
+        cond = bool(self.cfg.en and self.trading[sym] and av and ap <= self.cfg.buy_px)
         if cond and self.cfg.sig_en:
             sig = self.signal(sym, bp, ap) if bv else None
             self.sig_stats["no_signal" if sig is None else "true" if sig else "false"] += 1
@@ -401,7 +414,7 @@ class Model:
 
 
 # ------------------------------------------------------------------ generator
-def gen_traffic(rng: random.Random, cfg: Cfg, nframes: int, max_msgs: int = 10) -> List[bytes]:
+def gen_traffic(rng: random.Random, cfg: Cfg, nframes: int, max_msgs: int = 10, halts: float = 0.0) -> List[bytes]:
     """Constrained-random MoldUDP64/ITCH stream.
 
     A private model tracks the exact book so the generator can target live
@@ -410,6 +423,7 @@ def gen_traffic(rng: random.Random, cfg: Cfg, nframes: int, max_msgs: int = 10) 
     off-tick and out-of-window prices, zero shares, duplicate and colliding
     refs, unknown refs, ignored message types, sequence gaps, duplicate and
     overlapping packets, heartbeats, end-of-session, and damaged headers.
+    halts: the share of messages that are Trading Actions, see gen_halt; 0 changes nothing in the stream.
     """
     gm = Model(cfg)
     base, tick = cfg.base_px, cfg.tick
@@ -484,6 +498,8 @@ def gen_traffic(rng: random.Random, cfg: Cfg, nframes: int, max_msgs: int = 10) 
         return pack_add(fresh_ref(), SIDE_S, 10, rng.choice(OTHER_STOCKS), px_of(5), ts=ts())
 
     def pick_msg() -> bytes:
+        if halts and rng.random() < halts:
+            return gen_halt(rng, cfg, gm.trading, ts())
         # Keep the live-order count bounded (like a real feed, orders leave the
         # book); otherwise the order table fills and everything collides.
         if len(gm.tbl) > 100 and rng.random() < 0.8:
@@ -583,6 +599,24 @@ def gen_traffic(rng: random.Random, cfg: Cfg, nframes: int, max_msgs: int = 10) 
     return frames
 
 
+def gen_halt(rng: random.Random, cfg: Cfg, trading: List[bool], ts: int = 0, syms: int = N_SYM) -> bytes:
+    """A Trading Action.  Most are about a watched stock, and end a halt more often than they begin one, so that stocks trade most of the time.  The others must
+    change nothing: another stock, a name that differs in one bit, a wrong length."""
+    i = rng.randrange(syms)
+    stop = trading[i] and rng.random() < 0.7
+    m = pack_trading_action(cfg.watch[i], rng.choice((b"H", b"P", b"Q", b"H", b"P", b"Q", b"t", b"\x00", b"U")) if stop else b"T", rng.choice((b"LUDP", b"T1  ")), ts)
+    kind = rng.randrange(12)
+    if kind == 0:
+        return pack_trading_action(rng.choice(OTHER_STOCKS), b"H", ts=ts)
+    if kind == 1:
+        b = bytearray(m)
+        b[11 + rng.randrange(8)] ^= 1 << rng.randrange(8)
+        return bytes(b)
+    if kind == 2:
+        return m[:24] if rng.random() < 0.5 else m + b" "
+    return m
+
+
 def damaged(rng: random.Random, frames: List[bytes], i: int) -> bytes:
     """A frame that a bad link may deliver in front of frames[i], and that the MAC flags.
 
@@ -617,7 +651,7 @@ def damaged(rng: random.Random, frames: List[bytes], i: int) -> bytes:
     return bytes(b)
 
 
-def gen_quotes(rng: random.Random, cfg: Cfg, nframes: int, max_msgs: int = 10) -> List[bytes]:
+def gen_quotes(rng: random.Random, cfg: Cfg, nframes: int, max_msgs: int = 10, halts: float = 0.0) -> List[bytes]:
     """Valid traffic around an uncrossed, moving inside market, for the microprice signal.
 
     gen_traffic mostly produces crossed books, where the signal is undefined.  Here every add and replace keeps
@@ -629,6 +663,10 @@ def gen_quotes(rng: random.Random, cfg: Cfg, nframes: int, max_msgs: int = 10) -
     for _ in range(nframes):
         msgs: List[bytes] = []
         for _k in range(rng.randint(1, max_msgs)):
+            if halts and rng.random() < halts:
+                msgs.append(gen_halt(rng, cfg, gm.trading))
+                gm._message(msgs[-1])
+                continue
             sym = rng.randrange(N_SYM)
             own = [e for e in gm.tbl.values() if e[1] == sym]
             bids, asks = [e for e in own if e[2] == 0], [e for e in own if e[2] == 1]

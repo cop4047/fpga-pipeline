@@ -8,10 +8,12 @@
 //   l2 deep SEED MESSAGES             random traffic for 8 stocks, up to 64 levels a side, all message types, refused messages, full sets of the table
 //   l2 moves SIDE REFS CYCLES SEED PLACES   every history of CYCLES consecutive messages or idle cycles about 3 or 4 references that get in each other's
 //                                     way in the order table, with 1 or 2 places left for them: replaces of every kind, and everything else around them
+//   l2 halts STEPS SEED               every history of STEPS consecutive cycles about two stocks of which one is halted, resumed, and offered below the
+//                                     threshold: Trading Actions in front of and behind everything that can make or stop an order
 //   l2 feed SEED MESSAGES             only what an exchange can send, with much that the design cannot store: whatever it holds, the exchange has, too
 //   l2 real FOLDER                    the messages of a folder made by scripts/replay_itch_pcap.py, and what the design's limits cost
 //   l2 tables FOLDER                  the same messages, no RTL: what order tables of other shapes would lose
-//   l2 show NAME                      ghost | ghost-order | collision: bugs of the past (docs/AUDIT.md, finding 7)
+//   l2 show NAME                      ghost | ghost-order | collision | halt: bugs of the past (docs/AUDIT.md, findings 7 and 9)
 //                                     full | window: a level that is missing in the design
 //
 // Two references, both written here from docs/ITCH50.md and sharing nothing with model/itch50.py:
@@ -21,7 +23,7 @@
 //          the exchange has cancelled or replaced always goes
 // After every message the design must equal Held in what it stores for that stock: which levels are occupied, their shares and order
 // counts, the four cached levels, the size total.  All rows, and zero in every empty level, are compared every 4,096 cycles and at the
-// end.  The result pulses (book update, drop reason, order) are compared in every cycle.  Book is what Held is judged by.
+// end.  The result pulses (book update, drop reason, order) and which stocks trade are compared in every cycle.  Book is what Held is judged by.
 //
 // Exit code 0: no difference (show full, show window: the known wrong behaviour is still there).  1: a difference, printed with the messages before it.
 #include <algorithm>
@@ -81,9 +83,20 @@ Msg rep(uint64_t old, uint64_t ref, uint32_t shs, uint32_t px) {
     return m;
 }
 
+Msg action(const std::string& stock, char state, uint16_t len = 25) {        // Trading Action: H halted, P paused, Q quotation only, T trading
+    Msg m;
+    m.len = len;
+    m.b[0] = 'H';
+    std::memcpy(&m.b[11], stock.data(), 8);
+    m.b[19] = uint8_t(state);
+    std::memcpy(&m.b[20], " LUDP", 5);
+    return m;
+}
+
 struct Cfg {
     uint32_t base = 1'500'000, buy = 0, edge = 8;
     bool en = false, sig = false;
+    std::array<bool, N_SYM> trading{true, true, true, true, true, true, true, true};       // when the reset ends
     std::array<std::string, N_SYM> watch{"AAPL    ", "MSFT    ", "NVDA    ", "TSLA    ", "AMZN    ", "META    ", "GOOGL   ", "AVGO    "};
     uint32_t px(int lvl) const { return base + uint32_t(lvl) * TICK; }
 };
@@ -205,7 +218,11 @@ struct Held : Book {                                                         // 
 
 // price and microprice condition of docs/ITCH50.md, for either book
 struct Trigger {
-    std::array<bool, N_SYM> was{};
+    std::array<bool, N_SYM> was{}, trading{true, true, true, true, true, true, true, true};
+    static void hear(std::array<bool, N_SYM>& trading, const Msg& m, const Cfg& c) {     // every message, in the order of the feed
+        if (m.b[0] != 'H' || m.len != 25) return;
+        for (size_t i = 0; i < N_SYM; i++) if (!std::memcmp(&m.b[11], c.watch[i].data(), 8)) trading[i] = m.b[19] == 'T';
+    }
     static bool wants(const Book& b, const Cfg& c, int sym) {
         uint32_t ap, bp;
         Level a, q;
@@ -216,7 +233,7 @@ struct Trigger {
         return s <= 31 && a.shs + q.shs < 1u << 24 && c.edge && 16 * s * a.shs <= c.edge * (a.shs + q.shs);
     }
     bool fires(const Book& b, const Cfg& c, int sym) {                       // after an update of this stock
-        const bool now = wants(b, c, sym), f = now && !was[size_t(sym)];
+        const bool now = trading[size_t(sym)] && wants(b, c, sym), f = now && !was[size_t(sym)];
         was[size_t(sym)] = now;
         return f;
     }
@@ -236,6 +253,7 @@ struct Bench {
     Cfg cfg;
     Held held;
     Trigger trig;
+    std::array<bool, N_SYM> trading{};                                       // what the design has to know after the messages that have reached its last stage
     Stats st;
     std::deque<Pend> q;                                                      // accepted, not stored yet
     std::deque<Fields> last;                                                 // for the report
@@ -254,6 +272,7 @@ struct Bench {
         v = view(*d);
     }
 
+    static CData bits(const std::array<bool, N_SYM>& a) { unsigned v = 0; for (size_t i = 0; i < N_SYM; i++) v |= unsigned(a[i]) << i; return CData(v); }
     void clock() { d->clk = 0; d->eval(); d->clk = 1; d->eval(); }
 
     void reset(const Cfg& c) {
@@ -261,6 +280,8 @@ struct Bench {
         held = Held{};
         held.c = &cfg;
         trig = Trigger{};
+        trading = trig.trading = c.trading;
+        d->cfg_trading = bits(trading);
         q.clear();
         last.clear();
         bubble = false;
@@ -346,7 +367,7 @@ struct Bench {
                     pulses(o.sym, p.no);
                 }
             }
-            if (finished) { st.refused += p.why != OK && p.why != IGNORED; done_msg = p; done = &done_msg; q.pop_front(); }
+            if (finished) { Trigger::hear(trig.trading, p.m, cfg); st.refused += p.why != OK && p.why != IGNORED; done_msg = p; done = &done_msg; q.pop_front(); }
         }
         if ((done && done->changes) != bool(d->tob_valid)) fail(d->tob_valid ? "a book update nobody asked for" : "no book update");
         if (sent != bool(d->ord_valid)) fail(sent ? "no order" : "an order nobody asked for");
@@ -355,11 +376,13 @@ struct Bench {
         if (!q.empty() && now == q.front().at + 2) {
             Pend& p = q.front();
             why = p.why = held.refuse(p.f);
+            Trigger::hear(trading, p.m, cfg);
             p.changes = why == OK || (p.f.t == 'U' && p.f.len_ok && held.ord.count(p.f.ref));     // on the exchange the old order is gone in any case
         }
         const bool drop = why != OK && why != IGNORED;
         if (drop != bool(d->drop_valid) || (drop && d->drop_reason != why)) fail("refused: expected reason %d, design %d", drop ? why : 0, d->drop_valid ? d->drop_reason : 0);
         if ((why == IGNORED) != bool(d->ign_valid)) fail("ignored message not reported as such");
+        if (d->trading != bits(trading)) fail("which stocks trade: expected %02x, design %02x", bits(trading), d->trading);
         if (now >= full_at) everything();
         if (done && hook) hook(*done);
     }
@@ -625,6 +648,8 @@ struct Deep {
     double p_hot = 0.8, p_add = 0.5, p_top = 0.5, p_odd = 0.03;
     uint64_t sets = N_SET;                                                   // so many sets of the table are in use: few are full all the time
     int left = 0;
+    double p_halt = 0;
+    std::array<bool, N_SYM> trading = c.trading;
     uint64_t prev = 0, prev2 = 0;                                            // references of the two messages in front
     Deep(uint64_t seed, const Cfg& cfg) : g(seed), c(cfg) { h.c = &c; }
 
@@ -726,6 +751,18 @@ struct Deep {
         default: return rep(ref ^ 1ull << (12 + below(g, 52)), fresh(), 5, c.px(5));
         }
     }
+    Msg halt() {                                                             // ends one more often than it begins one, and one in four must change nothing
+        const size_t s = chance(g, 0.6) ? size_t(hot / 2) : size_t(below(g, N_SYM));
+        Msg m = action(c.watch[s], chance(g, trading[s] ? 0.3 : 0.6) ? 'T' : chance(g, 0.7) ? "HPQ"[below(g, 3)] : char('T' ^ 1 << below(g, 8)));       // or not quite a T
+        switch (below(g, 16)) {
+        case 0: m.len = 24; break;
+        case 1: m.len = 26; break;
+        case 2: m.b[11 + below(g, 8)] ^= uint8_t(1 << below(g, 8)); break;       // another stock, only just
+        case 3: m.b[0] = "hRPI"[below(g, 4)]; break;
+        default: break;
+        }
+        return m;
+    }
     Msg next() {
         if (left-- <= 0) {                                                   // another phase: filling, emptying from the top, churning
             left = 20 + int(below(g, 1500));
@@ -734,9 +771,11 @@ struct Deep {
             p_add = std::array<double, 5>{0.9, 0.7, 0.5, 0.3, 0.05}[below(g, 5)];
             p_top = double(below(g, 11)) / 10;
             sets = std::array<uint64_t, 4>{3, 40, 700, N_SET}[below(g, 4)];
+            p_halt = std::array<double, 4>{0, 0.002, 0.02, 0.2}[below(g, 4)];
         }
-        const Msg m = pick();
+        const Msg m = chance(g, p_halt) ? halt() : pick();
         note(m);
+        Trigger::hear(trading, m, c);
         return m;
     }
     Msg pick() {
@@ -754,6 +793,7 @@ void deep(Bench& b, uint64_t seed, uint64_t messages) {
     c.sig = seed % 2;
     c.buy = c.px(c.sig ? N_LVL - 1 : int(below(g, N_LVL)));
     c.edge = 1 + uint32_t(below(g, 15));
+    for (bool& x : c.trading) x = chance(g, 0.5);
     b.reset(c);
     Deep t(seed * 7919, c);
     double gaps = 0;
@@ -774,6 +814,47 @@ void deep(Bench& b, uint64_t seed, uint64_t messages) {
     std::printf("deep %llu: %s messages, %s updates, %s refused, %s orders sent, %s levels refilled from behind the fourth, up to %zu levels\n", (unsigned long long)seed,
                 commas(b.st.msgs).c_str(), commas(b.st.updates).c_str(), commas(b.st.refused).c_str(), commas(b.st.orders).c_str(), commas(b.st.refills).c_str(), b.st.deepest);
 }
+
+// ------------------------------------------------------------------------------------------------ tour
+// A walk through every history of N consecutive steps, out of O kinds, from every state that can be reached.
+struct Tour {
+    size_t O, N;
+    std::vector<size_t> pw, run;                                             // pw[k]: O to the power of k; run[k]: the state k steps ago and the steps since
+    std::vector<uint64_t> hit;
+    std::vector<std::vector<uint32_t>> left;                                 // [k][a state and k steps]: how many histories that begin like this are still to come
+    uint64_t seen = 0;
+    // the last N - 1 steps have been of kind 0 and have left the state as it is
+    Tour(size_t kinds, size_t steps, size_t states, size_t now) : O(kinds), N(steps), pw(N + 1, 1), run(N, now), left(N) {
+        for (size_t k = 1; k <= N; k++) pw[k] = pw[k - 1] * O;
+        hit.resize(states * pw[N] / 64 + 1);
+        for (size_t k = 0; k < N; k++) { left[k].assign(states * pw[k], uint32_t(pw[N - k])); run[k] *= pw[k]; }
+    }
+    // the next step: one that is new here, if there is one, and of those the one behind which most is still to come.  after(step): the state it leads to
+    template <class F> size_t next(size_t from, F after) {
+        const bool open = left[N - 1][run[N - 1]] > 0;
+        std::array<uint32_t, 8> best{};
+        size_t op = O;
+        for (size_t i = 0; i < O; i++) {
+            const size_t x = (from + i) % O, h = run[N - 1] * O + x;
+            if (open && (hit[h / 64] >> (h % 64) & 1)) continue;
+            std::array<uint32_t, 8> rest{};
+            for (size_t k = N - 1; k > 0; k--) rest[N - 1 - k] = left[k][run[k - 1] * O + x];
+            rest[N - 1] = ~0u;
+            if (op < O && rest < best) continue;
+            rest[N - 1] = left[0][after(x)];
+            if (op == O || rest > best) { best = rest; op = x; }
+        }
+        if (open) {
+            const size_t h = run[N - 1] * O + op;
+            hit[h / 64] |= 1ull << (h % 64);
+            for (size_t k = 0; k < N; k++) left[k][h / pw[N - k]]--;
+            seen++;
+        }
+        for (size_t k = N - 1; k > 0; k--) run[k] = run[k - 1] * O + op;
+        run[0] = after(op);
+        return op;
+    }
+};
 
 // ------------------------------------------------------------------------------------------------ moves
 // Replaces among all other messages about the same few orders: every history of CYCLES consecutive steps from every state of the table.  A message meets at
@@ -825,45 +906,16 @@ void moves(Bench& b, int side, int refs, int cycles, uint64_t seed, int places) 
         auto one = [](const Slot& o, int first) { return size_t(o.ref < 0 ? 0 : 1 + 2 * (o.ref - first) + o.lvl); };
         return 9 * one(s[0], 0) + 3 * one(s[1], 2) + one(s[2], 3);
     };
-    std::vector<size_t> pw(N + 1, 1);
-    for (size_t k = 1; k <= N; k++) pw[k] = pw[k - 1] * O;
-    const uint64_t total = states * pw[N];
-    std::vector<uint64_t> hit(CODES * pw[N] / 64 + 1);
-    std::vector<std::vector<uint32_t>> left(N);                              // [k][a state and k steps]: how many histories that begin like this are still to come
-    for (size_t k = 0; k < N; k++) left[k].assign(CODES * pw[k], uint32_t(pw[N - k]));
-    std::vector<size_t> run(N, 0);                                           // [k]: the state k steps ago and the steps since
+    Tour tour(O, N, CODES, 0);
+    const uint64_t total = states * tour.pw[N];
     for (int k = 1; k < cycles; k++) b.edge(nullptr);
     const uint64_t first = b.now;
-    for (uint64_t seen = 0; seen < total; ) {
-        const bool open = left[N - 1][run[N - 1]] > 0;                       // a step that is new here, if there is one, and of those the one behind which most is still to come
-        std::array<uint32_t, 8> best{};
-        size_t op = O;
-        const size_t from = below(g, O);
-        for (size_t i = 0; i < O; i++) {
-            const size_t x = (from + i) % O, h = run[N - 1] * O + x;
-            if (open && (hit[h / 64] >> (h % 64) & 1)) continue;
-            std::array<uint32_t, 8> rest{};
-            for (size_t k = N - 1; k > 0; k--) rest[N - 1 - k] = left[k][run[k - 1] * O + x];
-            rest[N - 1] = ~0u;
-            if (op < O && rest < best) continue;
-            State then = now;
-            step(then, ops[x], 0);
-            rest[N - 1] = left[0][code(then)];
-            if (op == O || rest > best) { best = rest; op = x; }
-        }
-        if (open) {
-            const size_t h = run[N - 1] * O + op;
-            hit[h / 64] |= 1ull << (h % 64);
-            for (size_t k = 0; k < N; k++) left[k][h / pw[N - k]]--;
-            seen++;
-        }
-        for (size_t k = N - 1; k > 0; k--) run[k] = run[k - 1] * O + op;
-        const Op& x = ops[op];
+    while (tour.seen < total) {
+        const Op& x = ops[tour.next(below(g, O), [&](size_t i) { State then = now; step(then, ops[i], 0); return code(then); })];
         const uint32_t q = 1000 + uint32_t(below(g, 60'000));
         const Slot& o = now[at_ref(x.ref)];
         if (x.t == 'X' && o.ref == x.ref && o.rem < 3) { std::printf("moves: an order ran dry\n"); std::exit(2); }
         step(now, x, q);
-        run[0] = code(now);
         const uint64_t r = ref[size_t(x.ref)], to = ref[size_t(x.to)];
         if (x.t == '-') { if (b.bubble) b.edge(nullptr); b.edge(nullptr); }  // the second slot of a replace is no idle cycle
         else if (x.t == 'A') b.offer(add(r, side, q, w, c.px(at[x.what])));
@@ -879,6 +931,90 @@ void moves(Bench& b, int side, int refs, int cycles, uint64_t seed, int places) 
     b.finish();
     std::printf("moves %s, %d references, %d places: all %s histories of %d consecutive steps from %zu states, %s cycles, %s orders sent\n", name(side), refs, places, commas(total).c_str(), cycles, states,
                 commas(b.now - first).c_str(), commas(b.st.orders).c_str());
+}
+
+// ------------------------------------------------------------------------------------------------ halts
+// Every history of STEPS consecutive cycles from every state, with 14 things that can happen in a cycle: nothing, a Trading Action for the stock or for
+// another one, and everything that makes, moves or takes away a sell order below the threshold.  A Trading Action meets at most the three slots in front
+// of it and behind it, so STEPS = 4 has everything that can happen between them.  Who trades is known here from the messages alone.
+void halts(Bench& b, int steps, uint64_t seed) {
+    enum { IDLE, STOP, GO, STOP2, GO2, CHEAP, DEAR, MOVE, PART, LOST, CHEAP2, SKIP, WRONG, NEAR, OPS };
+    Rng g(seed);
+    Cfg c;
+    c.en = true;
+    c.buy = c.px(30);
+    b.reset(c);
+    const size_t s1 = below(g, N_SYM), s2 = (s1 + 1 + below(g, N_SYM - 1)) % N_SYM;
+    // state: the first stock's order (0 none, 1 below the threshold, 2 above), whether it trades; the second one's order (0 none, 1 below), whether it trades;
+    // and for both whether the condition was true after the last update, which decides about the next order
+    struct S { int o1 = 0, t1 = 1, f1 = 0, o2 = 0, t2 = 1, f2 = 0; };
+    auto code = [](const S& s) { return size_t(((((s.o1 * 2 + s.t1) * 2 + s.f1) * 2 + s.o2) * 2 + s.t2) * 2 + s.f2); };
+    constexpr size_t CODES = 96;
+    auto after = [](S s, int op) {
+        switch (op) {
+        case STOP: s.t1 = 0; break;
+        case GO: s.t1 = 1; break;
+        case STOP2: s.t2 = 0; break;
+        case GO2: s.t2 = 1; break;
+        case CHEAP: s.o1 = s.o1 == 1 ? 0 : 1; s.f1 = s.o1 == 1 && s.t1; break;     // comes, goes, or takes the place of the dear one
+        case DEAR: s.o1 = s.o1 == 2 ? 0 : 2; s.f1 = 0; break;
+        case MOVE: if (s.o1) s.f1 = s.o1 == 1 && s.t1; break;                       // a replace on the same side of the threshold: one result, not one for each of its two steps
+        case PART: if (s.o1) s.f1 = s.o1 == 1 && s.t1; break;
+        case LOST: if (s.o1) { s.o1 = 0; s.f1 = 0; } break;                         // a replace whose new order cannot be stored
+        case CHEAP2: s.o2 = !s.o2; s.f2 = s.o2 && s.t2; break;
+        default: break;
+        }
+        return s;
+    };
+    // which states can be reached, and so how many histories there are
+    std::vector<S> todo{S{}};
+    std::vector<bool> known(CODES);
+    known[code(S{})] = true;
+    for (size_t i = 0; i < todo.size(); i++)
+        for (int op = 0; op < OPS; op++) if (const S n = after(todo[i], op); !known[code(n)]) { known[code(n)] = true; todo.push_back(n); }
+
+    S now;
+    Tour tour(OPS, size_t(steps), CODES, code(now));
+    const uint64_t total = todo.size() * tour.pw[size_t(steps)];
+    uint64_t r1 = 0, r2 = 0, sent = 0, held_back = 0;
+    for (int k = 1; k < steps; k++) b.edge(nullptr);
+    const uint64_t first = b.now, orders = b.st.orders;
+    while (tour.seen < total) {
+        const int op = int(tour.next(below(g, OPS), [&](size_t x) { return code(after(now, int(x))); }));
+        const std::string &w1 = c.watch[s1], &w2 = c.watch[s2];
+        const uint32_t q = 1000 + uint32_t(below(g, 60'000));
+        auto cheap = [&] { return c.px(int(below(g, 31))); };
+        auto dear = [&] { return c.px(31 + int(below(g, N_LVL - 31))); };
+        const S then = after(now, op);
+        const uint64_t f = new_ref(g, 10 + below(g, 3), {r1, r2});
+        switch (op) {
+        case IDLE: if (b.bubble) b.edge(nullptr); b.edge(nullptr); break;
+        case STOP: b.offer(action(w1, "HPQ"[below(g, 3)])); break;
+        case GO: b.offer(action(w1, 'T')); break;
+        case STOP2: b.offer(action(w2, "HPQ"[below(g, 3)])); break;
+        case GO2: b.offer(action(w2, 'T')); break;
+        case CHEAP: case DEAR:
+            if (!now.o1) { r1 = f; b.offer(add(r1, ASK, q, w1, op == CHEAP ? cheap() : dear())); }
+            else if (!then.o1) b.offer(del(r1));
+            else { b.offer(rep(r1, f, q, op == CHEAP ? cheap() : dear())); r1 = f; }
+            break;
+        case MOVE: b.offer(rep(r1 ? r1 : f, now.o1 ? f : f ^ 1ull << 40, q, now.o1 == 1 ? cheap() : dear())); if (now.o1) r1 = f; break;
+        case PART: b.offer(take("ECX"[below(g, 3)], now.o1 ? r1 : f, 1)); break;
+        case LOST: b.offer(rep(now.o1 ? r1 : f, f ^ 1ull << 41, q, c.px(N_LVL))); break;
+        case CHEAP2: if (now.o2) b.offer(del(r2)); else { r2 = f; b.offer(add(r2, ASK, q, w2, cheap())); } break;
+        case SKIP: b.offer(start("SRYPQBIN"[below(g, 8)], 12, g())); break;
+        case WRONG: { Msg m = action(w1, now.t1 ? 'H' : 'T', chance(g, 0.5) ? 24 : 26); if (chance(g, 0.3)) { m.len = 25; m.b[0] = 'h'; } b.offer(m); break; }
+        case NEAR: { Msg m = action(chance(g, 0.5) ? w1 : w2, "THPQ"[below(g, 4)]); m.b[11 + below(g, 8)] ^= uint8_t(1 << below(g, 8)); b.offer(m); break; }
+        }
+        sent += (then.f1 && !now.f1) + (then.f2 && !now.f2);
+        held_back += (op == CHEAP || op == MOVE) && then.o1 == 1 && !then.t1;
+        now = then;
+        if (!now.o1) r1 = 0;
+    }
+    b.finish();
+    if (b.st.orders - orders != sent) b.fail("expected %llu orders, sent %llu", (unsigned long long)sent, (unsigned long long)(b.st.orders - orders));
+    std::printf("halts: all %s histories of %d consecutive cycles from %zu states, %s cycles, %s orders sent and %s held back in a halt\n", commas(total).c_str(), steps, todo.size(),
+                commas(b.now - first).c_str(), commas(sent).c_str(), commas(held_back).c_str());
 }
 
 // ------------------------------------------------------------------------------------------------ feed
@@ -1036,6 +1172,7 @@ struct Window {                                                              // 
                 if (k == "en") c.en = v == "1";
                 if (k == "sig_en") c.sig = v == "1";
                 if (k == "sig_edge") c.edge = uint32_t(std::stoul(v));
+                if (k == "trading") for (size_t i = 0; i < N_SYM; i++) c.trading[i] = std::stoul(v) >> i & 1;
                 if (k.rfind("watch", 0) == 0) c.watch[size_t(k[5] - '0')] = from_hex(v);
             }
         }
@@ -1072,6 +1209,7 @@ void real(Bench& b, const std::string& dir) {
     b.reset(c);
     Book full;
     Trigger full_trig;
+    full_trig.trading = c.trading;
     size_t nt = 0, no = 0;
     uint64_t from = ~0ull;                                                   // first message that counts: none before the opening book is in
     struct { uint64_t watched, best_px, best, four_px, four, phantom, ghosts, sent, right, elsewhere, late, better, nothing, wanted, missed; } n{};
@@ -1091,6 +1229,7 @@ void real(Bench& b, const std::string& dir) {
         }
         const bool stale = p.f.t == 'U' && p.why != OK && b.held.ord.count(p.f.ref);     // the exchange no longer has this order: does the design keep it?
         const int s = full.apply(p.f);
+        Trigger::hear(full_trig.trading, p.m, c);
         const bool want = s >= 0 && full_trig.fires(full, c, s);
         if (b.sent && s < 0) b.fail("an order after a message that changes nothing on the exchange");
         if (p.no < from) return;
@@ -1146,12 +1285,15 @@ void tables(const std::string& dir) {
     struct Try { const char* name; Shape t; Held h{}; Trigger trig{}; uint64_t fresh = 0, lost = 0, right = 0, sent = 0, on_time = 0; };
     std::vector<Try> all{{"1x4096", {1, 1 << 12, 1 << 12}}, {"1x16384", {1, 1 << 14, 1 << 14}}, {"1x65536", {1, 1 << 16, 1 << 16}}, {"2x4096", {2, 1 << 12, 1 << 24}}, {"2x8192", {2, 1 << 13, 1 << 25}},
                          {"4x2048", {4, 1 << 11, 1 << 23}}, {"4x4096", TABLE}, {"4x4096-key8", {4, 1 << 12, 1 << 20}}, {"4x4096-no-key", {4, 1 << 12, ~0ull}}, {"8x2048", {8, 1 << 11, 1 << 23}}, {"no-limit", {1ull << 40, 1 << 12, ~0ull}}};
-    for (Try& x : all) { x.h.c = &w.c; x.h.t = x.t; x.h.set.assign(x.t.sets, {}); }
+    for (Try& x : all) { x.h.c = &w.c; x.h.t = x.t; x.h.set.assign(x.t.sets, {}); x.trig.trading = w.c.trading; }
     Book full;
     Trigger full_trig;
+    full_trig.trading = w.c.trading;
     uint64_t watched = 0, wanted = 0;
     w.each([&](const Msg& m, bool on) {
         const Fields f = decode(m, w.c);
+        Trigger::hear(full_trig.trading, m, w.c);
+        for (Try& x : all) Trigger::hear(x.trig.trading, m, w.c);
         const int s = full.apply(f);
         if (s < 0) return;                                                   // then no table has the order either
         const bool want = full_trig.fires(full, w.c, s);
@@ -1218,6 +1360,11 @@ void show(Bench& b, const std::string& which) {
         claim = "#5002 and #906 share the low 12 bits of the reference; until 2026-12-24 the best offer was therefore never stored";
         s = {sell(5001, 100, 41), sell(5002, 100, 42), sell(5003, 100, 43), sell(5004, 100, 44), sell(5005, 100, 45), sell(906, 100, 30), away(5001), away(5002), away(5003), away(5004), away(5005)};
         want_orders = 1; sent_orders = 1;
+    } else if (which == "halt") {
+        open = false;
+        claim = "no order while the stock is paused, and one on the first message after it; until 2026-12-24 it was the other way round";
+        s = {sell(1, 100, 40), {"trading action: paused", action(w, 'P')}, sell(2, 100, 30), {"trading action: trading", action(w, 'T')}, sell(3, 100, 29)};
+        want_orders = 1; sent_orders = 1;
     } else if (which == "full") {
         claim = "five orders with the same low 12 bits of the reference, places for four: the best offer is never stored, and with the others gone the design sees no seller";
         s = {sell(5002, 100, 41), sell(9098, 100, 42), sell(13194, 100, 43), sell(17290, 100, 44), sell(906, 100, 30), away(5002), away(9098), away(13194), away(17290)};
@@ -1226,7 +1373,7 @@ void show(Bench& b, const std::string& which) {
         claim = "an order that starts outside the 64 ticks stays invisible when it moves into them";
         s = {sell(1, 100, 41), sell(2, 100, 42), sell(3, 100, 43), sell(4, 100, 44), sell(5, 100, 45), sell(6, 100, 64), away(1), away(2), away(3), away(4), away(5), move(6, 16, 100, 20)};
         want_orders = 1; sent_orders = 0;
-    } else { std::fprintf(stderr, "show ghost | ghost-order | collision | full | window\n"); std::exit(2); }
+    } else { std::fprintf(stderr, "show ghost | ghost-order | collision | halt | full | window\n"); std::exit(2); }
 
     b.reset(c);
     Book full;
@@ -1246,6 +1393,7 @@ void show(Bench& b, const std::string& which) {
         b.idle(6);
         const Fields f = decode(x.m, c);
         const int sym = full.apply(f);
+        Trigger::hear(ft.trading, x.m, c);
         const bool want = sym >= 0 && ft.fires(full, c, sym);
         wanted += want;
         sent += now_sent;
@@ -1273,6 +1421,7 @@ int main(int argc, char** argv) {
     else if (a[0] == "show" && a.size() > 1) { Bench b(1); show(b, a[1]); }
     else if (a[0] == "deep") { Bench b(num(1, 1)); deep(b, num(1, 1), num(2, 1'000'000)); }
     else if (a[0] == "moves") { Bench b(num(4, 1)); moves(b, side(), int(num(2, 3)), int(num(3, 4)), num(4, 1), int(num(5, 2))); }
+    else if (a[0] == "halts") { Bench b(num(2, 1)); halts(b, int(num(1, 4)), num(2, 1)); }
     else if (a[0] == "tables" && a.size() > 1) tables(a[1]);
     else if (a[0] == "feed") { Bench b(num(1, 1)); feed(b, num(1, 1), num(2, 1'000'000)); }
     else { std::fprintf(stderr, "unknown mode %s\n", a[0].c_str()); return 2; }

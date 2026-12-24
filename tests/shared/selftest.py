@@ -24,6 +24,8 @@ FAULTS = [                                                           # what, fil
     ("model compares 7 of the 8 letters of the stock", MODEL, "stock, px = m[24:32], be(m[32:36])", "stock, px = m[24:31] + b' ', be(m[32:36])", "A", {"stock"}),
     ("model checks the multicast group as well", MODEL, "and be(f[36:38]) == c.md_dport", "and f[30:34] == b'\\xef\\xc0\\x00\\x01' and be(f[36:38]) == c.md_dport",
      "packet", {"IP destination (multicast group)"}),
+    ("RTL leaves out the last bit of the stock in a Trading Action", BOOK, "diff = {2'b00, k_ref ^ cfg_watch[64*i +: 64]};", "diff = {2'b00, (k_ref ^ cfg_watch[64*i +: 64]) & ~64'd1};", "H", {"stock"}),
+    ("C++ takes a lower-case t for trading", CPP, "trading_[i] = m[19] == 'T';", "trading_[i] = (m[19] & 0xDF) == 'T';", "H", {"trading state"}),
 ]
 
 

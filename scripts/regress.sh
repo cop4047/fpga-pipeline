@@ -40,5 +40,5 @@ export MUTATION_TIMEOUT=${MUTATION_TIMEOUT:-6000}
 m() { j=$1; shift; for s in "$@"; do t=$SECONDS
     python3 tb_itch/mutation_test.py --suite "$s" -j "$j" > "$W/log/mut_$s.txt" 2>&1
     echo "mut_$s exit=$? $((SECONDS-t))s $(tail -1 "$W/log/mut_$s.txt")"; done; }
-m 10 hazard & m 10 book & m 8 framer rtc fifo pfifo ts-framer hist inv-sfifo inv-fifo inv-pfifo inv-book size inv-pipe inv-cdc ts-pipe cdc-pipe hold ouch &
+m 10 hazard & m 10 book & m 8 halt framer rtc fifo pfifo ts-framer hist inv-sfifo inv-fifo inv-pfifo inv-book size inv-pipe inv-cdc ts-pipe cdc-pipe hold ouch &
 wait

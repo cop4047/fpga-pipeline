@@ -4,7 +4,7 @@
 // Ethernet/IPv4/UDP screening, MoldUDP64 sequence tracking (gaps, duplicates,
 // heartbeats, end of session), length-prefixed message blocks at arbitrary byte
 // offsets, ITCH 5.0 Add/Add-MPID/Executed/Executed-with-price/Cancel/Delete/
-// Replace, a 64-bit-tagged direct-mapped order table, a 64-level book per
+// Replace, Trading Action (no order for a stock that does not trade), a 64-bit-tagged order table, a 64-level book per
 // {symbol, side} with an occupancy bit mask, the edge-armed price trigger and
 // the exact 91-byte OUCH 4.2 order frame.
 //
@@ -64,6 +64,7 @@ struct Cfg {
     uint32_t src_ip = 0x0A000001, dst_ip = 0x0A000002;
     uint8_t session[10] = {};
     uint64_t watch[N_SYM] = {};
+    uint32_t trading = (1u << N_SYM) - 1;  // bit i: stock i trades from the start; 0: not before the feed says so
 
     uint16_t ip_csum() const {
         uint32_t w[] = {0x4500, ORDER_FRAME_LEN - 14, 0x0000, 0x4000, 0x4011, 0x0000,
@@ -102,6 +103,7 @@ public:
         std::memset(lvl_, 0, sizeof lvl_);
         std::memset(mask_, 0, sizeof mask_);
         std::memset(fired_, 0, sizeof fired_);
+        for (int i = 0; i < N_SYM; i++) trading_[i] = c_.trading >> i & 1;
         std::memset(exposure_, 0, sizeof exposure_);
         uint8_t* f = tmpl_;
         std::memset(f, 0, ORDER_FRAME_LEN);
@@ -182,6 +184,11 @@ private:
         return to ? 0 : R_COLLISION;
     }
 
+    void trading_action(const uint8_t* m) {
+        const uint64_t stock = be64(m + 11);
+        for (int i = 0; i < N_SYM; i++) if (c_.watch[i] == stock) trading_[i] = m[19] == 'T';  // halted, paused, quotation only: no orders
+    }
+
     void message(const uint8_t* m, size_t ln, Sink& s) {
         const uint8_t t = m[0];
         size_t want;
@@ -193,6 +200,7 @@ private:
             case 'X': want = 23; break;
             case 'D': want = 19; break;
             case 'U': want = 35; break;
+            case 'H': if (ln == 25) trading_action(m); [[fallthrough]];
             default: k.ignored++; return;
         }
         if (ln != want) return drop(R_BAD_LEN, s);
@@ -276,7 +284,7 @@ private:
         const uint32_t bp = bv ? c_.base_px + (63 - __builtin_clzll(bm)) * TICK : 0;
         const uint32_t ap = av ? c_.base_px + __builtin_ctzll(am) * TICK : 0;
         s.on_tob(sym, bv, bp, av, ap);
-        const bool cond = c_.en && av && ap <= c_.buy_px && (!c_.sig_en || (bv && signal(sym, bm, am)));
+        const bool cond = c_.en && trading_[sym] && av && ap <= c_.buy_px && (!c_.sig_en || (bv && signal(sym, bm, am)));
         if (cond && !fired_[sym]) {
             fired_[sym] = true;  // a refused order uses up the trigger as well
             if (const uint8_t why = risk(sym, ap)) { k.rejects++; s.on_reject(sym, why); return; }
@@ -300,7 +308,7 @@ private:
     uint64_t lvl_[N_SYM][2][N_LVL];  // 64-bit: a level total never wraps
     uint32_t exposure_[N_SYM];
     uint64_t mask_[N_SYM][2];
-    bool fired_[N_SYM];
+    bool fired_[N_SYM], trading_[N_SYM];
     uint32_t cid_ = 1;
     uint64_t expected_ = 0;
     bool has_exp_ = false;
@@ -393,6 +401,7 @@ bool load(const std::string& dir, Vectors& v) {
             else if (k == "o_dport") v.cfg.o_dport = num();
             else if (k == "tif") v.cfg.tif = num();
             else if (k == "min_qty") v.cfg.min_qty = num();
+            else if (k == "trading") v.cfg.trading = num();
             else if (k == "ouch") {
                 for (int i = 0; i < 15; i++) v.cfg.ouch[i] = hexval(val[2 * i]) * 16 + hexval(val[2 * i + 1]);
             } else if (k == "session") {

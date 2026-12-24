@@ -21,6 +21,7 @@ module w2w_top (
     input  logic [511:0] cfg_watch,
     input  logic [31:0]  cfg_base_px, cfg_buy_px, cfg_qty,
     input  logic         cfg_en, cfg_sig_en,
+    input  logic [7:0]   cfg_trading,
     input  logic [3:0]   cfg_sig_edge,
     input  logic [31:0]  cfg_max_qty, cfg_max_exp, cfg_col_lo, cfg_col_hi,
     input  logic         risk_kill,
@@ -70,7 +71,7 @@ module w2w_top (
     // ---- the design
     /* verilator lint_off PINCONNECTEMPTY */
     mdp_itch_top dut (
-        .clk, .clk_core(1'b0), .rst, .cfg_md_dport, .cfg_session, .cfg_watch, .cfg_base_px, .cfg_buy_px, .cfg_qty, .cfg_en,
+        .clk, .clk_core(1'b0), .rst, .cfg_md_dport, .cfg_session, .cfg_watch, .cfg_base_px, .cfg_buy_px, .cfg_qty, .cfg_en, .cfg_trading,
         .cfg_sig_en, .cfg_sig_edge, .cfg_max_qty, .cfg_max_exp, .cfg_col_lo, .cfg_col_hi, .risk_kill, .risk_exp_clr('0),
         .cfg_dst_mac, .cfg_src_mac, .cfg_src_ip, .cfg_dst_ip, .cfg_sport, .cfg_odport, .cfg_ip_csum, .cfg_tok_prefix, .cfg_tif, .cfg_firm,
         .cfg_display, .cfg_capacity, .cfg_iso, .cfg_min_qty, .cfg_cross, .cfg_customer,
@@ -78,7 +79,7 @@ module w2w_top (
         .s_tdata(rx_d), .s_tkeep(rx_k), .s_tvalid(rx_v), .s_tlast(rx_last), .s_tuser(rx_bad && !tb_nofcs),
         .m_tdata(m_d), .m_tkeep(m_k), .m_tvalid(m_v), .m_tlast(m_l),
         .tap_tob_valid, .tap_tob_sym(), .tap_tob_bid_vld(), .tap_tob_bid_px(), .tap_tob_ask_vld(), .tap_tob_ask_px(),
-        .tap_drop_valid, .tap_drop_reason(), .tap_rej_valid, .tap_rej_sym(), .tap_rej_reason(),
+        .tap_drop_valid, .tap_drop_reason(), .tap_rej_valid, .tap_rej_sym(), .tap_rej_reason(), .tap_trading(),
         .lat_valid, .lat_value, .lat_last(), .lat_min(), .lat_max(), .lat_sum(), .lat_cnt(),
         .hist_rd_en(1'b0), .hist_rd_bin('0), .hist_rd_valid(), .hist_rd_cnt(),
         .cnt_frm_good, .cnt_frm_bad, .cnt_fcs, .cnt_hb(), .cnt_eos(), .cnt_gap(), .cnt_dup(), .cnt_trunc, .cnt_msg, .cnt_ign(), .cnt_drop, .cnt_ord,

@@ -3,7 +3,7 @@
 // Takes one framed ITCH message (first 36 bytes, network order, byte 0 at the
 // top; see mdp_itch_frame) and applies the rules in docs/ITCH50.md exactly as
 // model/itch50.py does:
-//   A/F add, E/C/X reduce, D delete, U replace, every other type is "ignored".
+//   A/F add, E/C/X reduce, D delete, U replace; H says whether a stock trades; every other type has no effect.
 //
 // Data structures
 //   ord_mem : order table, 2^ORD_AW sets of 2^WAY_W orders.  The set is ref[ORD_AW-1:0]; an order may rest in any place (way) of
@@ -17,6 +17,7 @@
 //
 // Trigger: best ask <= cfg_buy_px, and with cfg_sig_en also "the ask is within
 // cfg_sig_edge/16 tick of the size-weighted microprice" (exact, no divider).
+// While a stock is halted, paused or only quoted, the condition is false, whatever its book says.
 // A trigger then has to pass the pre-trade risk gate (order size, price collar, open
 // exposure per symbol, kill switch) in the same cycle, or it is reported on rej_*.
 // Prices live in a window of N_LVL ticks (TICK price units each) from cfg_base_px.
@@ -69,6 +70,7 @@ module mdp_itch_book #(
     input  logic [31:0]  cfg_buy_px,
     input  logic [31:0]  cfg_qty,
     input  logic         cfg_en,
+    input  logic [(1<<SYM_W)-1:0] cfg_trading,   // taken over while rst is high: stock i trades already.  0: not before the feed says so
     input  logic         cfg_sig_en,    // 1: the microprice condition must hold as well
     input  logic [3:0]   cfg_sig_edge,  // largest (best ask - microprice), in 1/16 tick; 0 never fires
     input  logic [31:0]  cfg_max_qty,   // risk: largest order size (an order of 0 shares is always refused)
@@ -92,6 +94,7 @@ module mdp_itch_book #(
     output logic         rej_valid,
     output logic [15:0]  rej_sym,
     output logic [3:0]   rej_reason,
+    output logic [(1<<SYM_W)-1:0] trading,       // what the last Trading Action message said about each stock
     // message dropped / ignored (one-cycle pulses)
     output logic         drop_valid,
     output logic [3:0]   drop_reason,
@@ -285,6 +288,26 @@ module mdp_itch_book #(
     always_comb begin
         idx_c = '0;
         for (int i = N_SYM-1; i >= 0; i--) if (hit_c[i]) idx_c = SYM_W'(i);   // lowest index wins
+    end
+
+    // Trading Action (H, 25 bytes): the stock is in bytes 11..18, where the other types have their reference, so it is in k_ref; the new state is byte
+    // 19.  Only "T" is trading.  Halted, paused, quotation only and whatever else may come are not.  Compared in DX, 3 bits per LUT as above, and
+    // written at the end of RD.  The step behind it reads the bit in RD, one cycle later, the one in front has read it one cycle earlier: every
+    // message meets the state that is right for its place in the feed, and nothing has to be forwarded or to wait.
+    logic       ta_v, ta_t;
+    always_ff @(posedge clk) begin
+        ta_v <= dx_v && r_type == 8'h48 && raw_len == 16'd25;
+        ta_t <= r_side == 8'h54;
+    end
+    for (genvar i = 0; i < N_SYM; i++) begin : g_ta
+        wire  [65:0] diff = {2'b00, k_ref ^ cfg_watch[64*i +: 64]};
+        logic [21:0] eq;
+        for (genvar k = 0; k < 22; k++) begin : g_eq
+            always_ff @(posedge clk) eq[k] <= (diff[3*k +: 3] == 3'd0);
+        end
+        always_ff @(posedge clk)
+            if (rst)                trading[i] <= cfg_trading[i];
+            else if (ta_v && (&eq)) trading[i] <= ta_t;
     end
 
     wire [31:0] shs_c = (is_a || is_f) ? r_shs_a : (is_u ? r_shs_u : r_shs_r);
@@ -959,9 +982,11 @@ module mdp_itch_book #(
         return ((a & b) | (a & c) | (b & c)) << 1;
     endfunction
     logic       en_q, sig_en_q;
+    logic       w_on;                                      // the stock in WR trades, and orders are enabled
     logic [3:0] edge_q, edge_m1_q;
     always_ff @(posedge clk) begin
         en_q      <= cfg_en;
+        w_on      <= en_q && trading[a_sym];
         sig_en_q  <= cfg_sig_en;
         edge_q    <= cfg_sig_edge;
         edge_m1_q <= cfg_sig_edge - 4'd1;
@@ -992,7 +1017,7 @@ module mdp_itch_book #(
     wire sig_usable = n_bid_vld && (n_spr[LVL_W:5] == '0) && (n_spr[4:0] != 5'd0) &&
                       (n_bid_sz[LQ_W-1:SIG_QW] == '0) && (n_ask_sz[LQ_W-1:SIG_QW] == '0);
     // The sign of Z is the last thing to arrive, so the trigger condition is kept as  c_px | (c_sig & sign).
-    wire px_ok      = en_q && n_ask_vld && thr_mask[n_ask_lvl];
+    wire px_ok      = w_on && n_ask_vld && thr_mask[n_ask_lvl];
     wire c_px       = px_ok && !sig_en_q;                  // price-only mode
     wire c_sig      = px_ok &&  sig_en_q && sig_usable;    // the microprice decides
     wire z_neg      = z_sum[ZW-1];
@@ -1026,7 +1051,8 @@ module mdp_itch_book #(
 
     // ------------------------------------------------------------------ fire decision
     // fired[s] = the condition was true after the last update of s, so an order needs a false -> true change.  It is set
-    // also when the risk gate refuses the order: a blocked trigger must not fire later.
+    // also when the risk gate refuses the order: a blocked trigger must not fire later.  An update during a halt clears it, so the first one after
+    // the halt can fire.
     // Everything except z_neg is combined first and kept that way: one LUT between the sign and each register (run 08
     // had four in series, -0.423 ns at 250 MHz).
     logic [N_SYM-1:0] fired;
@@ -1140,6 +1166,21 @@ module mdp_itch_book #(
         if (!rst && ord_rd_en && ($realtime - ck_t_addr) < 1000.0) $fatal(1, "mdp_itch_book: order table enabled while its address changes");
 `endif
 `ifndef SYNTHESIS
+    // No order, sent or refused, for a stock that does not trade.  The state is kept a second time, with a plain compare and one cycle later, when the
+    // step behind the message is in WR: an order that is reported now was decided one cycle ago.
+    logic [1:0]       ck_ta;
+    logic [71:0]      ck_ta1, ck_ta2;
+    logic [N_SYM-1:0] ck_trading;
+    always_ff @(posedge clk) begin
+        ck_ta  <= {ck_ta[0], !rst && dx_v && !dx_ph && r_type == "H" && raw_len == 16'd25};
+        ck_ta1 <= raw[199:128];
+        ck_ta2 <= ck_ta1;
+        for (int i = 0; i < N_SYM; i++)
+            if (rst) ck_trading[i] <= cfg_trading[i];
+            else if (ck_ta[1] && ck_ta2[71:8] == cfg_watch[64*i +: 64]) ck_trading[i] <= (ck_ta2[7:0] == "T");
+        if (!rst && ((ord_valid && !ck_trading[ord_sym[SYM_W-1:0]]) || (rej_valid && !ck_trading[rej_sym[SYM_W-1:0]])))
+            $fatal(1, "mdp_itch_book: an order for a stock that does not trade");
+    end
     // Applied or reported as dropped, never neither, and both only for a replace whose old order goes alone.
     always_ff @(posedge clk) if (!rst && a_v && !a_ph && !t_ign)
         if (a_ok !== (len_ok && (!dec_drop || (t_rep && e_hit)))) $fatal(1, "mdp_itch_book: what is done and what is reported disagree");

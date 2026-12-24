@@ -4,8 +4,8 @@ The wire cannot do this (the shortest message block is 14 bytes, 1.75 beats), so
 dependent messages in neighbouring slots for long.  Here the input is driven directly, from very few orders, levels and
 symbols, so that nearly every message depends on the ones just in front of it.
 
-Checked against model/itch50.py: top of book, drop reasons, risk rejects and orders, each in its exact cycle:
-  accept + 3 for a drop / ignored message, + 4 for an update, + 5 for a replace.  A replace whose new order cannot be stored is both:
+Checked against model/itch50.py: top of book, drop reasons, risk rejects, orders and which stocks trade, each in its exact cycle:
+  accept + 3 for a drop / ignored message or a change of the trading state, + 4 for an update, + 5 for a replace.  A replace whose new order cannot be stored is both:
   the drop at + 3, and the update without the old order at + 4.  A message is accepted in every cycle except the one after a
   replace.  Any stall anywhere fails the test.
 """
@@ -21,6 +21,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import itch50 as I  # noqa: E402
 
 S, B = I.SIDE_S, I.SIDE_B
+
+
+def trading_bits(model):
+    return sum(t << i for i, t in enumerate(model.trading))
 
 
 def two_slots(m):
@@ -103,6 +107,7 @@ class Bench:
         d.cfg_buy_px.value = cfg.buy_px
         d.cfg_qty.value = cfg.qty
         d.cfg_en.value = cfg.en
+        d.cfg_trading.value = cfg.trading
         d.cfg_sig_en.value = cfg.sig_en
         d.cfg_sig_edge.value = cfg.sig_edge
         d.cfg_max_qty.value = cfg.max_qty
@@ -128,6 +133,7 @@ class Bench:
         """Drive the messages, compare every result pulse with the model in value and cycle.  Returns the slots used."""
         d, m, cfg = self.d, self.model, self.cfg
         want = {}                                         # cycle -> list of expected events
+        trades, says = trading_bits(m), {}                # the trading state now, and cycle -> the state from then on
         cyc, k, first, last = 0, 0, None, None
         gaps, blocked = 0, 0
         presented = False
@@ -149,12 +155,15 @@ class Bench:
                 got.append(("ord", int(d.ord_sym.value), int(d.ord_lvl.value), int(d.ord_qty.value), int(d.ord_ts.value)))
             exp = want.pop(cyc, [])
             assert sorted(got) == sorted(exp), f"cycle {cyc}, around message {k}: rtl={got} model={exp}"
+            trades = says.pop(cyc, trades)
+            assert int(d.trading.value) == trades, f"cycle {cyc}, around message {k}: trading, rtl={int(d.trading.value):02x} model={trades:02x}"
             for name, hit in cover(d).items():
                 COVER[name] = COVER.get(name, 0) + bool(hit)
             # ---- was the message accepted?
             if presented:
                 if int(d.in_ready.value):
                     self._expect(want, msgs[k], k, cyc)
+                    says[cyc + 3] = trading_bits(m)
                     first = cyc if first is None else first
                     last = cyc
                     k += 1
@@ -204,15 +213,19 @@ class Bench:
             ev(cyc + 3, ("ign",))
 
 
-def hot_traffic(rng, cfg, n, sets=2, levels=8, syms=2, base=20, crossed=True, deep=False):
+def hot_traffic(rng, cfg, n, sets=2, levels=8, syms=2, base=20, crossed=True, deep=False, halts=0.0):
     """Messages that depend on each other: few sets of the order table (eight references for four places, two pairs with the same key), few
     levels and sizes, few symbols, and a bias towards the order that was used last and towards the best level.  crossed=False keeps bids below asks, so
-    that the spread and the microprice signal mean something.  deep=True weakens both biases, so that many levels fill up."""
+    that the spread and the microprice signal mean something.  deep=True weakens both biases, so that many levels fill up.  halts: the share of Trading Actions."""
     gm = I.Model(cfg)
     out, prev = [], 1
     refs = [s + k * I.N_SET + t * I.N_KEY for s in range(1, sets + 1) for k, t in ((0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (5, 0), (0, 5), (3, 1))]
     px = lambda l: cfg.base_px + l * cfg.tick
     while len(out) < n:
+        if halts and rng.random() < halts:
+            out.append(I.gen_halt(rng, cfg, gm.trading, syms=syms))
+            gm._message(out[-1])
+            continue
         live = list(gm.tbl.values())
         r = rng.random()
         ref = prev if r < (0.15 if deep else 0.45) else (rng.choice(live)[0] if live and r < (0.3 if deep else 0.8) else rng.choice(refs))
@@ -381,6 +394,144 @@ async def test_set_of_four(dut):
     assert [(t.ask_px - cfg.base_px) // cfg.tick if t.ask_vld else None for t in m.tobs] == asks
     assert m.drops == drops and [(I.be(f[70:74]) - cfg.base_px) // cfg.tick for f in m.orders_tx] == orders and not m.tbl
     dut._log.info(f"{n} sets filled up, one order each let in when another one left; {len(orders)} orders sent as by hand")
+
+
+@cocotb.test()
+async def test_trading_halt(dut):
+    """No order while a stock is halted, paused or only quoted (docs/AUDIT.md, finding 9: the design did not look at these messages, so it sent orders that
+    the exchange refuses, and each of them had used up the trigger when trading went on).  One Trading Action at every distance from 1 to 4 messages in
+    front of and behind every message that can make an order, for every state before and after.  Expected results by hand."""
+    b = Bench(dut)
+    cfg = I.Cfg(buy_px=1_500_000 + 32 * 100)                                # buy when the best ask is at level 32 or below
+    await b.start(cfg)
+    px = lambda l: cfg.base_px + l * cfg.tick
+    skip, one, two = I.pack_other(ord("S")), cfg.watch[1], cfg.watch[I.N_SYM - 1]
+    # messages before it, and the one that takes the best ask to level 30
+    first = {"add": ([], I.pack_add(1, S, 10, one, px(30))),
+             "replace, dear to cheap": ([I.pack_add(2, S, 10, one, px(50))], I.pack_replace(2, 1, 10, px(30))),
+             "replace, cheap to cheap": ([I.pack_add(2, S, 10, one, px(29))], I.pack_replace(2, 1, 10, px(30)))}
+    n = orders = 0
+    for t0 in (False, True):
+        for t1 in b"THPQ":
+            for what, (before, m) in first.items():
+                for stock in (one, two):
+                    for at in (-4, -3, -2, -1, 1, 2, 3, 4):                 # where the Trading Action is, seen from the message
+                        row = [skip] * 9
+                        row[4], row[4 + at] = m, I.pack_trading_action(stock, bytes([t1]))
+                        done = len(b.model.orders_tx)
+                        await b.run([I.pack_trading_action(one, b"T" if t0 else b"H"), I.pack_trading_action(two, b"T")] + before + [skip] * 4 + row)
+                        now = t1 == ord("T") if stock == one and at < 0 else t0             # does the stock trade when the message has its turn?
+                        if t0 and before and "cheap to cheap" in what:
+                            due = [29]                                      # the order has left with the message before, and the condition stays true
+                        else:
+                            due = [30] if now else []
+                        if not now:
+                            due.append(30)                                  # held back, and due with the first message after the halt, though it changes no price
+                        await b.run([I.pack_trading_action(one, b"T"), I.pack_add(9, B, 5, one, px(3))])
+                        sent = [(I.be(f[70:74]) - cfg.base_px) // cfg.tick for f in b.model.orders_tx[done:]]
+                        assert sent == due, f"{what}, {'trading' if t0 else 'halted'}, then {chr(t1)} for {stock} at {at}: sent {sent}, due {due}"
+                        await b.run([I.pack_delete(1), I.pack_delete(9)])
+                        assert not b.model.tbl
+                        n, orders = n + 1, orders + len(due)
+    dut._log.info(f"{n} cases, {orders} orders sent as by hand")
+
+
+@cocotb.test()
+async def test_trading_action_fields(dut):
+    """Only a message of type H, 25 bytes long, with the exact name of a watched stock says anything, and only "T" means trading: all 256 states, every
+    single wrong bit in the name of every stock, all types, all lengths from 11 to 36, and the state that the reset takes over.  By hand: `trades`."""
+    b = Bench(dut)
+    rng = random.Random(8)
+    full = I.N_SYM_ALL
+    for start in [0, full, full // 3, full - full // 3] + [rng.getrandbits(I.N_SYM) for _ in range(2)]:                                  # (a third: every second one)
+        cfg = I.Cfg(trading=start)
+        await b.start(cfg)
+        assert int(dut.trading.value) == start
+        # an order for exactly the stocks that trade
+        await b.run([I.pack_add(100 + i, S, 5, w, cfg.base_px) for i, w in enumerate(cfg.watch)])
+        assert [cfg.watch.index(f[62:70]) for f in b.model.orders_tx] == [i for i in range(I.N_SYM) if start >> i & 1]
+    cfg = I.Cfg(trading=0)
+    await b.start(cfg)
+    trades = [False] * I.N_SYM
+
+    async def tell(msgs, want):
+        await b.run(msgs)
+        assert int(dut.trading.value) == sum(t << i for i, t in enumerate(want)) and b.model.trading == want, f"{msgs[0].hex()}: rtl {int(dut.trading.value):02x}, by hand {want}"
+
+    for state in rng.sample(range(256), 256):                               # from trading and from halted
+        i, go = rng.randrange(I.N_SYM), I.pack_trading_action
+        for before in b"TH":
+            await b.run([go(cfg.watch[i], bytes([before]))])
+            trades[i] = state == ord("T")
+            await tell([go(cfg.watch[i], bytes([state]), rng.randbytes(4), rng.getrandbits(48), rng.getrandbits(16))], trades)
+    for before in (True, False):
+        trades = [before] * I.N_SYM
+        await tell([I.pack_trading_action(w, b"T" if before else b"P") for w in cfg.watch], trades)
+        other = b"H" if before else b"T"                                    # everything below would change the state if it counted
+        near = []
+        for w in cfg.watch:
+            near += [I.pack_trading_action((I.be(w) ^ 1 << bit).to_bytes(8, "big"), other) for bit in range(64)]
+        m = I.pack_trading_action(cfg.watch[2], other)
+        types = [bytes([t]) + m[1:] for t in range(256) if t != ord("H")]
+        lengths = [(m + bytes(20))[:n] for n in range(11, 37) if n != 25]
+        for part in (near, types, lengths):
+            for k in range(0, len(part), 64):
+                await tell(part[k:k + 64], trades)
+        b.model.drops.clear()
+    # a reset right behind the message: what the input register still holds must not count again
+    for start, state in ((full, b"H"), (0, b"T")):
+        await b.start(I.Cfg(trading=full - start))
+        await tell([I.pack_trading_action(w, state) for w in cfg.watch[:-1]] + [I.pack_trading_action(cfg.watch[-1], state)], [state == b"T"] * I.N_SYM)
+        await b.start(I.Cfg(trading=start))
+        await tell([I.pack_other(ord("S"))], [start == full] * I.N_SYM)
+    # one message per cycle, for one stock after the other and for one stock many times
+    msgs, trades = [], [True] * I.N_SYM
+    await b.run([I.pack_trading_action(w, b"T") for w in cfg.watch])
+    for _ in range(400):
+        i, t = rng.randrange(I.N_SYM), rng.random() < 0.5
+        msgs.append(I.pack_trading_action(cfg.watch[i], b"T" if t else b"H"))
+        trades[i] = t
+    await tell(msgs, trades)
+    # one name on two places of the watchlist: orders go to the first one, the state is that of both
+    cfg = I.Cfg(watch=[b"SAME    "] * I.N_SYM)
+    await b.start(cfg)
+    await tell([I.pack_trading_action(b"SAME    ", b"H")], [False] * I.N_SYM)
+
+
+@cocotb.test()
+async def test_halts_random(dut):
+    """Dependent messages in every slot with Trading Actions among them, few and many, with and without gaps.  Every distance between a Trading Action and an
+    order, or a condition that would have been an order without the halt, has to occur."""
+    b = Bench(dut)
+    near = {}
+    for seed in SEEDS:
+        for part in range(4):
+            rng = random.Random(seed * 100 + part)
+            cfg = I.Cfg(sig_en=part % 2, sig_edge=rng.randint(8, 15), buy_px=1_500_000 + rng.randint(20, 30) * 100, max_exp=rng.choice((4000, 0xFFFFFFFF)),
+                        trading=rng.getrandbits(I.N_SYM))
+            await b.start(cfg)
+            msgs = hot_traffic(rng, cfg, N_MSG // 4, sets=(1, 6, 2, 10)[part], levels=(3, 20, 8, 30)[part], syms=(1, 2)[seed % 2], crossed=part % 2 == 0,
+                               halts=(0.02, 0.1, 0.3, 0.5)[(part + seed) % 4])
+            idle = (0.0, 0.0, 0.2, 0.0)[(part + 2 * seed) % 4]
+            await b.run(msgs, idle, rng)
+            # by stock: the messages that made an order, and those after which only the halt prevented one
+            m, sent, held = I.Model(cfg), {}, {}
+            for k, x in enumerate(msgs):
+                n = len(m.tobs), len(m.orders_tx)
+                m._message(x)
+                if len(m.tobs) > n[0]:
+                    t = m.tobs[-1]
+                    if len(m.orders_tx) > n[1]:
+                        sent[k] = cfg.watch[t.sym]
+                    elif t.ask_vld and t.ask_px <= cfg.buy_px and not m.trading[t.sym]:
+                        held[k] = cfg.watch[t.sym]
+            for k, x in enumerate(msgs):
+                if not idle and x[0] == ord("H") and len(x) == 25:
+                    for name, at in (("order", sent), ("held back", held)):
+                        for d in (-3, -2, -1, 1, 2, 3):
+                            near[name, d] = near.get((name, d), 0) + (at.get(k + d) == x[11:19])
+    dut._log.info(f"messages at a distance from a Trading Action for the same stock: {near}")
+    assert all(v >= 5 * len(SEEDS) for v in near.values()) and len(near) == 12, near
 
 
 @cocotb.test()

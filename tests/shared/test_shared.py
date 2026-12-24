@@ -61,8 +61,10 @@ def test_random_traffic_agrees():
     cases = []
     for seed in range(96):
         rng = random.Random(seed)
-        cfg = I.Cfg(sig_en=seed & 1, sig_edge=rng.randint(0, 15), qty=rng.choice((100, 100, 1, 0)), max_exp=rng.choice((0xFFFFFFFF, 1000)))
-        cases.append((cfg, (I.gen_quotes if seed % 4 == 3 else I.gen_traffic)(rng, cfg, 150)))
+        halts = (0, 0.02, 0.2)[seed % 3]
+        cfg = I.Cfg(sig_en=seed & 1, sig_edge=rng.randint(0, 15), qty=rng.choice((100, 100, 1, 0)), max_exp=rng.choice((0xFFFFFFFF, 1000)),
+                    trading=rng.getrandbits(I.N_SYM) if halts else I.N_SYM_ALL)
+        cases.append((cfg, (I.gen_quotes if seed % 4 == 3 else I.gen_traffic)(rng, cfg, 150, halts=halts)))
     res = run(cases)
     assert not [i for i, r in enumerate(res) if not r["rtl"] == r["cpp"] == r["model"]]
     assert sum(r["rtl"].n["orders"] for r in res) > 1000
@@ -127,19 +129,48 @@ def test_bug_model_sequence_number_beyond_64_bits():
 
 
 # ------------------------------------------------------------------ messages
-@bug(9, "orders are sent for a stock whose trading is halted")
+@pytest.mark.parametrize("state", (b"H", b"P", b"Q"))
 @pytest.mark.parametrize("microprice", (0, 1))
-def test_bug_order_during_a_halt(microprice):
+def test_no_order_during_a_halt(microprice, state):
     sent = lambda *halt: same([frame(1, trading_action(b"T"), sell(1, 30), buy(9, 19, shs=5000)), frame(4, *halt), frame(5, sell(2, 20))], I.Cfg(sig_en=microprice)).n["orders"]
-    control(sent(SYSTEM) == 1)
-    assert sent(trading_action(b"H", reason=b"T1  ")) == 0           # OUCH 4.2: rejected with reason H
+    assert sent(SYSTEM) == 1
+    assert sent(trading_action(state, reason=b"T1  ")) == 0          # until 2026-12-24 an order left; OUCH 4.2: rejected with reason H
+    assert sent(trading_action(state, stock=IBM)) == sent(trading_action(state, stock=I.STOCKS[1])) == 1
 
 
-@bug(9, "the order sent during a halt has used up the trigger")
-def test_bug_no_order_after_a_halt():
-    after = lambda m: same([frame(1, trading_action(b"T"), sell(1, 30)), frame(3, trading_action(b"P")), frame(4, m), frame(5, trading_action(b"T")), frame(6, sell(3, 19))]).orders()[-1:]
-    control(after(SYSTEM) == [(AAPL, 100, px(19))])
-    assert after(sell(2, 20)) == [(AAPL, 100, px(19))]               # trading again, and the best ask is far below the threshold
+def test_first_order_after_a_halt():
+    after = lambda m: same([frame(1, trading_action(b"T"), sell(1, 30)), frame(3, trading_action(b"P")), frame(4, m), frame(5, trading_action(b"T")), frame(6, sell(3, 19))]).orders()
+    assert after(SYSTEM) == after(sell(2, 20)) == [(AAPL, 100, px(19))]                             # until 2026-12-24 the order sent in the halt had used up the trigger
+
+
+def test_what_counts_as_a_halt():
+    """Whether the stock trades after one message, read from whether the next offer is bought.  From trading and from halted: every state byte, every name that
+    differs in one bit, wrong lengths, other types."""
+    everyone, cases = I.N_SYM_ALL, []                                # (message, trading before, trading after)
+    for t in range(256):
+        cases += [(trading_action(bytes([t])), before, t == ord("T")) for before in (0, 1)]
+    for before, state in ((0, b"T"), (1, b"H")):
+        m = trading_action(state)
+        others = [trading_action(state, stock=(I.be(AAPL) ^ 1 << bit).to_bytes(8, "big")) for bit in range(64)] + [m[:n] for n in range(12, 25)] + [m + bytes(n) for n in range(1, 8)]
+        cases += [(x, before, before) for x in others + [bytes([t]) + m[1:] for t in range(256) if t != ord("H")]]
+    res = run([(I.Cfg(trading=everyone * before), [frame(1, m), frame(2, sell(1, 20))]) for m, before, _ in cases])
+    assert not [(m.hex(), before, after) for (m, before, after), r in zip(cases, res) if not (r["rtl"] == r["cpp"] == r["model"] and r["rtl"].n["orders"] == after)]
+
+
+def test_state_after_a_reset():
+    frames = [frame(1, sell(1, 20)), frame(2, buy(9, 3)), frame(3, trading_action(b"T")), frame(4, buy(8, 2))]
+    assert same(frames[:2], I.Cfg(trading=0)).n["orders"] == 0       # the feed has not said yet that the stock trades
+    assert same(frames, I.Cfg(trading=0)).orders() == same(frames).orders() == [(AAPL, 100, px(20))]
+
+
+def test_limit_a_lost_halt_is_not_noticed():
+    r = same([frame(1, sell(1, 30)), frame(3, sell(2, 20))])         # packet 2 said that trading is halted
+    assert r.n["gaps"] == 1 and r.n["orders"] == 1                   # right: no order while a gap is open
+
+
+def test_limit_no_order_on_the_end_of_a_halt():
+    r = same([frame(1, trading_action(b"P"), sell(1, 20), trading_action(b"T"))])
+    assert r.n["orders"] == 0 and r.best() == (None, px(20))         # only with the next message about the stock, although the offer is there
 
 
 def test_limit_longer_message_is_dropped():
