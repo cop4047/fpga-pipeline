@@ -351,6 +351,33 @@ async def test_level_total_width(dut):
 
 
 @cocotb.test()
+async def test_price_single_bit(dut):
+    """The price compare is split into pieces: the price of a level with any ONE of its 32 bits flipped must be refused, unless that is
+    the price of another level.  Adds and replaces, all levels, base prices on both sides of a carry out of the low bits."""
+    b = Bench(dut)
+    rng = random.Random(11)
+    refused = taken = 0
+    for base in (1_500_000, 8192 * 183 + 8191, rng.randrange(10**8)):
+        cfg = I.Cfg(base_px=base)
+        await b.start(cfg)
+        w = cfg.watch[1]
+        ref, msgs = 10, [I.pack_add(1, B, 5, w, base)]                           # order 1 is the one the replaces aim at
+        for lvl in range(64):
+            for bit in range(32):
+                p = (base + lvl * cfg.tick) ^ (1 << bit)
+                ok = p >= base and p < base + 64 * cfg.tick and (p - base) % cfg.tick == 0
+                refused, taken = refused + (not ok), taken + ok
+                if ok or rng.random() < 0.7:
+                    msgs += [I.pack_add(ref, rng.choice((S, B)), 5, w, p)] + ([I.pack_delete(ref)] if ok else [])
+                else:
+                    msgs.append(I.pack_replace(1, ref, 5, p))
+                ref = ref + 1 if ref < I.N_ORD - 1 else 10
+        await b.run(msgs)
+        assert len(b.model.tbl) == 1
+    assert refused > 5000 and taken < refused // 10
+
+
+@cocotb.test()
 async def test_exposure_back_to_back(dut):
     """A symbol that fires in every second cycle hits its exposure limit at exactly the right order."""
     b = Bench(dut)

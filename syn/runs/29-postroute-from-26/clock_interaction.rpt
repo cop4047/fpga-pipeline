@@ -1,0 +1,26 @@
+Copyright 1986-2022 Xilinx, Inc. All Rights Reserved. Copyright 2022-2026 Advanced Micro Devices, Inc. All Rights Reserved.
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------
+| Tool Version : Vivado v.2026.1 (win64) Build 6511674 Tue Jun 16 11:02:23 MDT 2026
+| Date         : Wed Dec 23 23:46:16 2026
+| Host         : A-Laptop running 64-bit major release  (build 9200)
+| Command      : report_clock_interaction -file C:/Users/alros/Documents/Projects/FPGA-Project/fpga-pipeline/syn/runs/29-postroute-from-26/clock_interaction.rpt
+| Design       : mdp_itch_top
+| Device       : 7k70t-fbg676
+| Speed File   : -2  PRODUCTION 1.12 2017-02-17
+| Design State : Routed
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+Clock Interaction Report
+
+Clock Interaction Table
+-----------------------
+
+                            WNS                            TNS Failing  TNS Total    WNS Path         Clock-Pair           Inter-Clock              
+From Clock    To Clock      Clock Edges  WNS(ns)  TNS(ns)    Endpoints    Endpoints  Requirement(ns)  Classification       Constraints              
+------------  ------------  -----------  -------  -------  -----------  -----------  ---------------  -------------------  -----------------------  
+clk           clk           rise - rise     0.03     0.00            0         8248             6.40  Clean                Timed                    
+clk           clk_core      rise - rise     0.71     0.00            0          896             4.00  Ignored              Max Delay Datapath Only  
+clk_core      clk           rise - rise     2.95     0.00            0          122             4.00  Ignored              Max Delay Datapath Only  
+clk_core      clk_core      rise - rise     0.00     0.00            0        36350             4.00  Clean                Timed                    
+
+

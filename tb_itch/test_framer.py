@@ -431,3 +431,29 @@ async def test_cut_in_last_beat(dut):
     await env.drain()
     env.check(model)
     assert model.st["trunc"] == 8 * 8 * 9 == model.st["msgs"] and same_beat > 200
+
+
+@cocotb.test()
+async def test_runt_block(dut):
+    """A block shorter than 12 bytes ends the packet.  Good blocks behind it, up to the end of the frame, must not come out, and the
+    next frame must be read normally: every runt length, in every start lane, first in the packet or not, with 0 to 5 blocks behind."""
+    env = Env(dut)
+    await env.start()
+    cfg = env.cfg
+    rng = random.Random(9)
+    model = I.Model(cfg)
+    n = behind_total = 0
+    blk = lambda ln: bytes(rng.choice((0, 0, 12, 19, 36, rng.randrange(256))) for _ in range(ln))   # bytes that also look like lengths
+    for runt in range(12):
+        for lead in (0, *range(12, 20)):                           # 0: the runt is the first block
+            for behind in (0, 1, rng.randint(2, 5)):
+                msgs = ([blk(lead)] if lead else []) + [blk(runt)] + [blk(rng.randint(12, 40)) for _ in range(behind)]
+                for ms in (msgs, [blk(rng.randint(12, 40)) for _ in range(3)]):
+                    f = I.build_frame(ms, cfg, int(model.expected or 1))
+                    model.process_frame(f)
+                    await env.send_frame(f, rng, gap_choices=(0, 0, 1))
+                n += 1
+                behind_total += behind
+    await env.drain()
+    env.check(model)
+    assert model.st["trunc"] == n and model.st["msgs"] == 3 * n + n * 8 // 9 and behind_total > n

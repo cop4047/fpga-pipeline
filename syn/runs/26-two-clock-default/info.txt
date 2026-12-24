@@ -1,0 +1,5 @@
+run:        26-two-clock-default
+date:       2026-12-23 21:57
+git commit: 958001a   (rtl: clean)
+top:        mdp_itch_top   ASYNC_CORE=1   part=xc7k70tfbg676-2   period=6.4 ns   core_period=4.0 ns
+flow:       effort=normal place=Explore margin=0.100 ns (place and margin only used with effort=high)

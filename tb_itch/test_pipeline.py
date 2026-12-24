@@ -819,6 +819,9 @@ async def test_microprice_boundary(dut):
             vec.append((sp, a, b))
         big = lim - 1 - 5
         vec += [(1, 5, big), (1, 5, big + 1), (1, 5, big - 1), (1, 5, 1 << 31), (1, 5, 1 << 24), (1, 1 << 24, 5),
+                # the RTL keeps the total modulo 2^24: sizes whose low bits alone would fire, and sums of two legal sizes that wrap
+                (1, 5, (1 << 24) + 4000), (1, 5, (1 << 25) + 4000), (1, (1 << 24) + 5, 4000), (1, (1 << 31) + 5, 4000),
+                (1, 5, lim - 1), (1, lim - 1, lim - 1), (1, lim - 1, 1), (1, lim // 2, lim // 2), (1, lim // 2, lim // 2 - 1),
                 (32, 1, 4000), (33, 1, 4000), (48, 1, 100000), (62, 1, 100000), (31, 1, 4000),
                 (0, 1, 4000), (-1, 1, 4000), (-31, 1, 4000), (-32, 1, 4000), (-33, 1, 4000), (-62, 1, 4000), (1, 3, 0)]
         msgs = []
@@ -1040,7 +1043,8 @@ async def test_ouch_fields(dut):
 @cocotb.test()
 async def test_order_queue(dut):
     """Orders decided while a frame is on the wire: back-to-back frames without an idle beat, and, when one symbol fires
-    every 7.4 cycles (an Add and a Delete at line rate) for long enough, an overflow that is counted while every frame that leaves is still whole."""
+    every 7.4 cycles (an Add and a Delete at line rate), nothing lost in 120 orders; 400 overflow the FIFO, which is counted while every frame
+    that leaves is still whole."""
     env = Env(dut)
     await env.start()
     cfg = env.cfg
@@ -1054,18 +1058,125 @@ async def test_order_queue(dut):
         env.check()
         t = [round((b - a) / PERIOD_PS) for a, b in zip(env.order_first_t, env.order_first_t[1:])]
         assert len(t) == 3 and all(x >= FRAME_BEATS for x in t) and t[1:] == [FRAME_BEATS] * 2, t
-    await env.start(cfg)
-    n, seq = 120, 1
-    for k in range(0, n, 20):
-        ms = [m for r in range(k + 1, k + 21) for m in (add(r, I.SIDE_S, 10, 0, 5, cfg), I.pack_delete(r))]
-        await env.send_frame(I.build_frame(ms, cfg, seq), flow_ctl=False)
-        seq += len(ms)
-    await env.drain()
-    ovf, sent = int(dut.cnt_ovf.value), len(env.orders)
-    dut._log.info(f"{n} orders decided at 1 per 7.4 cycles: {sent} sent, {ovf} counted as overflow")
-    assert int(dut.cnt_ord.value) == n == sent + ovf and ovf > 0
-    assert int(dut.lat_cnt.value) == sent
-    assert [parse_ouch(o)["token"][6:] for o in env.orders] == [b"%08X" % (i + 1) for i in range(sent)]
+    for n in (120, 400):                                  # the first lost 35 orders while the FIFO had 8 places
+        await env.start(cfg)
+        seq = 1
+        for k in range(0, n, 20):
+            ms = [m for r in range(k + 1, k + 21) for m in (add(r, I.SIDE_S, 10, 0, 5, cfg), I.pack_delete(r))]
+            await env.send_frame(I.build_frame(ms, cfg, seq), flow_ctl=False)
+            seq += len(ms)
+        await env.drain()
+        ovf, sent = int(dut.cnt_ovf.value), len(env.orders)
+        dut._log.info(f"{n} orders decided at 1 per 7.4 cycles: {sent} sent, {ovf} counted as overflow")
+        assert int(dut.cnt_ord.value) == n == sent + ovf and (ovf > 0) == (n > 120)
+        assert int(dut.lat_cnt.value) == sent
+        assert [parse_ouch(o)["token"][6:] for o in env.orders] == [b"%08X" % (i + 1) for i in range(sent)]
+        if not ovf:
+            env.check()
+
+
+def fastest_orders(cfg, n):
+    """The shortest traffic that makes orders: (messages that prepare the book, burst in which n orders fire).
+    Every symbol has bid size = ask size - 1 at a spread of one tick (signal off at edge 8).  Deleting an ask makes them equal and
+    fires, deleting a bid turns the signal off again: 42 bytes per order, and the first order of each symbol costs 21."""
+    per = -(-n // I.N_SYM)
+    ref, asks, bids = 1, {}, {}
+    prep = []
+    for side, book, k, lvl in ((I.SIDE_S, asks, per + 1, 21), (I.SIDE_B, bids, per, 20)):      # asks first: nothing fires
+        for s in range(I.N_SYM):
+            book[s] = list(range(ref, ref + k))
+            prep += [add(r, side, 1, s, lvl, cfg) for r in book[s]]
+            ref += k
+    burst = [I.pack_delete(asks[s].pop()) for s in range(I.N_SYM)]
+    for i in range(n - I.N_SYM):
+        s = i % I.N_SYM
+        burst += [I.pack_delete(bids[s].pop()), I.pack_delete(asks[s].pop())]
+    return prep, burst
+
+
+async def send_all(env, msgs, seq, **kw):
+    """Messages packed into full 1,500-byte frames; returns the next sequence number."""
+    per = (1500 - 62) // (max(map(len, msgs)) + 2)
+    for i in range(0, len(msgs), per):
+        await env.send_frame(I.build_frame(msgs[i:i + per], env.cfg, seq + i), **kw)
+    return seq + len(msgs)
+
+
+@cocotb.test()
+async def test_order_burst(dut):
+    """The densest burst of orders that line rate allows (one per two Deletes): 64 and 220 orders, the number the order FIFO is
+    sized for, lose nothing, leave bit-exact and in order, and the frames follow each other without an idle beat.  300 are too
+    many: the loss is counted, and what leaves is whole."""
+    env = Env(dut)
+    cfg = I.Cfg(sig_en=1, sig_edge=8, max_exp=(1 << 32) - 1)
+    cfg.buy_px = cfg.base_px + 63 * cfg.tick
+    peak = [0]
+
+    async def watch():
+        while True:
+            await RisingEdge(dut.clk)
+            peak[0] = max(peak[0], int(dut.dbg_ordq_count.value))
+    for n in (64, 220, 300):
+        await env.start(cfg)
+        prep, burst = fastest_orders(cfg, n)
+        seq = await send_all(env, prep, 1)
+        await env.drain()
+        assert int(dut.cnt_ord.value) == 0, "the preparation fired"
+        peak[0], first = 0, len(env.frame_beats)
+        w = cocotb.start_soon(watch())
+        await send_all(env, burst, seq, flow_ctl=False)
+        bt = [t for b in env.frame_beats[first:] for t in b]
+        await env.drain()
+        w.cancel()
+        assert bt[-1] - bt[0] == (len(bt) - 1) * PERIOD_PS, "the burst has a gap"
+        ovf, sent = int(dut.cnt_ovf.value), len(env.orders)
+        gaps = [(b - a) / PERIOD_PS for a, b in zip(env.order_first_t, env.order_first_t[1:])]
+        dut._log.info(f"{n} orders in {len(bt)} cycles ({len(bt) / n:.2f} per order): {sent} sent, {ovf} lost, peak queue {peak[0]}, "
+                      f"last order waited {max(env.lats) / 2 ** (TS_W - 32):.0f} ns")
+        assert int(dut.cnt_ord.value) == n == sent + ovf and len(bt) < 6 * n
+        assert gaps[1:] == [FRAME_BEATS] * (sent - 2), "idle beats between queued frames"
+        if n <= 220:
+            assert ovf == 0
+            env.check()
+            assert n < 220 or peak[0] > 100, "the burst does not use the depth it is meant to prove"
+        else:
+            assert ovf > 0 and peak[0] == 128 and int(dut.lat_cnt.value) == sent
+            assert [parse_ouch(o)["token"][6:] for o in env.orders] == [b"%08X" % (i + 1) for i in range(sent)]
+
+
+@cocotb.test()
+async def test_kill_pulse(dut):
+    """A kill much shorter than the queue is long: every waiting order is still discarded and counted, none leaves later as a stale
+    order, the book refuses new triggers until the queue is empty, and after that a new trigger fires."""
+    env = Env(dut)
+    cfg = I.Cfg(sig_en=1, sig_edge=8, max_exp=(1 << 32) - 1)
+    cfg.buy_px = cfg.base_px + 63 * cfg.tick
+    n = 100
+    for wait in range(0, 13, 1 if not ASYNC else 4):                  # at every beat of the frame on the wire
+        await env.start(cfg)
+        prep, burst = fastest_orders(cfg, n + 1)
+        seq = await send_all(env, prep, 1)
+        await env.drain()
+        seq = await send_all(env, burst[:-2], seq, flow_ctl=False)
+        for _ in range(20 + wait):
+            await RisingEdge(dut.clk)
+        waiting = int(dut.dbg_ordq_count.value)
+        assert int(dut.cnt_ord.value) == n and waiting > 40
+        dut.risk_kill.value = 1
+        for _ in range(20 if ASYNC else 1):
+            await RisingEdge(dut.clk)
+        dut.risk_kill.value = 0
+        t_kill = now_ps()
+        await send_all(env, burst[-2:], seq, flow_ctl=False)          # one more trigger while the queue is being discarded
+        await env.drain()
+        sent, disc = len(env.orders), int(dut.cnt_kill.value)
+        assert sent + disc == n and disc >= waiting - 2, (sent, disc, waiting)
+        assert env.orders == env.model.orders_tx[:sent] and int(dut.cnt_ovf.value) == 0
+        assert all(t <= t_kill + PERIOD_PS for t in env.order_first_t), "a stale order left after the kill pulse"
+        assert [r[1] for r in env.rejects] == [I.RJ_KILL], "a trigger got through while the kill was still discarding"
+        await env.send_frame(I.build_frame([add(4000, I.SIDE_S, 1000, 0, 21, cfg), add(4001, I.SIDE_B, 2000, 0, 20, cfg)], cfg, seq + 2))   # off, on
+        await env.drain()
+        assert len(env.orders) == sent + 1, "a new trigger must fire after the kill"
 
 
 @cocotb.test()

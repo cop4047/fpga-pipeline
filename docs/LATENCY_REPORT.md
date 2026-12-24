@@ -65,7 +65,7 @@ model; it shows that the 64 counts read from the design give the right percentil
 | Exact, from the per-order latencies | 121.6 ns | 307.2 ns | 352.0 ns | 352.0 ns |
 | Bin found from the 64 counts | 120 to 128 | 288 to 320 | 352 to 384 | 352 to 384 |
 
-120 of the 359 orders took the idle-pipeline 25.6 ns. The rest is queueing behind other order frames (backlog item 8).
+120 of the 359 orders took the idle-pipeline 25.6 ns. The rest is queueing behind other order frames.
 
 ## Why the queue cannot build up
 
@@ -74,12 +74,25 @@ So on one clock the wire always delivers slots more slowly than the book uses th
 
 ## Limits
 
-- **This is the market-data side only.** An order frame takes 12 cycles to send, so orders decided faster than that still queue at the
-  transmitter and can overflow its 8-entry FIFO. In the market mix they are about 24 messages apart. `test_order_queue` shows the
-  other case: 35 of 120 orders lost and counted when one symbol fires every 7.4 cycles (backlog item 8).
+- **This is the market-data side only.** An order frame takes 12 cycles to send, so orders decided faster than that queue at the
+  transmitter; see the next section. In the market mix they are about 24 messages apart.
 - With a separate, slower core clock the argument above changes with the clock ratio. At 250 MHz the same bursts pass without
   overflow; at 50 MHz the message FIFO overflows, and the lost messages are counted (`test_burst_and_overflow`).
 - The bursts above are synthetic. The next section uses real messages.
+
+## Bursts of orders
+
+Added 2026-12-23, simulated (`test_order_queue`, `test_order_burst`; one clock; with two clocks the losses and the peaks are the same). The order FIFO has 128 places, 8 before.
+
+| Burst | Orders | Cycles per order | Lost, 8 places | Lost, 128 places | Peak queue | Longest tick-to-trade |
+|---|---|---|---|---|---|---|
+| Add, Delete, one symbol | 120 | 7.4 | 35 | **0** | not recorded | not recorded |
+| Two Deletes, all symbols | 64 | 5.19 | not run | **0** | 37 | 2.8 us |
+| Two Deletes, all symbols | 220 | 5.42 | not run | **0** | 121 | 9.3 us |
+| Two Deletes, all symbols | 300 | 5.43 | not run | 37 | 128 (full) | 9.9 us |
+
+Two Deletes are the shortest traffic that can make an order, so no line-rate burst is denser. **Not losing an order does not make it fast:** in the
+220-order burst the last one leaves 9.3 us after its message, 360 times the 25.6 ns of an idle pipeline.
 
 ## Real Nasdaq messages, RTL against C++
 

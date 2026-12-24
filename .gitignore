@@ -30,3 +30,10 @@ baseline/**/*.log
 # replay folders (large; the Nasdaq data is not redistributed here)
 /replay/
 .pytest_cache/
+
+# build products: a checkout gives them the time stamp of the sources, so make would take an old one for up to date
+__pycache__/
+tb_itch/sim_build*/
+tb_itch/results.xml
+baseline/cpu_itch50
+baseline/cpu_baseline

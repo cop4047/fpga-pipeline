@@ -1,0 +1,47 @@
+Copyright 1986-2022 Xilinx, Inc. All Rights Reserved. Copyright 2022-2026 Advanced Micro Devices, Inc. All Rights Reserved.
+---------------------------------------------------------------------------------------------------------------------------------------------
+| Tool Version : Vivado v.2026.1 (win64) Build 6511674 Tue Jun 16 11:02:23 MDT 2026
+| Date         : Wed Dec 23 22:21:46 2026
+| Host         : A-Laptop running 64-bit major release  (build 9200)
+| Command      : report_waivers -file C:/Users/alros/AppData/Local/Temp/chk/new/waivers.rpt
+| Design       : mdp_itch_top
+| Device       : 7k70tfbg676-2
+| Speed File   : -2  PRODUCTION 1.12 2017-02-17
+---------------------------------------------------------------------------------------------------------------------------------------------
+
+Waiver Report
+
+
+-----------------
+Table Of Contents
+-----------------
+1. REPORT SUMMARY
+2. REPORT DETAILS (DRC: no waivers)
+3. REPORT DETAILS (METHODOLOGY: no waivers)
+4. REPORT DETAILS (CDC)
+
+
+-----------------
+1. REPORT SUMMARY
+-----------------
+Waiver Type  Total Vios  Remaining Vios  Waived Vios  Used Waivers  Set Waivers
+-----------  ----------  --------------  -----------  ------------  -----------
+DRC          0           0               0            0             0
+METHODOLOGY  0           0               0            0             0
+CDC          1020        5               1015         9             9
+Note: This report is based on the most recent report_drc/report_methodology/report_cdc/linter runs.
+
+
+--------------------------------
+4. REPORT DETAILS (CDC)
+--------------------------------
+Rule    Severity  Description                                     Total Vios  Remaining Vios  Waived Vios  Used Waivers  Set Waivers
+------  --------  ----------------------------------------------  ----------  --------------  -----------  ------------  -----------
+CDC-6   Warning   Multi-bit synchronized with ASYNC_REG property  34          0               34           5             5
+CDC-13  Critical  1-bit CDC path on a non-FD primitive            132         0               132          1             1
+CDC-15  Warning   Clock enable controlled CDC structure detected  847         0               847          2             2
+CDC-26  Warning   LUTRAM read/write potential collision           2           0               2            1             1
+
+Note: Any 'Rule' which is flagged by '*' is an aggregating message and its counts are based on the number of objects represented,
+      rather than the number of messages.
+

@@ -8,6 +8,7 @@
 #                                          ;# results in syn/out_itch_async (constraints: syn/cdc.xdc, checked by syn/cdc_check.tcl)
 #       set CORE_PERIOD 4.0                ;# core clock period for the two-clock build (default 4.0 ns)
 #       source build_u50.tcl               ;# second target: Alveo U50, 322.265625 MHz (sets PART, PERIOD and RUN, then sources this file)
+#       set PERIOD 4.0 ; set EFFORT high   ;# the 250 MHz build: synthesis at 4.0 ns too, exploring directives (see implement.tcl)
 #   Batch:
 #       vivado -mode batch -source syn/build.tcl -tclargs <part> <clk_period_ns>
 #   e.g.   vivado -mode batch -source syn/build.tcl -tclargs xc7k70tfbg676-2 6.4
@@ -72,10 +73,10 @@ if {$ASYNC_CORE && $TOP eq "mdp_itch_top"} { read_xdc -unmanaged [file join $roo
 write_checkpoint -force [file join $out ${TOP}_synth.dcp]
 report_utilization -file [file join $out utilization_synth.rpt]
 
-opt_design
-place_design
-phys_opt_design
-route_design
+source [file join $root syn implement.tcl]
+set fh [open [file join $out info.txt] a]
+puts $fh "flow:       effort=$EFFORT place=$PLACE_DIRECTIVE margin=$MARGIN ns (place and margin only used with effort=high)"
+close $fh
 
 report_timing_summary -max_paths 10 -file [file join $out timing_summary.rpt]
 report_timing -max_paths 5 -sort_by slack -path_type full -file [file join $out worst_paths.rpt]
@@ -87,8 +88,13 @@ write_checkpoint -force [file join $out ${TOP}_routed.dcp]
 set wns [get_property SLACK [get_timing_paths -max_paths 1 -setup]]
 puts "RESULT top=$TOP part=$part period_ns=$period WNS_ns=$wns"
 if {$ASYNC_CORE && $TOP eq "mdp_itch_top"} {
+    foreach c {clk clk_core} {                    ;# the line above only has the worse of the two clocks
+        set s [get_property SLACK [get_timing_paths -setup -max_paths 1 -from [get_clocks $c] -to [get_clocks $c]]]
+        set h [get_property SLACK [get_timing_paths -hold  -max_paths 1 -from [get_clocks $c] -to [get_clocks $c]]]
+        puts "RESULT clock=$c period_ns=[get_property PERIOD [get_clocks $c]] WNS_ns=$s WHS_ns=$h"
+    }
     source [file join $root syn cdc_check.tcl]
     puts "RESULT cdc=[expr {$cdc_ok ? {clean} : {NOT CLEAN, see cdc.rpt, bus_skew.rpt and the CDC lines above}}]"
 }
 # forget the settings so the next build starts from the defaults (a leftover ASYNC_CORE=1 once made a one-clock run a two-clock one)
-unset -nocomplain RUN ASYNC_CORE CORE_PERIOD TOP PART PERIOD
+unset -nocomplain RUN ASYNC_CORE CORE_PERIOD TOP PART PERIOD EFFORT MARGIN PLACE_DIRECTIVE

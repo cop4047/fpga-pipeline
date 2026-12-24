@@ -1,11 +1,10 @@
 # ITCH 5.0 support — scope and design decisions
 
-Status: **steps 1, 2 and 3 done** (RTL complete and verified in simulation; Vivado timing in
-[TIMING_LOG.md](TIMING_LOG.md)). Step 1: Python model `model/itch50.py`, vector generator,
+Status: **steps 1 to 5 done** (RTL complete and verified in simulation, real messages replayed; Vivado timing in
+[TIMING_LOG.md](TIMING_LOG.md)). The numbers of today are in the [README](../README.md); this file has the rules and the reasons. Step 1: Python model `model/itch50.py`, vector generator,
 C++ port `baseline/cpu_itch50.cpp` (bit-exact, sanitizer-clean). Step 2: RTL framer
 `rtl/mdp_itch_frame.sv` + `rtl/mdp_itch_unit.sv`, verified against the model (see
-"Framer" below). Step 3: book, top level and full-pipeline regression (see "Book and pipeline" below). Step 4 (timestamps, CDC) is done in simulation, see PTP_CDC.md. Remaining: Vivado
-timing and the README timing log. This replaces "ITCH-lite" (fixed 16-byte
+"Framer" below). Step 3: book, top level and full-pipeline regression (see "Book and pipeline" below). Step 4 (timestamps, CDC): see PTP_CDC.md. This replaces "ITCH-lite" (fixed 16-byte
 messages) with the real Nasdaq TotalView-ITCH 5.0 message layouts carried in
 MoldUDP64, the way the feed is actually delivered. Layouts below were checked
 against Nasdaq's specifications (ITCH 5.0 and MoldUDP64).
@@ -56,15 +55,15 @@ length, skipped, and counted as `ignored`. It is not an error.
 | Timestamps, locate, tracking, match numbers | Parsed, not used. | |
 | Minimum block length | A block shorter than 12 bytes (the shortest real ITCH message) ends the packet and is counted as `trunc`. | Lets the framer assume at most one block starts per beat. A packet with tiny blocks is treated as malformed. |
 
-## What will change in the numbers (be ready to report it)
+## What was expected to change in the numbers (written before the RTL)
 
-The current 5-cycle tick-to-trade assumes a fixed 16-byte message aligned to two
+The 5-cycle tick-to-trade of ITCH-lite assumes a fixed 16-byte message aligned to two
 beats. A real `A` message plus its 2-byte length is 38 bytes: the parser must see
 about 5 beats of it before the decision is known, and the framer must cope with
 messages starting at any byte offset and several messages per beat. **Expect the
 cycle count to rise and the 200 MHz closure to need re-checking.** Whatever the
 new numbers are, they replace the old ones in the README, with a new iteration
-in the timing log.
+in the timing log. (Outcome: 7 cycles at first, 4 today.)
 
 ## Plan, in order
 
@@ -107,7 +106,7 @@ Checks (all against `model/itch50.py`):
 |---|---|
 | Messages (length + first 40 bytes) and 7 counters, 6 directed + random tests | pass |
 | Random traffic: 12,000 frames back to back with no idle cycles; 6,000 frames with heavy idle (30% of cycles) | pass |
-| Mutation testing: 23 injected framer bugs | 22 killed; 1 equivalent (documented in `tb_itch/mutation_test.py`) |
+| Mutation testing: 25 injected framer bugs | 24 killed; 1 equivalent (documented in `tb_itch/mutation_test.py`) |
 | Verilator `-Wall` | clean |
 
 Added latency: the message is presented **exactly 1 cycle after the beat that holds its last
@@ -119,7 +118,7 @@ One consequence: a 12 to 16-byte first block now ends in beat 9, the cycle in wh
 count for its packet is still being stored, so block 0 uses the registered `seq < expected`
 comparison directly (`test_duplicate_short_first_block`).
 
-Not yet done: timing (Vivado) for the framer, and any claim about its Fmax or area.
+Timing: only as part of the whole design, see [TIMING_LOG.md](TIMING_LOG.md). There is no Fmax of the framer on its own.
 
 ## Book and pipeline (step 3): what was built and how it was checked
 
@@ -132,7 +131,7 @@ Book pipeline (cycle 0 = the cycle the message is accepted):
 | Stage | Cycle | Work |
 |---|---|---|
 | accept | 0 | capture 36 bytes + length; read the order-table slot for `ref[11:0]` |
-| DX | 1 | decode type and length; side; 8-way 64-bit watchlist compare; price -> level (equality with the level-price table); order-table entry with the three messages ahead forwarded into it; valid and 52-bit tag compare; remaining - shares for execute and cancel; read the slot of a replace's new reference |
+| DX | 1 | decode type and length; side; 8-way 64-bit watchlist compare and price -> level (equality with the level-price table), both from 3-bit partial matches registered at accept; order-table entry with the three messages ahead forwarded into it; valid and 52-bit tag compare; remaining - shares for execute and cancel; read the slot of a replace's new reference |
 | RD | 2 | the single accept/drop decision, in the model's priority order; level-RAM read; clamp an execute / cancel that exceeds the remaining shares; new best bid / ask, their sizes and the spread, from the cached best and second-best levels |
 | WR | 3 | level RAM, occupancy bit, order table and cached levels written; price threshold, microprice test and risk gate -> order request (or risk reject) and top-of-book tap |
 
@@ -165,7 +164,7 @@ Decisions made while building it:
   instead of a divider. Configuration is static; it settles a few cycles after a change.
 - `TICK` is a synthesis parameter (100 here). The price-to-level step compares the price with a registered table of the
   64 level prices, so it is exact and needs neither a divider nor a subtract; the cost is 64 small comparators and
-  about 900 flops. The table refills itself within 128 cycles of a change of `cfg_base_px`.
+  about 900 flops for the table and 320 for partial matches. The table refills itself within 128 cycles of a change of `cfg_base_px`.
 - On one clock the wire cannot outrun the book: the shortest block is 14 bytes (1.75 beats) for one slot, a replace 37 bytes (4.6 beats)
   for two. A `U` with a wrong length is dropped in one slot, otherwise a stream of short ones could. A message waits at most one
   cycle, behind a replace. Until 2026-12-23 the book took 3 to 6 cycles per message and lost some in such bursts; see
@@ -175,13 +174,13 @@ Results (simulation, Icarus + cocotb, bit-exact against `model/itch50.py`):
 
 | Check | Result |
 |---|---|
-| Book on its own (`make itch-book`) | 6 tests, one message offered in every cycle: 18,000 random messages that mostly depend on the ones just in front, every result checked in its exact cycle; emptying 64 levels one per cycle; exposure limit when a symbol fires every second cycle; slots per message type; all 4,096 slots and all 1,024 {symbol, side, level} totals in use, looked up, replaced, removed, and cleared by a reset; a level total one bit short of its full width |
-| Full-pipeline tests | 26 tests (some apply to one clock configuration only): directed trigger / drops / replace / width and boundary cases / base near 2^32 / duplicate watchlist names / threshold sweep / base-price sweep / book cycle counts / latency / burst and overload / line-rate bursts of 1,000 to 2,000 messages / microprice boundary / risk limits / live kill switch / OUCH field decode / order queue and overflow / latency histogram, plus constrained-random (3 seeds x 1,500 frames, about 24 k messages, 8 drop reasons all exercised) |
+| Book on its own (`make itch-book`) | 7 tests, one message offered in every cycle: 18,000 random messages that mostly depend on the ones just in front, every result checked in its exact cycle; emptying 64 levels one per cycle; exposure limit when a symbol fires every second cycle; slots per message type; all 4,096 slots and all 1,024 {symbol, side, level} totals in use, looked up, replaced, removed, and cleared by a reset; a level total one bit short of its full width; prices that differ from a level's price in a single bit |
+| Full-pipeline tests | 29 tests (some apply to one clock configuration only): directed trigger / drops / replace / width and boundary cases / base near 2^32 / duplicate watchlist names / threshold sweep / base-price sweep / book cycle counts / latency / burst and overload / line-rate bursts of 1,000 to 2,000 messages / microprice boundary / risk limits / live kill switch / OUCH field decode / order queue and overflow / densest order burst / short kill pulse / latency histogram, plus constrained-random (3 seeds x 1,500 frames, about 24 k messages, 8 drop reasons all exercised) |
 | Scoreboards | top-of-book events, drop reasons in order, exact bytes of every order frame, 12 counters |
-| Mutation testing, book and risk gate | 122 injected bugs: 122 killed |
-| Mutation testing, forwarding paths and cached levels | 88 injected bugs: 87 killed, 1 equivalent |
-| Mutation testing, OUCH transmitter and early start | 35 injected bugs: 35 killed |
-| Mutation testing, framer | 23 bugs: 22 killed, 1 equivalent |
+| Mutation testing, book and risk gate | 150 injected bugs: 150 killed |
+| Mutation testing, forwarding paths and cached levels | 156 injected bugs: 155 killed, 1 equivalent |
+| Mutation testing, OUCH transmitter, order queue and early start | 40 injected bugs: 40 killed |
+| Mutation testing, framer | 25 bugs: 24 killed, 1 equivalent |
 | Verilator `-Wall` | clean |
 | Yosys xc7 estimate (whole ITCH design, before the 5-cycle book and the signal) | about 4,300 LUT, 3,000 FF, 3 x RAMB36 + 1 x RAMB18, 116 distributed-RAM cells (estimate only) |
 | **Tick-to-trade, idle pipeline (simulated)** | **4 cycles = 25.6 ns at 156.25 MHz** to the first beat of the order frame, for every byte lane where the Add message can start. An order fired by a replace takes 1 more (it is two steps) |
@@ -225,6 +224,8 @@ the two best sizes add up to 2^24 shares or more, or E = 0. With `cfg_sig_en = 0
   the condition has to go false and true again.
 - **The kill switch acts twice**, in the book and at the order transmitter. Orders already waiting in the order FIFO are
   discarded and counted in `cnt_kill`. A frame already on the wire is finished, never cut.
+- **The kill holds itself until the order FIFO is empty.** Discarding takes one cycle per order, up to 128. A shorter pulse still
+  discards all of them, and the book refuses new triggers (reason bit 3) until then (`test_kill_pulse`).
 - Exposure is **gross shares sent**. There is no inbound path for fills, cancels or rejects, so it only goes down when the
   host clears it, and orders discarded by the kill switch stay counted.
 - The collar is a fixed pair of prices shared by all symbols, not a band around the last trade.
@@ -267,13 +268,16 @@ restarts at 1), supply the IPv4 checksum for total length 77, and set the charac
 **What is missing for a real session.** Nasdaq carries OUCH inside SoupBinTCP or UFO; there is no login, no session header
 and no TCP here, and answers from the exchange (accepted, executed, rejected) are not read.
 
-**Order rate.** A frame takes 12 cycles, but at line rate the book can decide an order every 7.4 (add, delete, add, ...). Bursts
-queue in the 8-entry order FIFO; beyond that the newest order is lost and counted in `cnt_ovf` (`test_order_queue`). It stays counted in
-the exposure. The old 60-byte frame took 8 cycles and could not overflow. The output has no `tready`: the MAC must accept
-12 beats in a row and buffer for preamble, checksum and inter-frame gap.
+**Order rate.** A frame takes 12 cycles, but at line rate the book can decide an order every 7.4 (add, delete, add, ...) and, with the
+microprice signal, every 5.25 (two 21-byte Deletes). Bursts wait in the 128-entry order FIFO and leave as back-to-back frames without an idle
+beat. That holds any burst of up to 220 orders without a loss (`test_order_burst`). A longer one at that rate still overflows: the
+newest order is lost, counted in `cnt_ovf`, and stays counted in the exposure. The last order of a full queue leaves about 10 us after its message.
+
+**The MAC has to do the rest.** The output has no `tready`. On a 10 Gb/s wire a 91-byte frame takes 115 byte times (preamble, checksum and
+inter-frame gap included) = 14.4 cycles, not 12, so the MAC must buffer about 2.4 cycles (19 bytes) for every queued frame: about 4 KB for 220.
 
 ## Hardware timestamps and clock crossing (step 4)
 
 Done in simulation: a 64-bit hardware clock, per-message ingress stamps, a Gray-coded asynchronous
 FIFO between the network and core clocks, and an order-latency counter. See `docs/PTP_CDC.md`.
-Vivado timing of this version is still to be run (`syn/build.tcl`, then `set ASYNC_CORE 1`).
+Vivado timing for one and two clocks: `docs/TIMING_LOG.md`.

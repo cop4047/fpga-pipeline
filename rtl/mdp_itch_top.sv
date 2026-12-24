@@ -29,7 +29,7 @@ module mdp_itch_top #(
     parameter int ORD_AW     = 12,       // 4,096 orders
     parameter int TICK       = 100,
     parameter int MSGQ_AW    = 6,
-    parameter int ORDQ_AW    = 3,
+    parameter int ORDQ_AW    = 7,        // 128 waiting orders; what that is enough for: see the order FIFO below
     parameter int ASYNC_CORE = 0,
     parameter int TS_W       = 40       // timestamp = rtc[63 -: TS_W]: 32 bits of ns + 8 fractional bits
 ) (
@@ -145,11 +145,14 @@ module mdp_itch_top #(
     // ---- live risk controls -----------------------------------------------------
     // Registered in the network domain, then through two flops into the core domain when that is a separate clock.
     // The bits are independent of each other, so they may arrive in different cycles.
+    // The queue is discarded at one order per cycle.  A pulse on risk_kill shorter than that must not let the rest of a
+    // burst out as stale orders, so the kill holds itself, in the book too, until the queue is empty.  (Two clocks: orders
+    // still inside the crossing are not seen here, so risk_kill has to be held for about 20 network clocks.)
     localparam int N_SYM = 1 << SYM_W;
-    logic             kill_n, kill_c;
+    logic             kill_n, kill_c, tx_req_valid;
     logic [N_SYM-1:0] clr_n, clr_c;
     always_ff @(posedge clk) begin
-        kill_n <= risk_kill;
+        kill_n <= risk_kill || (kill_n && tx_req_valid);      // stays in force until no order is waiting
         clr_n  <= risk_exp_clr;
     end
     if (ASYNC_CORE != 0) begin : g_risk
@@ -256,6 +259,11 @@ module mdp_itch_top #(
     );
 
     // ---- order FIFO: {timestamp, sym, price, qty} ------------------------------------
+    // A frame takes 12 cycles, and queued frames follow each other without an idle beat.  An order needs a false -> true
+    // change of its trigger, so in the long run two messages.  The shortest two are Deletes, 21 bytes each with their length
+    // prefix: at most one order per 42 bytes = 5.25 cycles of line rate.  The queue then grows by 1 - 5.25/12 = 0.5625 per
+    // order, so 128 places hold any burst of up to 220 orders.  No depth holds an endless one: cnt_ovf counts what is lost.
+    // The word holds price and size as the risk gate approved them, not an index that would be looked up again later.
     localparam int OWD = 80 + TS_W;
     wire [31:0]     ord_px   = cfg_base_px + 32'(ord_lvl) * 32'(TICK);
     wire [OWD-1:0]  ord_word = {ord_ts, ord_sym, ord_px, ord_qty};
@@ -265,7 +273,7 @@ module mdp_itch_top #(
     // The transmitter takes an order one cycle after it started the frame (tx_take).  The kill switch also acts here, at
     // the last point before the wire: no waiting order starts a frame, and each one is taken and discarded.  A frame
     // that has already started is finished, never cut, so tx_take goes first.
-    logic           tx_req_valid, tx_take;
+    logic           tx_take;
     wire            tx_drop = kill_n && !tx_take;
     wire            oq_take = tx_take || tx_drop;
     // One clock only: start on the decision itself.  No kill_n here: the book sees the same bit and does not fire.

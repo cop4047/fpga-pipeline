@@ -1,0 +1,46 @@
+Copyright 1986-2022 Xilinx, Inc. All Rights Reserved. Copyright 2022-2026 Advanced Micro Devices, Inc. All Rights Reserved.
+---------------------------------------------------------------------------------------------------------------------------------------------
+| Tool Version : Vivado v.2026.1 (win64) Build 6511674 Tue Jun 16 11:02:23 MDT 2026
+| Date         : Wed Dec 23 23:08:54 2026
+| Host         : A-Laptop running 64-bit major release  (build 9200)
+| Command      : report_cdc -details -file C:/Users/alros/Documents/Projects/FPGA-Project/fpga-pipeline/syn/runs/27-two-clock-high/cdc.rpt
+| Design       : mdp_itch_top
+| Device       : 7k70t-fbg676
+| Speed File   : -2  PRODUCTION 1.12 2017-02-17
+| Design State : Physopt postRoute
+---------------------------------------------------------------------------------------------------------------------------------------------
+
+CDC Report
+
+ID     Severity  Count  Description
+-----  --------  -----  ------------------------------------------
+CDC-3  Info          5  1-bit synchronized with ASYNC_REG property
+
+ID      Waived Endpoints  
+------  ----------------  
+CDC-6                 34  
+CDC-13               132  
+CDC-15               847  
+CDC-26                 2  
+
+Note: for multi-bits checks, the reported number is the number of waived endpoints.
+
+Source Clock: clk_core
+Destination Clock: clk
+CDC Type: No Common Primary Clock
+
+Row  ID     Severity  Description                                 Depth  Exception                Source (From)                  Destination (To)
+---  -----  --------  ------------------------------------------  -----  -----------------------  -----------------------------  ---------------------------------
+  1  CDC-3  Info      1-bit synchronized with ASYNC_REG property      2  Max Delay Datapath Only  g_mq.u_msg_fifo/rbin_reg[6]/C  g_mq.u_msg_fifo/u_r2w/s1_reg[6]/D
+  2  CDC-3  Info      1-bit synchronized with ASYNC_REG property      2  Max Delay Datapath Only  g_oq.u_ord_fifo/wbin_reg[7]/C  g_oq.u_ord_fifo/u_w2r/s1_reg[7]/D
+
+Source Clock: clk
+Destination Clock: clk_core
+CDC Type: No Common Primary Clock
+
+Row  ID     Severity  Description                                 Depth  Exception                Source (From)                  Destination (To)
+---  -----  --------  ------------------------------------------  -----  -----------------------  -----------------------------  ---------------------------------
+  1  CDC-3  Info      1-bit synchronized with ASYNC_REG property      2  Max Delay Datapath Only  g_mq.u_msg_fifo/wbin_reg[6]/C  g_mq.u_msg_fifo/u_w2r/s1_reg[6]/D
+  2  CDC-3  Info      1-bit synchronized with ASYNC_REG property      2  Max Delay Datapath Only  g_oq.u_ord_fifo/rbin_reg[7]/C  g_oq.u_ord_fifo/u_r2w/s1_reg[7]/D
+  3  CDC-3  Info      1-bit synchronized with ASYNC_REG property      2  Max Delay Datapath Only  kill_n_reg/C                   g_risk.u_risk/s1_reg[8]/D
+

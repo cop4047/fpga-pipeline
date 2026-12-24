@@ -461,3 +461,219 @@ Replay the real feed through RTL and C++ on one time axis, compare p50 / p99 / p
 - Two clocks were tested with the small synthetic replay only, not with the real windows.
 - **The book rules were not changed here.** That touches RTL, model, C++ and timing, and needs its own item.
 - No `agy` review, as instructed.
+
+## Item 8 (2026-12-23): bursts of orders without a loss, up to a proven length
+
+| | Before (`a53fa4e`) | After |
+|---|---|---|
+| Burst of item 3 (Add, Delete, one order per 7.4 cycles, 120 orders) [sim] | 35 lost (32 with the book of item 3) | **0 lost** |
+| Densest burst line rate allows (two Deletes, 5.4 cycles per order), 64 / 220 orders [sim] | not tested | **0 / 0 lost**, peak queue 37 / 121 of 128 |
+| The same, 300 orders [sim] | not tested | **37 lost**, all counted |
+| Idle beats between queued frames [sim] | 0 | 0 |
+| Kill switch raised for one cycle, orders waiting | the first is discarded, the rest go out | **all discarded** |
+| Tick-to-trade, idle [sim] | 4 cycles | 4 cycles |
+| WNS at 156 / 200 / 222 / 250 MHz [Vivado] | +0.701 / +0.145 / -0.045 / -0.586 ns | +0.583 / +0.151 / -0.076 / -0.238 ns |
+| LUT / FF / block RAM / DSP, whole design [Vivado, 6.4 ns] | 14,072 / 10,373 / 11.5 / 0 | 14,358 / 10,384 / 11.5 / 0 |
+
+### Target
+Bursts of 64 and more triggered orders lose nothing, frames leave back to back, no cycle added.
+
+### Falsify: what stands in the way
+1. **"Zero drops" is impossible for an endless burst.** An order needs a false -> true change of its trigger, so in the long run two messages. The shortest two are
+   Deletes: with the microprice signal, deleting an ask fires and deleting a bid re-arms. That is 42 bytes in for 91 bytes out, one order per 5.25 cycles
+   against 12. Packing several orders into one frame would not fix it either: the Enter Order alone has 49 bytes.
+2. **The transmitter was not the problem.** Queued frames already followed each other without an idle beat. The 8 places in front of it were.
+3. **A deep queue makes the kill switch weaker.** It discards one order per cycle while it is raised. With 8 places a short pulse left few orders behind; with 128 it could release about a hundred stale ones.
+4. **An index instead of the order** would make the queue narrower, but price and size would then be looked up after the risk check, from configuration that may have changed.
+
+### Disprove: what was built
+- **128 places, from a bound and not from the failing test.** The queue grows by 1 - 5.25/12 = 0.5625 per order, so 128 places hold 220 orders (plus the orders that all eight symbols can have ready at the start).
+  Measured peak at 220: 121. Distributed RAM; the word still holds what the risk gate approved.
+- **The kill holds itself until the queue is empty**, in the book and at the transmitter, from the same register, so the early start still needs no extra gate.
+- `mdp_ouch_tx` is unchanged. A test now requires exactly 12 cycles from frame to frame through the whole queue.
+
+### Evidence
+- [sim] `test_order_burst` (new): the burst has no gap on `s_axis`, every order is bit-exact and its hardware latency equals the simulator's. `test_kill_pulse` (new): one-cycle pulse at 13 phases of a frame.
+  `test_order_queue`: 120 orders without a loss, 400 overflow and are counted.
+- All suites pass: pipeline 29 with one clock, 29 with two and 29 at `SYM_W=2 ORD_AW=10`; book 6 (both sizes), framer 8, histogram 2, RTC 5, async FIFO 5, one-clock FIFO 1, ITCH-lite 10, replay tools 19.
+- Synthetic replay (200,000 messages): RTL and C++ bit-exact, no overflow. The real Nasdaq windows were not replayed again; no order waited in them (maximum 32.0 ns).
+- Mutation, every suite re-run: OUCH **40/40** (5 new: half the depth, kill not held, kill never ending, book not held, idle beat between frames), book and risk 122/122, forwarding 122 of 123 (1 equivalent), sizes 13/13,
+  histogram 30 of 31 (1 equivalent), timestamps in the pipeline 16 of 17 (1 equivalent), framer 22 of 23 (1 equivalent), clock wiring 5/5, async FIFO 13/13, RTC 8/8, timestamps in the framer 5/5, assertions 20/20.
+- Verilator `-Wall`: clean in both clock configurations.
+
+### Limits of the claim
+- **Not lost is not fast.** The last of 220 orders leaves 9.3 us after its message. Nothing discards an order because it is old; whether an order that late should still go out is a strategy question this design does not answer.
+- **Zero gap on `m_axis` is faster than the wire.** A 91-byte frame needs 115 byte times on 10 Gb/s Ethernet = 14.4 cycles, not 12. The MAC has to buffer about 19 bytes per queued frame (about 4 KB for 220), and there is
+  no `tready` to slow the transmitter down. A MAC without that buffer would lose what this design no longer loses.
+- A burst longer than 220 orders at the densest rate still loses orders. They are counted in `cnt_ovf` and stay in the exposure.
+- The bound assumes frames at line rate. The two-clock build passes the same tests with a 250 MHz core; it was not run through Vivado (item 10).
+- With two clocks a pulse on `risk_kill` still has to last about 20 network clocks, because orders inside the crossing are not visible to the hold.
+- 222 and 250 MHz are single runs with +/-0.5 ns placement noise. 250 MHz is item 9.
+- No `agy` review, as instructed.
+
+## Item 9 (2026-12-23): 250 MHz closed after routing, still 4 cycles
+
+| | Before (`dfad2d1`) | After |
+|---|---|---|
+| WNS at 250 MHz, synthesis at 4.0 ns and high-effort flow [Vivado] | -0.175 ns | **+0.070 ns**, 0 of 41,532 endpoints failing, WHS +0.072 ns |
+| WNS at 156 / 200 / 222 / 250 MHz, default flow [Vivado] | +0.583 / +0.151 / -0.076 / -0.238 ns | +0.694 / +0.298 / +0.011 / **-0.093 ns (missed)** |
+| WNS after synthesis at 4.0 ns, before placement [Vivado] | -0.870 ns | +0.024 ns |
+| Tick-to-trade, idle [sim] | 4 cycles | 4 cycles |
+| LUT / FF / block RAM / DSP, default flow at 6.4 ns [Vivado] | 14,358 / 10,384 / 11.5 / 0 | 14,685 / 10,699 / 11.5 / 0 |
+| The same, 250 MHz build [Vivado] | - | 15,229 / 10,686 / 11.5 / 0 |
+
+### Target
+WNS of at least +0.050 ns at 250 MHz after routing on the xc7k70t-2, with no cycle added to tick-to-trade.
+
+### Falsify: what stands in the way
+1. **The path in the backlog no longer exists.** -0.081 ns through the early start was run 12. Since the book takes one message per cycle (item 4), the limit is the book's RD stage: run 22 had
+   -0.238 ns from the symbol register through a size sum into the new best size. Registering the early-start signals would have gained nothing, and the early start cannot be registered without adding a cycle.
+2. **Better tool settings alone do not close it.** Exploring directives on the netlist of run 22: -0.132 ns. With synthesis at 4.0 ns too: -0.175 ns.
+3. **A register in RD is not available**: the next message needs the result one cycle later. What can move is work that does not depend on the message in front, and the order in which signals enter the logic.
+4. **The tools stop at zero.** One intermediate version was routed to exactly 0.000 ns. A margin has to be asked for.
+
+### Disprove: what was built
+- **Late signals select last, once more.** The new best level is compared for all sources in parallel, per side, and picked by one-hot selects. The size total has one finished sum per candidate; the select comes after the adders.
+- **Compares split across the accept edge.** Stock name and price are compared in 3-bit pieces before the capture register; DX only combines them (496 flops). No cycle, since the accept cycle had time left.
+- **The size total is 24 bits instead of 45.** The microprice signal is only used when both sizes are below 2^24. A wrapped total T' = T - 2^24 is smaller than the ask size A, so with an edge E of at most 15
+  and a spread S of at least 1, E T' < 16 S A, and the comparison cannot flip by wrapping. A simulation assertion watches the limit.
+- **Remaining shares**: three subtractors, one per source, and one LUT after them.
+- **The drop reason** no longer waits for the 52-bit tag compare: that compare ends in its own flop.
+- **Framer**: the late "runt block" signal is out of the byte counters. What they hold after a dead block is never used (new assertion).
+- **`syn/implement.tcl`**: `EFFORT high` places and routes against a clock 0.1 ns shorter, then removes the extra uncertainty and stops with an error if it is still there. Every WNS here is against the real 4.000 ns.
+
+| RTL version, after synthesis at 4.0 ns [Vivado] | WNS |
+|---|---|
+| before | -0.870 ns |
+| 24-bit total, size adders, stock compare | -0.671 ns |
+| framer counters, remaining shares | -0.513 ns |
+| price compare, best level per side (routed: 0.000 ns) | -0.442 ns |
+| one total per candidate, drop reason | -0.377 ns |
+| one-hot selects without the parallel compare | -0.497 ns (abandoned) |
+| parallel level compare (final) | **+0.024 ns** |
+
+### Evidence
+- [Vivado] `syn/runs/25-parallel-compare` (250 MHz) and `syn/runs/23-late-selects` (the same RTL, default flow, four targets).
+- [Vivado] Three placements of the same netlist at 250 MHz: **+0.070** (`Explore`), +0.018 (`ExtraTimingOpt`), +0.032 ns (`ExtraPostPlacementOpt`).
+- [sim] All suites pass: pipeline 29 with one clock, 29 with two and 29 at `SYM_W=2 ORD_AW=10`; book 7 (both sizes), framer 9, histogram 2, RTC 5, async FIFO 5, one-clock FIFO 1, ITCH-lite 10, replay tools 19.
+- Synthetic replay (200,000 messages): RTL and C++ bit-exact with the model. The real Nasdaq windows were not replayed again.
+- Mutation, every suite re-run: book and risk **150/150**, forwarding 155 of 156 (1 equivalent), OUCH 40/40, sizes 13/13, framer 24 of 25 (1 equivalent), histogram 30 of 31 (1 equivalent),
+  timestamps in the pipeline 16 of 17 (1 equivalent), clock wiring 5/5, async FIFO 13/13, RTC 8/8, timestamps in the framer 5/5, assertions 20/20.
+- **Three mutants survived at first and showed real gaps in the tests**: the top bit of the split price compare could be left out (now `test_price_single_bit`), and two faults after a runt block (now `test_runt_block`).
+- Verilator `-Wall`: clean in both clock configurations.
+
+### Limits of the claim
+- **+0.070 ns is not reserve.** It is one of three placements and far below the +/-0.5 ns noise. The structural evidence is the 0.89 ns gained after synthesis, where there is no placement noise.
+- **It needs the RTL and the high-effort flow.** With the default flow the same RTL misses 250 MHz by 0.093 ns.
+- The run 22 figures with other settings come from scratch runs, not from a folder in `syn/runs/`.
+- Out of context: ports are not constrained, clock skew is not estimated, and there is no MAC and no board.
+- **One clock only.** The two-clock build missed its 250 MHz core clock by 0.521 ns in run 20 and was not repeated (item 10).
+- Latency is still quoted at 156.25 MHz. A 64-bit 10G interface delivers data at that rate, so a 250 MHz clock does not make the 25.6 ns shorter by itself.
+- The book rules are unchanged, with the faults that item 7 found.
+- No `agy` review, as instructed.
+
+## Item 10 (2026-12-23): two clocks signed off, crossings clean, the 250 MHz core met by 1 ps
+
+| | Before (run 20, item 6) | After (run 29) |
+|---|---|---|
+| WNS core clock, 4.0 ns [Vivado] | -0.521 ns | **+0.001 ns** |
+| WNS network clock, 6.4 ns [Vivado] | +0.980 ns | +0.027 ns |
+| Failing endpoints / WHS [Vivado] | 475 / - | **0 of 44,637** / +0.055 ns |
+| Crossing endpoints, without a bound of their own [Vivado] | 0 of 535 | 0 of 1,018; worst slack +0.706 ns |
+| Bus skew, 4 pointer buses, worst slack [Vivado] | +3.467 ns | +3.375 ns |
+| `report_cdc` without a waiver: Critical / Warning [Vivado] | 0 / 379 (not looked at) | **0 / 0** |
+| LUT / FF / block RAM / DSP [Vivado] | 13,757 / 10,095 / 11.5 / 0 | 14,671 / 10,462 / 11.5 / 0 |
+| Tick-to-trade, one clock / core at 250 MHz [sim] | 4 cycles / 57.6 to 64.0 ns | the same, no RTL edit |
+
+### Target
+Network at 156.25 MHz and book at 250 MHz in one routed design, every crossing accounted for, exact numbers.
+
+### Falsify: what stands in the way
+1. **The high-effort flow ignored the core clock.** `implement.tcl` put its margin on `clk` only, which is the clock that has slack in this build.
+2. **"No Critical" was not a sign-off.** The check passed with 379 Warnings that nobody had explained. A Warning may be harmless (a Gray bus) or not (a FIFO word into a flop that always loads).
+3. **One WNS hides which clock it belongs to.** `build.tcl` printed the worst of all.
+4. **The core has no room.** One clock closed with +0.070 ns after the high-effort flow; two clocks add placement constraints between the FIFOs and the book.
+
+### Disprove: what was built
+- **`implement.tcl`**: margin on every clock, removed again and checked per clock.
+- **`cdc_check.tcl`**: Critical *and* Warning entries fail the build. A waiver is created only from evidence in the routed netlist: each of the 847 flops that take a FIFO word has a driven
+  clock enable, the block RAM port has a real enable, the Gray buses have a met skew bound, the reset waiver covers two pins. `cdc.xdc` needed no change: it bounds all 1,018 endpoints.
+- **`postroute.tcl`** (new): post-route optimisation in passes, measured without the margin, best pass kept, full reports and crossing check on that one.
+- **`build.tcl`, `sweep_one.tcl`**: WNS and WHS per clock; the sweep keeps both clocks of a two-clock checkpoint instead of redefining one.
+
+| Build of the same RTL [Vivado] | network | core |
+|---|---|---|
+| 26: default flow | +0.027 ns | -0.097 ns |
+| 27: high-effort flow | +0.849 ns | -0.012 ns, 4 endpoints |
+| 27 and three post-route passes | +0.849 ns | -0.012 ns |
+| 26 and one / two post-route passes (run 29) | +0.027 ns | -0.013 / **+0.001 ns** |
+| 26 and four passes | +0.027 ns | +0.001 ns |
+
+### Evidence
+- [Vivado] Folders `26-two-clock-default`, `27-two-clock-high`, `29-postroute-from-26`. The two passes from run 26 were run twice and gave the same slack both times.
+- **The check was checked** on the routed design of run 26: an impossible skew bound and one clock enable cut from its logic are both reported, and the build is then not clean.
+- [sim] All suites pass: pipeline 29 with one clock, 29 with two and 29 at `SYM_W=2 ORD_AW=10`; book 7 (both sizes), framer 9, histogram 2, RTC 5, async FIFO 5, one-clock FIFO 1, ITCH-lite 10, replay tools 19.
+- Mutation, every suite re-run: book and risk 150/150, forwarding 155 of 156 (1 equivalent), OUCH 40/40, sizes 13/13, framer 24 of 25 (1 equivalent), histogram 30 of 31 (1 equivalent),
+  timestamps in the pipeline 16 of 17 (1 equivalent), clock wiring 5/5, async FIFO 13/13, RTC 8/8, timestamps in the framer 5/5, assertions 20/20.
+- The first attempt at the pipeline suites was **invalid**: next to two Vivado builds the unmutated design ran into the 1,800 s limit of the harness. It was finished with one process per test; the unmutated design passes
+  every test under the same settings, which is also what makes the earlier kills count.
+- Verilator `-Wall`: clean in both clock configurations.
+- One-clock regression of the edited flow: run 25 placed and routed again from its netlist gives the same +0.070 ns. That run also exposed a fault in the first version of the edit (`implement.tcl` overwrote a variable of
+  `sweep_one.tcl`, no result file was written). Fixed, and both scripts re-run on routed designs with one and two clocks, with the place and route commands stubbed.
+
+### Limits of the claim
+- **+0.001 ns is met, and it is nothing more.** It is the best of several attempts on one netlist; the others miss by 0.012 to 0.097 ns, and placement noise is far larger. A real board (MAC, pins, clock skew) would need new work in the book.
+- A second high-effort placement (`ExtraTimingOpt`) ended at -0.064 ns (the tool's own summary, margin subtracted; no report kept).
+- **The next limit is known**: fourth-best level -> search for the fifth -> refill (8 levels, mostly routing). It was not changed here, since every RTL edit needs a new proof of the book.
+- **The two-clock build is slower than the one-clock build** (57.6 to 64.0 ns against 25.6 ns [sim]). A faster book clock does not pay for two crossings on a 10G data path.
+- A static check says that a flop has an enable, not that the enable is right. That the word is stable when it is taken rests on the FIFO argument in `cdc.xdc` and on the simulation with random synchroniser delays.
+- No MTBF figure for the two-flop synchronisers. Out of context: ports are not timed, `cfg_*` and the counters still cross without synchronisers and must be constrained by whoever connects them.
+- No `agy` review, as instructed.
+
+## Item 11 (2026-12-24): dossier and README, with tables that cannot drift from the evidence
+
+| | Before (`ea1f8d3`) | After |
+|---|---|---|
+| Result tables in README and dossier | typed by hand, twice | **generated** from Vivado reports, simulation results and regression log; `make evidence-check` fails if they differ |
+| `make ptp-sim` on a fresh clone [sim] | **fails, 27 of 29 pipeline tests** | passes |
+| `make replay-run` on a fresh clone | **fails, "Permission denied"** | passes |
+| Real Nasdaq windows with the RTL of items 8 and 9 [sim] | not replayed | 8 of 8 bit-exact, every RTL number unchanged |
+| RTL, timing, area | | no RTL change, no new Vivado run |
+
+### Target
+A README and a dossier in which every benchmark number can be traced to a file, and which somebody else can reproduce from a clone.
+
+### Falsify: what could make the documents wrong
+1. **Nobody had tried a fresh clone.** All earlier regressions ran in used working copies.
+2. **Numbers in several places age separately.**
+3. **The real-data figures were older than the RTL.** Items 8 and 9 changed the book, the framer and the order queue after the replay, and both said "not replayed again".
+4. **A reader takes the best number for the whole story**: 25.6 ns without "simulated", 250 MHz without "no reserve", bit-exact without "but the book is wrong".
+
+### Disprove: what was found and built
+- **Compiled files were in git**: two Icarus builds, Python caches and the C++ program. A checkout gives them the time stamp of the sources, so `make` took them for up to date. `ptp-sim` then ran a simulation
+  of the old 4-symbol design against the 8-symbol tests, and the C++ program had no execute permission. They are out of git and in `.gitignore`.
+- **`scripts/evidence.py`** writes one block into both documents. A missing number, a failed suite, a surviving mutant or a mutation log that does not cover today's mutant list stops it.
+- **`scripts/regress.sh`** runs all suites in parallel, each on its own clean export of the git index, so an old build cannot hide again.
+- **Stale statements corrected**: the README listed order output without drops as future work (done in item 8) and mutant counts of 23, 245 and 35 (25, 306 and 40); `PTP_CDC.md` had 13 pipeline-stamp mutants instead of 17
+  and pointed to the ITCH-lite report; `ITCH50.md` still called Vivado timing open. `tb_itch/results_pipeline.json` was written again with today's RTL.
+- **The README opens with what the design is not**, before the architecture.
+
+### Evidence
+- [sim] All suites pass on a clean export (`docs/regression.txt`): pipeline 29 with one clock, 29 with two and 29 at `SYM_W=2 ORD_AW=10`; book 7 (both sizes), framer 9, histogram 2, RTC 5, async FIFO 5, one-clock FIFO 1,
+  ITCH-lite 10, replay tools 19.
+- **Replay with today's RTL**: 8 windows of 600,000 Nasdaq messages and 60 synthetic sets, 68 of 68 bit-exact in RTL and C++. Orders 25.6 / 32.0 / 32.0 ns (p50 / p99 / max, 214), book updates 25.6 / 32.0 / 32.0 ns (61,260), as before.
+- Mutation, every suite re-run: 479 of 483 caught, 4 equivalent, none survived. Book and risk 150/150, forwarding 155 of 156, OUCH 40/40, sizes 13/13, framer 24 of 25, histogram 30 of 31, timestamps in the pipeline 16 of 17,
+  clock wiring 5/5, async FIFO 13/13, RTC 8/8, timestamps in the framer 5/5, assertions 20/20.
+- The first clock-wiring run was **invalid**: the unmutated two-clock design needs about 2,000 s on a busy machine and the harness allows 1,800. Repeated with 6,000 s; `regress.sh` sets that now.
+- **The check was checked**: eight corruptions (a number in either document, a Vivado slack, a Critical crossing, a failed test, a survivor, a mutant that never ran, a simulation result) are all reported; an unrelated edit is not.
+- The two-clock latencies vary by a cycle between runs, because the synchroniser model is random. The idle range of 57.6 to 64.0 ns is the same.
+- Verilator `-Wall`: clean in both clock configurations.
+
+### Limits of the claim
+- **Only the generated block is checked.** Text, the replay table and the history table in the dossier are still typed by hand.
+- The check proves that a table says what a report says. It does not prove that the report is right.
+- The Vivado numbers are the runs of items 9 and 10; nothing was routed again. The RTL has not changed since.
+- The C++ times are those of 2026-12-23. The repeat ran next to other jobs, so it only counts as a check of the results.
+- `make formal` (ITCH-lite arithmetic) was not run: Yosys is not installed on this machine.
+- The book rules are unchanged and still wrong for the real feed. That is the next step of the project, not a detail of this one.
+- No `agy` review, as instructed.
