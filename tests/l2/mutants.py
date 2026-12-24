@@ -39,7 +39,6 @@ OWN = [
 # label -> why this harness cannot see it
 LIMITS_OPEN = "every risk limit is open here; tb_itch/test_book.py tests them"
 NOT_VISIBLE = {
-    "order d=1: execute of 0 shares forwarded (equivalent)": "an order less 0 shares is the same order",
     "risk: sent orders not added to the exposure": LIMITS_OPEN,
     "risk: exposure test one order late": LIMITS_OPEN,
 }

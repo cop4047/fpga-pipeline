@@ -209,24 +209,27 @@ private:
         }
         if (t == 'D') return reduce(be64(m + 11), 0, true, s);
 
-        // 'U' replace
+        // 'U' replace: the exchange has cancelled the old order in any case, so it goes even if the new one cannot be stored
         const uint64_t oldr = be64(m + 11), newr = be64(m + 19);
         const uint32_t shs = be32(m + 27), px = be32(m + 31);
         const int lv = level_of(px);
-        if (lv < 0) return drop(R_BAD_PRICE, s);
-        if (shs == 0) return drop(R_BAD_QTY, s);
         const size_t so = oldr & (N_ORD - 1), sn = newr & (N_ORD - 1);
         Slot& o = tbl_[so];
-        if (!(o.valid && o.ref == oldr)) return drop(R_UNK_REF, s);
         const Slot& occ = tbl_[sn];
-        if (occ.valid && sn != so) return drop(occ.ref == newr ? R_DUP_REF : R_COLLISION, s);
+        const bool known = o.valid && o.ref == oldr;
+        const uint8_t why = lv < 0 ? R_BAD_PRICE : shs == 0 ? R_BAD_QTY : !known ? R_UNK_REF
+                          : occ.valid && sn != so ? (occ.ref == newr ? R_DUP_REF : R_COLLISION) : 0;
+        if (why) drop(why, s);
+        if (!known) return;
         const uint8_t sym = o.sym, sd = o.side, olv = o.lvl;
         lvl_[sym][sd][olv] -= o.rem;
         set_mask(sym, sd, olv);
         o.valid = 0;
-        tbl_[sn] = Slot{newr, shs, 1, sym, sd, uint8_t(lv)};
-        lvl_[sym][sd][lv] += shs;
-        set_mask(sym, sd, lv);
+        if (!why) {
+            tbl_[sn] = Slot{newr, shs, 1, sym, sd, uint8_t(lv)};
+            lvl_[sym][sd][lv] += shs;
+            set_mask(sym, sd, lv);
+        }
         post_update(sym, s);
     }
 

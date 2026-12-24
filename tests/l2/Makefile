@@ -1,7 +1,9 @@
 # The L2 book that rtl/mdp_itch_book.sv stores, against an order book without limits (l2.cpp).  Simulation only: Verilator 5, g++, python3.
 # Times: Ryzen 9 8945HX under WSL2 with 16 of its 32 threads (J, half of what there is unless given).
-#   make check      limits and search: everything that needs no Nasdaq file, 2 minutes
-#   make limits     REPRODUCES LIMITS: levels that stay in the design for good, or never get in (docs/AUDIT.md, finding 7)
+#   make check      limits, ghosts and search: everything that needs no Nasdaq file, 2 minutes
+#   make limits     REPRODUCES LIMITS: levels that never get into the design (docs/AUDIT.md, finding 7)
+#   make ghosts     no order in the design that the exchange has not: a replace that cannot be stored, by hand and in 16 million messages as an
+#                   exchange can send them, with prices outside the window and references that collide
 #   make search     no difference allowed: every short history of a ladder of 0 to 7 levels, every choice of five of the 64 levels, every
 #                   (fourth, fifth, sixth) best level, a full order table on one level, 16 million random messages
 #   make asserted   some of the random messages with the assertions inside the RTL compiled in as well
@@ -15,9 +17,10 @@ SIM   := build/l2
 J     ?= $(shell expr \( $$(nproc) + 1 \) / 2)
 FIVES := $(foreach s,ask bid,$(foreach p,0 1 2 3 4 5 6 7,fives-$(s)-$(p)-8))
 DEEP  := $(foreach n,1 2 3 4 5 6 7 8,deep-$(n)-2000000)
-.PHONY: check limits search runs asserted mutants real recount
+FEED  := $(foreach n,1 2 3 4 5 6 7 8,feed-$(n)-2000000)
+.PHONY: check limits ghosts feeds search runs asserted mutants real recount
 
-check: limits search
+check: limits ghosts search
 
 $(SIM) build_asserted/l2: l2.cpp view.cpp view.h book.vlt $(RTL)
 	mkdir -p $(@D)
@@ -25,10 +28,15 @@ $(SIM) build_asserted/l2: l2.cpp view.cpp view.h book.vlt $(RTL)
 	    --top-module mdp_itch_book --Mdir $(@D) -o l2 book.vlt $(RTL) $(CURDIR)/l2.cpp $(CURDIR)/view.cpp > $(@D)/build.log 2>&1 || (tail -30 $(@D)/build.log; false)
 
 limits: $(SIM)
-	$(SIM) show ghost
-	$(SIM) show ghost-order
 	$(SIM) show collision
 	$(SIM) show window
+
+ghosts: $(SIM)
+	$(SIM) show ghost
+	$(SIM) show ghost-order
+	@$(MAKE) --no-print-directory -j $(J) feeds
+
+feeds: $(addprefix run-,$(FEED))
 
 search: $(SIM)
 	@$(MAKE) --no-print-directory -j $(J) runs
@@ -40,6 +48,7 @@ run-%:
 asserted: build_asserted/l2
 	$< deep 1 200000
 	$< deep 2 200000
+	$< feed 1 200000
 	$< nearest ask 3
 	$< nearest bid 4
 

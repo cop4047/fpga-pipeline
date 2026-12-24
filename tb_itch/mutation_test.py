@@ -255,14 +255,14 @@ BOOK_MUTANTS = [
 # Pipeline hazards of the book: every forwarding path removed, given the wrong priority or taken from the wrong place.
 HAZARD_MUTANTS = [
     # --- order table, distance 1 / 2 / 3
-    (BOOK, "f_a = a_fwd && (a_idx == r_idx1);", "f_a = 1'b0;", "order d=1 not forwarded"),
-    (BOOK, "f_a = a_fwd && (a_idx == r_idx1);", "f_a = a_v && (a_idx == r_idx1);", "order d=1 forwarded from a dropped message"),
-    (BOOK, "side_ok && w_hit && px_ok_r && !n_shs_z && !e_occ;", "side_ok && w_hit && px_ok_r && !n_shs_z;", "order d=1 forwarded from a refused duplicate"),
-    (BOOK, "w_hit && px_ok_r && !n_shs_z && !e_occ;", "w_hit && !n_shs_z && !e_occ;", "order d=1 forwarded from an add with a bad price"),
-    (BOOK, "ok_rem = hit_old && !(t_red && n_shs_z);", "ok_rem = hit_old;", "order d=1: execute of 0 shares forwarded (equivalent)"),
-    (BOOK, "ok_rem = hit_old && !(t_red && n_shs_z);", "ok_rem = 1'b1;", "order d=1 forwarded from an unknown reference"),
-    (BOOK, "(a_ph ? w_v : (len_ok && (", "(a_ph ? w_v : ((", "order d=1 forwarded from a wrong length"),
-    (BOOK, "f_a = a_fwd && (a_idx == r_idx1);", "f_a = a_fwd && (a_idx[ORD_AW-1:1] == r_idx1[ORD_AW-1:1]);", "order d=1: slot low bit ignored"),
+    (BOOK, "f_a = a_ok && (a_idx == r_idx1);", "f_a = 1'b0;", "order d=1 not forwarded"),
+    (BOOK, "f_a = a_ok && (a_idx == r_idx1);", "f_a = a_v && (a_idx == r_idx1);", "order d=1 forwarded from a dropped message"),
+    (BOOK, "side_ok && w_hit && px_ok_r && !n_shs_z && !e_occ;", "side_ok && w_hit && px_ok_r && !n_shs_z;", "refused duplicate applied"),
+    (BOOK, "w_hit && px_ok_r && !n_shs_z && !e_occ;", "w_hit && !n_shs_z && !e_occ;", "add with a bad price applied"),
+    (BOOK, "ok_rem = hit_old && !(t_red && n_shs_z);", "ok_rem = hit_old;", "execute of 0 shares applied"),
+    (BOOK, "ok_rem = hit_old && !(t_red && n_shs_z);", "ok_rem = 1'b1;", "message about an unknown reference applied"),
+    (BOOK, "(a_ph ? w_half : (len_ok && (", "(a_ph ? w_half : ((", "message with a wrong length applied"),
+    (BOOK, "f_a = a_ok && (a_idx == r_idx1);", "f_a = a_ok && (a_idx[ORD_AW-1:1] == r_idx1[ORD_AW-1:1]);", "order d=1: slot low bit ignored"),
     (BOOK, "f_w = w_v  && (w_idx == r_idx1);", "f_w = 1'b0;", "order d=2 not forwarded"),
     (BOOK, "f_w = w_v  && (w_idx == r_idx1);", "f_w = (w_idx == r_idx1);", "order d=2 forwarded from a dropped message"),
     (BOOK, "f_l = l_v  && (l_idx == r_idx1);", "f_l = 1'b0;", "order d=3 not forwarded (RAM returns old data)"),
@@ -412,7 +412,16 @@ HAZARD_MUTANTS = [
     (BOOK, "assign in_ready = !init_busy && !dx_first;", "assign in_ready = !init_busy && !dx_first && !a_v;", "a bubble after every message"),
     (BOOK, "assign in_ready = !init_busy && !dx_first;", "assign in_ready = !init_busy && !dx_first && !(dx_v && in_idx == r_idx1);", "stall on a dependent message instead of forwarding"),
     (BOOK, " && (in_len == 16'd35);   //", ";   //", "malformed replace takes two slots"),
-    (BOOK, "a_ok = a_v && (a_ph ? w_v :", "a_ok = a_v && (a_ph ? 1'b1 :", "second half of a dropped replace applied"),
+    (BOOK, "a_ok   = a_v && (a_ph ? w_half :", "a_ok   = a_v && (a_ph ? 1'b1 :", "second half of a dropped replace applied"),
+    # --- a replace whose new order cannot be stored
+    (BOOK, "(t_red || t_del || t_rep) && ok_rem", "(t_red || t_del || (t_rep && !dec_drop)) && ok_rem", "replace: the old order stays if the new one is refused, finding 7 of docs/AUDIT.md"),
+    (BOOK, "a_ok   = a_v && (a_ph ? w_half :", "a_ok   = a_v && (a_ph ? w_v :", "replace: second step taken whenever the first one was"),
+    (BOOK, "w_half  <= t_rep && !a_ph && !dec_drop;", "w_half  <= t_rep && !a_ph;", "replace: refused new order stored"),
+    (BOOK, "w_half  <= t_rep && !a_ph && !dec_drop;", "w_half  <= t_rep && !a_ph && !(dec_drop && !dec_new);", "replace: new order stored over the one in its slot"),
+    (BOOK, "fin   = w_v && !w_half;", "fin   = w_v && !w_half && !drop_valid;", "replace: trigger not looked at when only the old order goes"),
+    (BOOK, "tob_valid  <= w_v && !w_half;", "tob_valid  <= w_v && !w_half && !drop_valid;", "replace: no book update when only the old order goes"),
+    (BOOK, "tob_valid  <= w_v && !w_half;", "tob_valid  <= w_v;", "replace: book update after its first step"),
+    (BOOK, "!a_ph && !t_ign && (!len_ok || dec_drop);", "!a_ph && !t_ign && (!len_ok || (dec_drop && !a_ok));", "replace: refused new order not reported when the old one goes"),
     # --- exposure
     (BOOK, "inc  = sent ? cfg_qty : 32'd0;", "inc  = 32'd0;", "risk: sent orders not added to the exposure"),
     (BOOK, "exp_ok[i] <= ($signed({2'b00, base}) + $signed({2'b00, inc}) <= exp_room);", "exp_ok[i] <= ($signed({2'b00, base}) <= exp_room);", "risk: exposure test one order late"),
@@ -674,6 +683,7 @@ INV_BOOK_MUTANTS = [
     (BOOK, "mem[wa]  <= wd;", "mem[wa]  <= wd; if (w_v && w_lvl == LVL_W'(21) && !mask[g][63]) mem[63] <= wd;", "a write also hits an unused level", "does not match its total"),
     (BOOK, "init_busy | (w_v && w_row[g]);", "w_v && w_row[g];", "totals survive a reset", "does not match its total|is wrong after a write"),
     (BOOK, "cnt_upd.one = sub ? (c.n == ORD_AW'(2)) :", "cnt_upd.one = sub ? (c.n == ORD_AW'(3)) :", "single-order flag set one order early", "order count"),
+    (BOOK, "&& !n_shs_z && !e_occ;", "&& !n_shs_z;", "refused duplicate applied", "what is done and what is reported disagree"),
 ]
 INV_PIPE_MUTANTS = [
     (BOOK, "assign in_ready = !init_busy && !dx_first;", "assign in_ready = !init_busy && !dx_first && !dx_v && !a_v && !w_v;", "book takes 4 cycles per message",
