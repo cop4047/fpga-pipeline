@@ -47,7 +47,7 @@ an estimate next to measurements. **It must not be claimed before a hardware run
 
 `tests/moonshot` puts the unchanged `mdp_itch_top` between the receive and the transmit side of an open 10GBASE-R MAC/PCS
 ([verilog-ethernet](https://github.com/alexforencich/verilog-ethernet), 64 bits at 156.25 MHz) and feeds it 66-bit line blocks. The harness makes and checks the
-line code, scrambler and checksum with its own code. The digital part takes 77.0 to 82.4 ns for an Add and 83.4 to 88.8 ns for a Replace, depending on
+line code, scrambler and checksum with its own code. For a message alone in its packet the digital part takes 77.0 to 82.4 ns for an Add and 83.4 to 88.8 ns for a Replace, depending on
 the byte lane, and up to 92.1 ns if the market-data frame starts in lane 4 [simulation]. The table is printed by `scripts/moonshot_budget.py`; in brackets: Replace.
 
 | Stage | ns | How | Kind | Source |
@@ -72,8 +72,12 @@ Source of the transceiver figures: AMD PG056, [GTX](https://docs.amd.com/r/en-US
 A real board would be slower than this sum: the gearbox of the transceiver, optics and traces are left out, and the simulation runs receive and transmit on one clock.
 Unless the transmitter is clocked from the received signal, a clock-crossing FIFO adds 2 to 3 cycles, 12.8 to 19.2 ns (`docs/PTP_CDC.md`).
 
-The sum is for an order that finds the line free. An order frame occupies the line for 92 ns, so orders fired by consecutive messages queue: the digital part then took up to 314 ns
-in the stress runs [simulation]. None of the 214 orders on real messages had to wait.
+**Added on 2026-12-24: the budget holds for a message that is alone in its packet.** Since then every message waits until the MAC has judged its packet by the checksum at the end
+([FIXES.md](../FIXES.md)). That adds 6.4 ns for each beat behind the message and for each message in front of it in the packet, 12.8 for a Replace: nothing for 202 of the 214 orders on
+real messages, 6 to 77 ns for 8, 1.03 to 1.08 µs for 4 [simulation, packets rebuilt from timestamps].
+
+The sum is for an order that finds the line free. An order frame occupies the line for 92 ns, so orders fired by consecutive messages queue: together with the wait for the checksum the
+digital part then took up to 1.30 µs in the stress runs [simulation]. None of the 214 orders on real messages had to wait for another order.
 
 ## 4. The gap
 
@@ -91,7 +95,7 @@ in the stress runs [simulation]. None of the 214 orders on real messages had to 
 | The same, decision in one 1.55 ns cycle | 5.4 to 7.0 | in the transceiver | 6.4 | 0.0 to 0.8 | 1.6 | **13.4 to 15.7** | 1.0 to 1.1 | estimate (b) |
 
 (a) Whether AMD's figure includes the preamble is not stated, hence the range. (b) Uses this design's cycle counts at a clock it has never met. On the Kintex-7 even
-222 MHz depends on luck in placement: +0.134 ns in run 19, -0.045 ns in run 21, with almost the same RTL [post-route, `syn/runs`]. (The introduction of the README still quotes run 19.)
+222 MHz depends on luck in placement: +0.134 ns in run 19, -0.045 ns in run 21, with almost the same RTL [post-route, `syn/runs`].
 
 Sources: [AMD's MAC/PCS, PG210](https://docs.amd.com/r/en-US/pg210-25g-ethernet/Latency) [datasheet]; [open 32-bit MAC/PCS](https://ttchisholm.github.io/ethernet/2023/05/07/designing-10g-eth-4.html),
 58.2 ns with its GTY [measured by its author]; GTY 27.83 ns with 32 bits, 18.43 with 20, 14.83 with 16, [AMD 2019](https://web.archive.org/web/2024/https://www.amd.com/en/blogs/2019/low-latency-transceiver-designs-for-fintech.html)
@@ -122,7 +126,7 @@ Savings are against the first line of section 4, each change alone, so they do n
 **Change 1.** With the price-only trigger and fixed settings, "this symbol has fired" equals "its best ask is at or below the threshold". An order therefore needs a sell Add, or a
 Replace of a sell order, whose own price is at or below the threshold while the symbol is armed. The message, one bit per symbol and one or two table look-ups are enough; the
 level totals and the best-price logic are not. The book is still kept, but behind the decision. `tests/moonshot/fast_trigger.sv` decides 3 cycles earlier for an Add and
-4 for a Replace, runs beside the real book and drives nothing. It also reads the kill switch that much earlier, so an order decided in the last 4 cycles before a
+4 for a Replace (1 and 2 right behind other messages of the same packet), runs beside the real book and drives nothing. It also reads the kill switch that much earlier, so an order decided in the last 4 cycles before a
 kill would still leave.
 
 The equality does not hold right after the trigger is enabled, or the threshold raised, over a book that already has a low sell order: the bit is out of date until the stock's next
@@ -146,12 +150,12 @@ Without the "armed" rule, byte 19 stays below both limits over 20 minutes after 
 
 | Claim | Attack | Outcome |
 |---|---|---|
-| The digital part takes 77 to 89 ns | A harness that shares no code with the MAC; 96 orders in all 48 cases (three message types, 8 byte lanes, 2 start lanes); 8 real windows of 600,000 messages | Every order frame valid and equal to the model. All 96 + 214 latencies as in the budget |
+| The digital part takes 77 to 89 ns | A harness that shares no code with the MAC; 108 orders in all 54 cases (three message types, alone or behind another message in 8 byte lanes, 2 start lanes); 8 real windows of 600,000 messages | Every order frame valid and equal to the model. All 108 + 214 latencies as in the budget, to which the wait for the checksum was added on 2026-12-24 |
 | The sum is complete | Followed one bit from pin to pin, because a register behind the transceiver seemed to be missing | It cancels against the time to collect a word, except for the GTF: there up to a cycle was missing, and the upper end got **1.55 ns worse** |
 | The GTX needs 61 ns | Compared AMD's tables for newer transceivers, which list both line codes | It may be 12 ns less; the budget now has a range. AMD's record with the theoretical minimum (AR 42662) could not be read, its tables are missing images |
 | AMD's delay tables can be trusted | GTY: 30.6 ns by the table, 27.83 on AMD's oscilloscope | 10 % on the safe side |
 | Change 1 decides like the book | Every message in every one of the 2,401 states of a small market; 12 runs of damaged and dependent traffic at line rate; 8 real windows | 0 wrong in 1,745,527 steps, 14,321 stress decisions and 214 real orders. All 5 + 4 planted faults were noticed |
-| Change 1 always works | Microprice signal on | **Wrong**: 2,146 wrong decisions in one run. Price-only trigger only |
+| Change 1 always works | Microprice signal on | **Wrong**: 2,148 wrong decisions in one run. Price-only trigger only |
 | Change 1 needs nothing but the price-only trigger | Trigger switched on while two stocks already had a low sell order | **Wrong**: both first decisions differed. Needs the extra bit of section 5 |
 | 13.9 ns is what it takes to win | Eurex's own statistics | **Wrong**, see section 4 |
 
@@ -163,8 +167,8 @@ less than 0.5 ns of optics and traces.
 Details and tests are in [docs/AUDIT.md](../AUDIT.md). Four matter here:
 
 - The target part is limited to 6.6 Gb/s in its package. The timing results hold for the logic, but no board with this part can run the design at 10G.
-- A frame with a wrong checksum still sends an order. Today an error input could stop most of those without costing a cycle; a low-latency MAC (changes 3 and 5) hands data on before
-  the checksum has arrived and gives that up.
+- A frame with a wrong checksum still sent an order. **Fixed on 2026-12-24** ([FIXES.md](../FIXES.md)): messages wait for the MAC's verdict. A low-latency MAC (changes 3 and 5) hands data on before
+  the checksum has arrived; the design then has to wait for it, at least the 3.2 ns that the checksum itself takes on the line [estimate].
 - `m_axis` needs a FIFO in front of a MAC, or orders vanish. The budget contains one: it is bypassed while empty and adds no cycle.
 - The Alveo U50, the second target so far, is discontinued: last orders were due on 30 October 2026, no replacement.
 

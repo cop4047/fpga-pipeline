@@ -141,16 +141,19 @@ def check():
 
 
 def samples(files):
-    """Lines of w2w.cpp: type, wire lane of the message's last byte, start lane, cycles in RX / design / TX, ns."""
-    n, bad = 0, 0
+    """Lines of w2w.cpp: type, wire lane of the message's last byte, start lane, cycles in RX, beats of the packet behind that byte, cycles the
+    book needs for the messages in front of it in the packet, cycles in the design / TX, ns.  The budget is for a message that is alone in
+    its packet.  Others wait for the rest of the packet (its checksum is at the end) and for the messages in front."""
+    n, bad, alone = 0, 0, 0
     for f in files:
         for line in open(f):
-            t, lane, start, rx, design, tx, got = line.split()
+            t, lane, start, rx, rest, front, design, tx, got = line.split()
             late = int(rx) - RX_PCS - RX_MAC           # a frame that starts in lane 4 is moved by half a block: up to one cycle more
-            want = wire_to_wire(t == "U", int(lane)) + late * CYC
-            ok = (late == 0 or (start == "4" and late == 1)) and int(design) == DESIGN + (t == "U") and int(tx) == TX_MAC + TX_PCS + 1
-            n, bad = n + 1, bad + (not ok or abs(float(got) - want) > 0.01)
-    print(f"{n} simulated orders, {bad} that do not fit the budget")
+            hold = int(rest) + int(front)
+            want = wire_to_wire(t == "U", int(lane)) + (late + hold) * CYC
+            ok = (late == 0 or (start == "4" and late == 1)) and int(design) == DESIGN + (t == "U") + hold and int(tx) == TX_MAC + TX_PCS + 1
+            n, bad, alone = n + 1, bad + (not ok or abs(float(got) - want) > 0.01), alone + (hold == 0)
+    print(f"{n} simulated orders ({alone} from a message that waits for nothing), {bad} that do not fit the budget")
     return bad > 0 or n == 0
 
 

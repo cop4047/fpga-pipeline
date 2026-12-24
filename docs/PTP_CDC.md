@@ -19,15 +19,17 @@ a board (see *What is not verified*).
 
 ```
         network clock `clk` (156.25 MHz)            core clock `clk_core`          network clock
- s_axis -> itch_frame --stamp--> msg FIFO ==CDC==> itch_book + trigger --> order FIFO ==CDC==> ouch_tx -> m_axis
+ s_axis -> itch_frame --stamp--> hold FIFO -> msg FIFO ==CDC==> itch_book + trigger --> order FIFO ==CDC==> ouch_tx -> m_axis
               ^                  {ts,len,36B}        carries ts to the      {ts,sym,px,qty}      |
    mdp_ptp_rtc (one clock, one place)                  order request                         lat = rtc - ts
                                                                                           -> mdp_lat_stats
 ```
 
-`ASYNC_CORE = 0` (default) keeps everything on `clk` with the original bypassed synchronous
-FIFOs, so the single-clock numbers are unchanged. `ASYNC_CORE = 1` puts the book on
-`clk_core` and swaps both FIFOs for `mdp_async_fifo`.
+`ASYNC_CORE = 0` (default) keeps everything on `clk`. `ASYNC_CORE = 1` puts the book on
+`clk_core`, adds the message FIFO behind the hold FIFO and swaps the order FIFO, both `mdp_async_fifo`.
+
+The hold FIFO keeps the messages of a packet until the MAC has judged it (`docs/ITCH50.md`, "Damaged frames"). It is in the network
+domain in both builds, so nothing of an undecided packet crosses a clock. The stamp is taken before it: the measured latency includes the wait.
 
 ## 2. Timestamp definition (exact)
 
@@ -88,8 +90,8 @@ third value. The memory is written on `wclk` and read asynchronously (FWFT, LUTR
 
 Choices that matter:
 
-* **No back-pressure, same as the single-clock FIFO.** A write while full is dropped and counted
-  (`wovf`). The market-data path cannot stall.
+* **A write while full is dropped and counted** (`wovf`), as in the single-clock FIFO. On the message path that does not
+  happen: when the FIFO is full, messages wait in the hold FIFO. Only that one can overflow, and `s_axis` cannot stall.
 * **Flags are conservative.** `wfull` lags the real read pointer, so the FIFO can look fuller
   than it is; `rempty` lags the write pointer, so it can look empty when data has just arrived.
   Neither flag can lie the other way. `wcount` never under-reports, `rcount` never over-reports.
@@ -141,7 +143,7 @@ RAM enable is missing, or `report_cdc` has any Critical **or Warning** left. Eac
 | `test_rtc.py` | Bit-exact against a Python model on every cycle with random increment / trim / step changes; exact free-run; wrap; 1 trim LSB = exactly k·N LSBs after N clocks; a PI servo pulls a clock that is 100 ppm slow to sub-ns error |
 | `test_framer.py` | Every message's stamp equals the clock value in the cycle its last byte was presented, over random frames with idle cycles inside frames |
 | `test_async_fifo.py` | Seven clock relationships (faster / slower / equal / 6400 vs 6401 ps drifting through every alignment). Every cycle: head word is the oldest unread word, no write accepted past the depth, exactly one `wovf` pulse per dropped write, Gray pointers change at most 1 bit per cycle, count outputs are one-sided bounds. Mid-run reset. Crossing latency recorded |
-| `test_pipeline.py` (both builds) | All the existing scoreboards (top of book, drops, order bytes, 12 counters) **plus**: the latency the hardware reports for **every order** equals the simulator's own timeline (capture edge of the triggering message's last byte → launch edge of the order), and last/min/max/sum/count are right. Clock sweep: nine core/network clock pairs, 111 MHz to 300 MHz, with different phases |
+| `test_pipeline.py` (both builds) | All the existing scoreboards (top of book, drops, order bytes, 13 counters) **plus**: the latency the hardware reports for **every order** equals the simulator's own timeline (capture edge of the triggering message's last byte → launch edge of the order), and last/min/max/sum/count are right. Clock sweep: nine core/network clock pairs, 111 MHz to 300 MHz, with different phases |
 
 **CDC-aware simulation model.** Plain RTL simulation never produces a metastable flop, so it
 cannot tell a Gray pointer from a binary one. With `-DMDP_CDC_SIM`, `mdp_sync2` resolves any bit
@@ -157,8 +159,8 @@ pointer does not (mutation `write pointer crosses in BINARY`). Synthesis never s
 | Async FIFO (`fifo`) | 13 | 13 | 0 |
 | Framer stamps (`ts-framer`) | 5 | 5 | 0 |
 | Pipeline stamps and statistics (`ts-pipe`) | 17 | 16 | 1 |
-| CDC wiring (`cdc-pipe`) | 5 | 5 | 0 |
-| **Total** | **48** | **47** | **1** |
+| CDC wiring (`cdc-pipe`) | 6 | 6 | 0 |
+| **Total** | **49** | **48** | **1** |
 
 The equivalent mutant is unobservable by construction: a latency above 2^32 units (0.5 s) cannot occur, so the upper 8 bits of the latency sum are always zero. It is marked `(equivalent)` in `tb_itch/mutation_test.py`. One survivor in the first run was a script bug (a mutant pattern with the wrong indentation, so it never ran); fixed and re-run, and it is caught.
 
@@ -170,8 +172,8 @@ The equivalent mutant is unobservable by construction: a latency above 2^32 unit
 | RTC servo test | a 58 ns uncorrected drift is held to under 0.001 ns over the last 200 updates |
 | Async FIFO crossing delay | empty flag falls 2.06 to 3.19 read cycles after the write edge |
 | FIFO random traffic | 7 clock pairs, about 2,500 words each, every dropped word reported, none lost silently |
-| Tick-to-trade, one clock | 25.6 ns (4 cycles) for every start lane |
-| Tick-to-trade, two clocks (core 250 MHz) | 57.6 ns best, 64.0 ns worst (idle pipeline, the eight clock phases of `test_latency_hw`) |
+| Tick-to-trade, one clock | 25.6 ns (4 cycles) for a message alone in its packet, 32.0 behind another one, for every start lane |
+| Tick-to-trade, two clocks (core 250 MHz) | 57.6 to 64.0 ns for a message alone in its packet, 64.0 behind another one (idle pipeline, the eight clock phases of `test_latency_hw`) |
 | Cost of CDC | about +32 to +38 ns (two crossings, and no early start of the order frame) |
 | Yosys estimate, one clock | about 4,630 LUT, 3,600 FF, 4 block RAMs |
 | Yosys estimate, two clocks | about 4,250 LUT, 3,660 FF, 4 block RAMs |

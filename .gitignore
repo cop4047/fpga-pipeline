@@ -37,3 +37,7 @@ tb_itch/sim_build*/
 tb_itch/results.xml
 baseline/cpu_itch50
 baseline/cpu_baseline
+
+# output of the job runner, and Vivado output folders outside syn/runs
+/logs/
+syn/out_itch_async/

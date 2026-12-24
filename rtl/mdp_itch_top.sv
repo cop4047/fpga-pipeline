@@ -1,16 +1,22 @@
 // mdp_itch_top -- ITCH 5.0 / MoldUDP64 market-data -> order pipeline, with a PTP-style
 // hardware timestamp clock and an optional clock-domain crossing into the core.
 //
-//   s_axis -> mdp_itch_frame -> msg FIFO -> mdp_itch_book -> order FIFO -> mdp_ouch_tx -> m_axis
-//   |_______ network clock `clk` ______|  |__ core clock __|  |______ network clock `clk` ______|
+//   s_axis -> mdp_itch_frame -> hold FIFO -> mdp_itch_book -> order FIFO -> mdp_ouch_tx -> m_axis
+//   |_______ network clock `clk` _______|  |__ core clock __|  |______ network clock `clk` ______|
 //
 // ASYNC_CORE = 0  everything runs on `clk`; both FIFOs are synchronous and bypassed when
 //                 empty, so an idle pipeline adds no queueing delay (the v3 behaviour;
 //                 `clk_core` is ignored).  An idle transmitter starts the constant header in the cycle
 //                 in which the book decides, one cycle before the order request is registered.
-// ASYNC_CORE = 1  the book and trigger run on `clk_core`, unrelated to `clk`.  The two FIFOs
-//                 become Gray-coded asynchronous FIFOs (mdp_async_fifo) -- the only places
-//                 data crosses clocks -- and each domain gets its own reset synchroniser.
+// ASYNC_CORE = 1  the book and trigger run on `clk_core`, unrelated to `clk`.  Two Gray-coded
+//                 asynchronous FIFOs (mdp_async_fifo), one behind the hold FIFO and one in place of the
+//                 order FIFO, are the only places data crosses clocks -- and each domain gets its own
+//                 reset synchroniser.
+//
+// Damaged frames: the Ethernet checksum is the last thing in a frame, so the MAC's verdict (s_tuser) comes with the last beat.  Until
+// then the messages wait in the hold FIFO.  After a good verdict they go to the book, after a bad one they are forgotten, so a
+// damaged frame changes nothing but cnt_fcs: no book update, no order, no sequence number.  A message waits for the end of its packet and
+// for the messages in front of it, and for nothing else: alone in its packet it goes to the book as fast as without the hold FIFO.
 //
 // Timestamps: one free-running real-time clock (mdp_ptp_rtc) lives in the network domain.
 // Each message is stamped when its last byte is presented on s_axis; the stamp rides with the
@@ -28,7 +34,8 @@ module mdp_itch_top #(
     parameter int LVL_W      = 6,
     parameter int ORD_AW     = 12,       // 4,096 orders
     parameter int TICK       = 100,
-    parameter int MSGQ_AW    = 6,
+    parameter int MSGQ_AW    = 7,        // 128 messages waiting for the verdict on their frame: see the hold FIFO below
+    parameter int XMSG_AW    = 5,        // two clocks: 32 places in the message crossing
     parameter int ORDQ_AW    = 7,        // 128 waiting orders; what that is enough for: see the order FIFO below
     parameter int ASYNC_CORE = 0,
     parameter int TS_W       = 40       // timestamp = rtc[63 -: TS_W]: 32 bits of ns + 8 fractional bits
@@ -82,6 +89,7 @@ module mdp_itch_top #(
     input  logic [7:0]  s_tkeep,
     input  logic        s_tvalid,
     input  logic        s_tlast,
+    input  logic        s_tuser,        // read with s_tlast: 1 = the MAC found the frame damaged (wrong checksum, line error)
     // orders out (AXI-Stream)
     output logic [63:0] m_tdata,
     output logic [7:0]  m_tkeep,
@@ -115,6 +123,7 @@ module mdp_itch_top #(
     // statistics counters
     output logic [31:0] cnt_frm_good,
     output logic [31:0] cnt_frm_bad,
+    output logic [31:0] cnt_fcs,         // frames the MAC flagged as damaged; they are in no other counter
     output logic [31:0] cnt_hb,
     output logic [31:0] cnt_eos,
     output logic [31:0] cnt_gap,
@@ -169,8 +178,8 @@ module mdp_itch_top #(
     wire [TS_W-1:0] ts_now = ptp_time[63 -: TS_W];
 
     // ---- framing (network domain) ---------------------------------------------------
-    logic         f_valid, ev_good, ev_bad, ev_hb, ev_eos, ev_gap, ev_trunc, ev_dup;
-    logic [15:0]  f_len;
+    logic         f_valid, f_commit, f_abort, ev_good, ev_bad, ev_hb, ev_eos, ev_gap, ev_trunc;
+    logic [15:0]  f_len, ev_msg, ev_dup;
     logic [TS_W-1:0] f_ts;
     /* verilator lint_off UNUSEDSIGNAL */
     logic [319:0] f_data;          // only bytes 0..35 are used by the book
@@ -178,46 +187,54 @@ module mdp_itch_top #(
 
     mdp_itch_frame #(.TS_W(TS_W)) u_frame (
         .clk(clk), .rst(rst_n), .cfg_dport(cfg_md_dport), .cfg_session(cfg_session),
-        .s_tdata(s_tdata), .s_tkeep(s_tkeep), .s_tvalid(s_tvalid), .s_tlast(s_tlast),
+        .s_tdata(s_tdata), .s_tkeep(s_tkeep), .s_tvalid(s_tvalid), .s_tlast(s_tlast), .s_tuser(s_tuser),
         .ts_now(ts_now),
-        .m_valid(f_valid), .m_len(f_len), .m_ts(f_ts), .m_data(f_data),
+        .m_valid(f_valid), .m_len(f_len), .m_ts(f_ts), .m_data(f_data), .m_commit(f_commit), .m_abort(f_abort),
         .ev_good(ev_good), .ev_bad(ev_bad), .ev_hb(ev_hb), .ev_eos(ev_eos),
-        .ev_gap(ev_gap), .ev_trunc(ev_trunc), .ev_dup(ev_dup)
+        .ev_gap(ev_gap), .ev_trunc(ev_trunc), .ev_msg(ev_msg), .ev_dup(ev_dup)
     );
 
-    // ---- message FIFO: {timestamp, length, first 36 bytes} -------------------------
+    // ---- hold FIFO: {timestamp, length, first 36 bytes} ----------------------------
+    // Holds the messages of a frame until the MAC has judged it; also the queue in front of a busy book.  It stays in the network domain in
+    // both builds, so an undecided message never crosses a clock.
+    // Depth: a frame of 1,514 bytes has room for 103 blocks of the shortest legal length (12 + 2 bytes).  While the next frame brings a
+    // message at most every 1.75 cycles the book takes one per cycle, so on one clock 128 places are never exceeded.  A jumbo frame
+    // with more than 128 messages loses the rest of them, counted in cnt_ovf.
     localparam int MW = TS_W + 304;
-    logic          mq_empty, mq_rd, mq_ovf;
-    logic [MW-1:0] mq_data, f_word, book_word;
-    logic          book_in_valid, book_in_ready;
+    logic              mq_ovf, hold_valid, hold_rd;
+    logic [MSGQ_AW:0]  hold_count;
+    logic [MW-1:0]     hold_word, f_word, book_word;
+    logic              book_in_valid, book_in_ready;
     assign f_word = {f_ts, f_len, f_data[319:32]};
+
+    mdp_pkt_fifo #(.W(MW), .AW(MSGQ_AW)) u_hold (
+        .clk(clk), .rst(rst_n),
+        .wr_en(f_valid), .wr_data(f_word), .wr_commit(f_commit), .wr_abort(f_abort),
+        .rd_valid(hold_valid), .rd_data(hold_word), .rd_en(hold_rd),
+        .count(hold_count), .ovf(mq_ovf)
+    );
 
     /* verilator lint_off PINCONNECTEMPTY */
     if (ASYNC_CORE != 0) begin : g_mq
-        // network -> core crossing
-        mdp_async_fifo #(.W(MW), .AW(MSGQ_AW)) u_msg_fifo (
-            .wclk(clk), .wrst(rst_n), .wr_en(f_valid), .wr_data(f_word),
-            .wfull(), .wovf(mq_ovf), .wcount(dbg_msgq_count),
-            .rclk(clk_core), .rrst(rst_c), .rd_en(mq_rd), .rd_data(mq_data),
+        // network -> core crossing.  It only has to cover its own round trip: when it is full, messages wait in the hold FIFO.
+        logic              mq_empty, mq_rd, x_full;
+        logic [XMSG_AW:0]  x_count;
+        mdp_async_fifo #(.W(MW), .AW(XMSG_AW)) u_msg_fifo (
+            .wclk(clk), .wrst(rst_n), .wr_en(hold_valid && !x_full), .wr_data(hold_word),
+            .wfull(x_full), .wovf(), .wcount(x_count),
+            .rclk(clk_core), .rrst(rst_c), .rd_en(mq_rd), .rd_data(book_word),
             .rempty(mq_empty), .rcount()
         );
-        assign book_in_valid = !mq_empty;
-        assign book_word     = mq_data;
-        assign mq_rd         = !mq_empty && book_in_ready;
+        assign hold_rd        = !x_full;
+        assign book_in_valid  = !mq_empty;
+        assign mq_rd          = !mq_empty && book_in_ready;
+        assign dbg_msgq_count = hold_count + (MSGQ_AW+1)'(x_count);
     end else begin : g_mq
-        logic mq_wr;
-        assign book_in_valid = !mq_empty || f_valid;
-        assign book_word     = mq_empty ? f_word : mq_data;
-        assign mq_rd         = !mq_empty && book_in_ready;
-        assign mq_wr         = f_valid && !(mq_empty && book_in_ready);
-        mdp_fifo #(.W(MW), .AW(MSGQ_AW)) u_msg_fifo (
-            .clk(clk), .rst(rst_n),
-            .wr_en(mq_wr), .wr_data(f_word),
-            .rd_en(mq_rd), .rd_data(mq_data),
-            .empty(mq_empty), .count(dbg_msgq_count), .ovf(mq_ovf)
-        );
+        assign hold_rd        = book_in_ready;
+        assign book_in_valid  = hold_valid;
+        assign book_word      = hold_word;
+        assign dbg_msgq_count = hold_count;
     end
-
     /* verilator lint_on PINCONNECTEMPTY */
 
     // ---- book + trigger (core domain) -----------------------------------------------
@@ -262,7 +279,9 @@ module mdp_itch_top #(
     // A frame takes 12 cycles, and queued frames follow each other without an idle beat.  An order needs a false -> true
     // change of its trigger, so in the long run two messages.  The shortest two are Deletes, 21 bytes each with their length
     // prefix: at most one order per 42 bytes = 5.25 cycles of line rate.  The queue then grows by 1 - 5.25/12 = 0.5625 per
-    // order, so 128 places hold any burst of up to 220 orders.  No depth holds an endless one: cnt_ovf counts what is lost.
+    // order, and by about 10 more behind the last frame, whose messages reach the book one per cycle once the frame is known to be good.
+    // 128 places hold any burst of up to 213 orders (frames of up to 1,514 bytes; 212 with two clocks, where a freed place is seen later).
+    // No depth holds an endless one: cnt_ovf counts what is lost.
     // The word holds price and size as the risk gate approved them, not an index that would be looked up again later.
     localparam int OWD = 80 + TS_W;
     wire [31:0]     ord_px   = cfg_base_px + 32'(ord_lvl) * 32'(TICK);
@@ -345,23 +364,34 @@ module mdp_itch_top #(
     );
 
     // ---- statistics ----------------------------------------------------------------
+    // Messages that found no place in the hold FIFO (mq_ovf comes one cycle after such a message) count only once their frame is known to be
+    // good: a damaged frame has nothing to lose.
+    logic        good_q, over_q;
+    logic [15:0] lost_q;
+    always_ff @(posedge clk) begin
+        good_q <= f_commit;
+        over_q <= f_commit || f_abort;
+        lost_q <= (rst_n || over_q) ? 16'd0 : lost_q + 16'(mq_ovf);
+    end
+
     logic [31:0] cnt_ovf_n, cnt_ovf_c;
     always_ff @(posedge clk) begin
         if (rst_n) begin
             cnt_frm_good <= '0; cnt_frm_bad <= '0; cnt_hb   <= '0; cnt_eos  <= '0;
             cnt_gap      <= '0; cnt_dup     <= '0; cnt_trunc <= '0; cnt_msg <= '0;
-            cnt_ovf_n    <= '0; cnt_kill    <= '0;
+            cnt_ovf_n    <= '0; cnt_kill    <= '0; cnt_fcs   <= '0;
         end else begin
             if (ev_good)        cnt_frm_good <= cnt_frm_good + 32'd1;
             if (ev_bad)         cnt_frm_bad  <= cnt_frm_bad  + 32'd1;
             if (ev_hb)          cnt_hb       <= cnt_hb       + 32'd1;
             if (ev_eos)         cnt_eos      <= cnt_eos      + 32'd1;
             if (ev_gap)         cnt_gap      <= cnt_gap      + 32'd1;
-            if (ev_dup)         cnt_dup      <= cnt_dup      + 32'd1;
+            cnt_dup <= cnt_dup + 32'(ev_dup);
+            cnt_msg <= cnt_msg + 32'(ev_msg);
             if (ev_trunc)       cnt_trunc    <= cnt_trunc    + 32'd1;
-            if (f_valid)        cnt_msg      <= cnt_msg      + 32'd1;
+            if (f_abort)        cnt_fcs      <= cnt_fcs      + 32'd1;
             if (tx_req_valid && tx_drop) cnt_kill <= cnt_kill + 32'd1;
-            if (mq_ovf)         cnt_ovf_n    <= cnt_ovf_n    + 32'd1;
+            if (good_q)         cnt_ovf_n    <= cnt_ovf_n    + 32'(lost_q) + 32'(mq_ovf);
         end
     end
     // order-FIFO overflow is counted where the write happens: the core domain (network when synchronous)
@@ -383,13 +413,16 @@ module mdp_itch_top #(
     // A frame that was started on the bare decision must find its order one cycle later.
     always_ff @(posedge clk)
         if (!rst_n && tx_take && !tx_req_valid) $fatal(1, "mdp_itch_top: frame started without an order");
-    // On one clock the book takes messages faster than the wire can deliver them, so once the RAMs are cleared the message
-    // FIFO never loses one.  With a separate core clock that depends on the clock ratio, and the ORDER FIFO can overflow in
-    // either build (a frame takes 12 cycles): both are counted in cnt_ovf, not asserted.
-    logic ck_rdy;
+    // On one clock the book takes messages faster than the wire can deliver them, and the messages of a 1,514-byte frame (190 beats) fit into
+    // the hold FIFO.  So once the RAMs are cleared no message is lost, unless a longer frame came.  With a separate core clock that depends
+    // on the clock ratio, and the ORDER FIFO can overflow in either build (a frame takes 12 cycles): both are counted in cnt_ovf, not asserted.
+    logic ck_rdy, ck_long;
+    int   ck_beats;                                  // of the open frame
     always_ff @(posedge clk) begin
-        ck_rdy <= !rst_n && o_ready;
-        if (ASYNC_CORE == 0 && ck_rdy && !rst_n && mq_ovf) $fatal(1, "mdp_itch_top: message FIFO overflow on one clock");
+        ck_rdy   <= !rst_n && o_ready;
+        ck_beats <= (rst_n || (s_tvalid && s_tlast)) ? 0 : ck_beats + 32'(s_tvalid);
+        ck_long  <= !rst_n && (ck_long || ck_beats >= 190);
+        if (ASYNC_CORE == 0 && ck_rdy && !rst_n && mq_ovf && !ck_long) $fatal(1, "mdp_itch_top: message FIFO overflow on one clock");
     end
 `endif
 endmodule

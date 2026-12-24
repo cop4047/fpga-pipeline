@@ -24,6 +24,8 @@ message block = length[2] + message[length]     (blocks are packed back-to-back)
 - Gap handling: the design tracks the expected sequence number. On a gap it
   raises a counter and flag (it cannot recover; a real system requests a
   retransmission out of band). Duplicates (seq below expected) are skipped.
+- Damaged frames: the MAC reports a wrong checksum or a line error on `s_tuser`, together with
+  the last beat. Such a frame counts as never received; see [Damaged frames](#damaged-frames).
 
 ## Messages handled by the book
 
@@ -86,6 +88,7 @@ in the timing log. (Outcome: 7 cycles at first, 4 today.)
 `mdp_itch_frame` takes the 64-bit AXI-Stream (with `tkeep`), checks the headers, tracks
 MoldUDP64 sequence numbers and hands over one complete ITCH message per cycle
 (`m_valid`, `m_len`, `m_data` = first 40 bytes in network order, byte 0 at the top).
+A message may only be used once `m_commit` has said that its frame is intact; `m_abort` says that it is not.
 
 How it works:
 
@@ -98,15 +101,16 @@ How it works:
 - A block is only reported when the tracker sees its last byte arrive. A truncated block
   therefore never completes and is dropped at the end of the frame.
 - Sequence handling: a 64-bit expected-sequence register, a two-stage compare after beat 7,
-  a count of leading duplicates to discard, and a gap/resync pulse.
+  a count of leading duplicates to discard, and a gap/resync pulse. The register moves once per frame,
+  two cycles after its last beat, and only if the frame was intact.
 
 Checks (all against `model/itch50.py`):
 
 | Check | Result |
 |---|---|
-| Messages (length + first 40 bytes) and 7 counters, 6 directed + random tests | pass |
+| Messages (length + first 40 bytes) and 7 counters, 11 tests: directed, random, damaged frames, short frames in every order | pass |
 | Random traffic: 12,000 frames back to back with no idle cycles; 6,000 frames with heavy idle (30% of cycles) | pass |
-| Mutation testing: 25 injected framer bugs | 24 killed; 1 equivalent (documented in `tb_itch/mutation_test.py`) |
+| Mutation testing: 38 injected framer bugs | 37 killed; 1 equivalent (documented in `tb_itch/mutation_test.py`) |
 | Verilator `-Wall` | clean |
 
 Added latency: the message is presented **exactly 1 cycle after the beat that holds its last
@@ -118,12 +122,28 @@ One consequence: a 12 to 16-byte first block now ends in beat 9, the cycle in wh
 count for its packet is still being stored, so block 0 uses the registered `seq < expected`
 comparison directly (`test_duplicate_short_first_block`).
 
+### Damaged frames
+
+The Ethernet checksum is the last thing in a frame, so nobody can know earlier whether its messages are right. Until 2026-12-24 there was no input for the
+MAC's verdict: a damaged message could fire an order and stayed in the book ([FIXES.md](FIXES.md)). The rule now:
+
+> A frame with `s_tuser = 1` in its last beat changes nothing but `cnt_fcs`. The design behaves as if it had never arrived.
+
+- **The messages wait in the hold FIFO** (`rtl/mdp_pkt_fifo.sv`, 128 places) until the last beat has come. A good frame releases them all at once, a damaged one frees their places.
+  Nothing has to be undone, because the book never sees them.
+- **It looks like any lost packet.** If an intact copy comes next, it is accepted. If a later packet comes next, `cnt_gap` counts and the design goes on from there; a copy that comes after that is skipped as a duplicate.
+- **What it costs is waiting.** A message waits for the end of its packet and for the messages in front of it, one cycle each, two for a replace. Alone in its packet it waits for nothing.
+  In a full packet the first message waits up to 1.2 us.
+- **What the MAC has to do**: raise `s_tuser` with `s_tlast` if anything was wrong with the frame, as [verilog-ethernet](https://github.com/alexforencich/verilog-ethernet) does. The input must be connected.
+  Left open, synthesis would tie it to "always good", which is the old bug.
+- 128 places are enough for every frame of up to 1,514 bytes: it holds at most 103 messages of the shortest legal length. A longer frame with more than 128 messages loses the rest of them, counted in `cnt_ovf`.
+
 Timing: only as part of the whole design, see [TIMING_LOG.md](TIMING_LOG.md). There is no Fmax of the framer on its own.
 
 ## Book and pipeline (step 3): what was built and how it was checked
 
 `rtl/mdp_itch_book.sv` applies the rules above, one framed message per cycle; `rtl/mdp_itch_top.sv`
-wires framer -> message FIFO (bypassed when empty) -> book -> order FIFO -> `mdp_ouch_tx`.
+wires framer -> hold FIFO -> book -> order FIFO -> `mdp_ouch_tx`. With two clocks a small asynchronous FIFO follows the hold FIFO.
 The older `mdp_top` (ITCH-lite) and its transmitter `mdp_order_tx` are untouched so v1/v2 stay reproducible.
 
 Book pipeline (cycle 0 = the cycle the message is accepted):
@@ -166,24 +186,26 @@ Decisions made while building it:
   64 level prices, so it is exact and needs neither a divider nor a subtract; the cost is 64 small comparators and
   about 900 flops for the table and 320 for partial matches. The table refills itself within 128 cycles of a change of `cfg_base_px`.
 - On one clock the wire cannot outrun the book: the shortest block is 14 bytes (1.75 beats) for one slot, a replace 37 bytes (4.6 beats)
-  for two. A `U` with a wrong length is dropped in one slot, otherwise a stream of short ones could. A message waits at most one
-  cycle, behind a replace. Until 2026-12-23 the book took 3 to 6 cycles per message and lost some in such bursts; see
-  [LATENCY_REPORT.md](LATENCY_REPORT.md). The FIFO is still needed with a slower core clock; overflow is counted, never silent (tested).
+  for two. A `U` with a wrong length is dropped in one slot, otherwise a stream of short ones could. So the book works off a packet faster
+  than the wire brings the next one, and a message waits only for the end of its own packet and for the messages in front of it. Until 2026-12-23 the
+  book took 3 to 6 cycles per message and lost some in such bursts; see [LATENCY_REPORT.md](LATENCY_REPORT.md). With a slower core clock the hold FIFO
+  can overflow; that is counted, never silent (tested).
 
 Results (simulation, Icarus + cocotb, bit-exact against `model/itch50.py`):
 
 | Check | Result |
 |---|---|
 | Book on its own (`make itch-book`) | 7 tests, one message offered in every cycle: 18,000 random messages that mostly depend on the ones just in front, every result checked in its exact cycle; emptying 64 levels one per cycle; exposure limit when a symbol fires every second cycle; slots per message type; all 4,096 slots and all 1,024 {symbol, side, level} totals in use, looked up, replaced, removed, and cleared by a reset; a level total one bit short of its full width; prices that differ from a level's price in a single bit |
-| Full-pipeline tests | 29 tests (some apply to one clock configuration only): directed trigger / drops / replace / width and boundary cases / base near 2^32 / duplicate watchlist names / threshold sweep / base-price sweep / book cycle counts / latency / burst and overload / line-rate bursts of 1,000 to 2,000 messages / microprice boundary / risk limits / live kill switch / OUCH field decode / order queue and overflow / densest order burst / short kill pulse / latency histogram, plus constrained-random (3 seeds x 1,500 frames, about 24 k messages, 8 drop reasons all exercised) |
-| Scoreboards | top-of-book events, drop reasons in order, exact bytes of every order frame, 12 counters |
+| Full-pipeline tests | 32 tests (some apply to one clock configuration only): directed trigger / drops / replace / width and boundary cases / base near 2^32 / duplicate watchlist names / threshold sweep / base-price sweep / book cycle counts / latency / burst and overload / line-rate bursts of 1,000 to 2,000 messages / damaged frames, also as the only cause of an order / largest frames back to back / microprice boundary / risk limits / live kill switch / OUCH field decode / order queue and overflow / densest order burst / short kill pulse / latency histogram, plus constrained-random (3 seeds x 1,500 frames, about 24 k messages, 8 drop reasons all exercised) |
+| Scoreboards | top-of-book events, drop reasons in order, exact bytes of every order frame, 13 counters; on one clock also the exact cycle in which the book takes each message |
 | Mutation testing, book and risk gate | 150 injected bugs: 150 killed |
 | Mutation testing, forwarding paths and cached levels | 156 injected bugs: 155 killed, 1 equivalent |
 | Mutation testing, OUCH transmitter, order queue and early start | 40 injected bugs: 40 killed |
-| Mutation testing, framer | 25 bugs: 24 killed, 1 equivalent |
+| Mutation testing, framer | 38 bugs: 37 killed, 1 equivalent |
+| Mutation testing, hold FIFO and the way of the verdict to the book | 35 bugs, the original one included: 35 killed |
 | Verilator `-Wall` | clean |
 | Yosys xc7 estimate (whole ITCH design, before the 5-cycle book and the signal) | about 4,300 LUT, 3,000 FF, 3 x RAMB36 + 1 x RAMB18, 116 distributed-RAM cells (estimate only) |
-| **Tick-to-trade, idle pipeline (simulated)** | **4 cycles = 25.6 ns at 156.25 MHz** to the first beat of the order frame, for every byte lane where the Add message can start. An order fired by a replace takes 1 more (it is two steps) |
+| **Tick-to-trade, idle pipeline (simulated)** | **4 cycles = 25.6 ns at 156.25 MHz** to the first beat of the order frame, for a message alone in its packet; **5 cycles** behind another message, in every byte lane where it can start. An order fired by a replace takes 1 more (it is two steps) |
 
 Where the cycles go: the framer presents the message in the cycle after the last byte is captured, and the book decides in its fourth cycle (accept, DX, RD, WR). The edge that ends that cycle launches the first beat of the
 order frame, because the header does not depend on the order (next section but one). That is one less than ITCH-lite, in spite of variable-length unaligned messages, 64-bit references
@@ -270,11 +292,11 @@ and no TCP here, and answers from the exchange (accepted, executed, rejected) ar
 
 **Order rate.** A frame takes 12 cycles, but at line rate the book can decide an order every 7.4 (add, delete, add, ...) and, with the
 microprice signal, every 5.25 (two 21-byte Deletes). Bursts wait in the 128-entry order FIFO and leave as back-to-back frames without an idle
-beat. That holds any burst of up to 220 orders without a loss (`test_order_burst`). A longer one at that rate still overflows: the
+beat. That holds any burst of up to 213 orders without a loss, 212 with two clocks (`test_order_burst`). A longer one at that rate still overflows: the
 newest order is lost, counted in `cnt_ovf`, and stays counted in the exposure. The last order of a full queue leaves about 10 us after its message.
 
 **The MAC has to do the rest.** The output has no `tready`. On a 10 Gb/s wire a 91-byte frame takes 115 byte times (preamble, checksum and
-inter-frame gap included) = 14.4 cycles, not 12, so the MAC must buffer about 2.4 cycles (19 bytes) for every queued frame: about 4 KB for 220.
+inter-frame gap included) = 14.4 cycles, not 12, so the MAC must buffer about 2.4 cycles (19 bytes) for every queued frame: about 4 KB for 213.
 
 ## Hardware timestamps and clock crossing (step 4)
 

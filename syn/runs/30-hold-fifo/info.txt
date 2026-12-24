@@ -1,0 +1,5 @@
+run:        30-hold-fifo
+date:       2026-12-24 05:17
+git commit: 5634256   (rtl: UNCOMMITTED CHANGES IN rtl/)
+top:        mdp_itch_top   ASYNC_CORE=0   part=xc7k70tfbg676-2   period=6.4 ns   core_period=4.0 ns
+flow:       effort=normal place=Explore margin=0.100 ns (place and margin only used with effort=high)

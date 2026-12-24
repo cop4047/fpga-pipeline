@@ -1,12 +1,13 @@
 """cocotb testbench for mdp_itch_top (framer + ITCH 5.0 book + order transmitter).
 
-The Python model (model/itch50.py) consumes exactly the frames the RTL sees.  Six
-RTL observation points are scoreboarded against it:
+The Python model (model/itch50.py) consumes the frames the RTL sees, except the ones that are sent
+as damaged (s_tuser): the RTL has to behave as if they had never come.  Six RTL observation points are
+scoreboarded against it:
   * top-of-book tap  -> after every message the book applies
   * drop tap         -> every rejected message with its 4-bit reason
   * risk-reject tap  -> every order the pre-trade gate refused, with its reason mask
   * order AXI-Stream -> the exact bytes of every transmitted order frame, 12 consecutive beats, legal tkeep / tlast
-  * statistics counters (frames, heartbeats, gaps, duplicates, messages, ignored, ...)
+  * statistics counters (frames, heartbeats, gaps, duplicates, messages, ignored, ...); cnt_fcs is the number of damaged frames
   * hardware timestamps: the latency the RTL measures for every order must equal what the
     testbench derives, from the simulator's own clock, as (launch edge of the order) minus
     (capture edge of the last byte of the message that triggered it)
@@ -44,7 +45,7 @@ def now_ps():
 
 
 RESULTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results_pipeline.json")
-TTT = 4                                # tick-to-trade, one clock, idle pipeline (cycles)
+TTT = 4                                # tick-to-trade, one clock, idle pipeline, message alone in its packet (cycles)
 FRAME_BEATS = 12
 
 
@@ -74,6 +75,8 @@ class Env:
         self.core_phase = CORE_PHASE_PS
         self._core_task = None
         self.probe_first, self.probes = {}, {}
+        self.noise = random.Random(99)       # for s_tuser where nobody may look at it
+        self.n_bad = 0                       # damaged frames sent
         self._mon = []
         self._clk = False
         self._cur = bytearray()
@@ -192,6 +195,7 @@ class Env:
         self.tobs.clear(); self.drops.clear(); self.orders.clear(); self.rejects.clear()
         self.order_first_t.clear(); self.probe_first.clear()
         self.lats.clear(); self.frame_beats.clear()
+        self.n_bad = 0
         self.probes = probes or {}
         d = self.dut
         for m in self._mon:
@@ -207,6 +211,7 @@ class Env:
         d.s_tkeep.value = 0
         d.s_tvalid.value = 0
         d.s_tlast.value = 0
+        d.s_tuser.value = 0
         self._apply_cfg()
         for _ in range(4):
             await RisingEdge(d.clk)
@@ -282,15 +287,16 @@ class Env:
             else:
                 assert not self._cur, f"gap inside an order frame after {len(self._cur)} bytes"
 
-    async def send_frame(self, f, rng=None, gap=0, idle_in_frame=0.0, flow_ctl=True, feed_model=True):
-        """Drive one frame; returns the time (ps) of the edge that captured its last beat."""
+    async def send_frame(self, f, rng=None, gap=0, idle_in_frame=0.0, flow_ctl=True, bad=False):
+        """Drive one frame; returns the time (ps) of the edge that captured its last beat.
+        bad: the MAC flags the frame as damaged.  The model must not be told about it."""
         d = self.dut
-        if feed_model:
+        if not bad:
             self.model.process_frame(f)
-        if flow_ctl:
-            # emulate a traffic-shaped feed: do not start a frame while the message FIFO
-            # is already well filled (overload behaviour is tested separately)
-            while int(d.dbg_msgq_count.value) > 16:
+        if flow_ctl and ASYNC:
+            # for core clocks that are slower than the wire, emulate a traffic-shaped feed: do not start a frame while the
+            # message FIFO is well filled (overload is tested separately).  One clock keeps up with everything.
+            while int(d.dbg_msgq_count.value) > 64:
                 await RisingEdge(d.clk)
         beats = [f[i:i + 8] for i in range(0, len(f), 8)]
         t_last = None
@@ -298,19 +304,24 @@ class Env:
         for i, b in enumerate(beats):
             while idle_in_frame and rng.random() < idle_in_frame:
                 d.s_tvalid.value = 0
+                d.s_tuser.value = self.noise.getrandbits(1)
                 await RisingEdge(d.clk)
             n = len(b)
             d.s_tdata.value = int.from_bytes(b + bytes(8 - n), "little")
             d.s_tkeep.value = (1 << n) - 1
             d.s_tvalid.value = 1
             d.s_tlast.value = int(i == len(beats) - 1)
+            d.s_tuser.value = int(bad) if i == len(beats) - 1 else self.noise.getrandbits(1)
             await RisingEdge(d.clk)
             t_last = now_ps()
             bt.append(t_last)
-        if feed_model:
+        if bad:
+            self.n_bad += 1
+        else:
             self.frame_beats.append(bt)
         d.s_tvalid.value = 0
-        d.s_tlast.value = 0
+        d.s_tlast.value = self.noise.getrandbits(1)
+        d.s_tuser.value = self.noise.getrandbits(1)
         for _ in range(gap):
             await RisingEdge(d.clk)
         return t_last
@@ -345,13 +356,22 @@ class Env:
         want = dict(cnt_rej=len(m.rejects), cnt_kill=0, cnt_frm_good=s["frm_good"], cnt_frm_bad=s["frm_bad"], cnt_hb=s["heartbeats"],
                     cnt_eos=s["eos"], cnt_gap=s["gaps"], cnt_dup=s["dups"], cnt_trunc=s["trunc"],
                     cnt_msg=s["msgs"], cnt_ign=s["ignored"], cnt_drop=len(m.drops),
-                    cnt_ord=len(m.orders_tx))
+                    cnt_ord=len(m.orders_tx), cnt_fcs=self.n_bad)
         got = {k: int(getattr(d, k).value) for k in want}
         assert got == want, "counters differ:\n" + "\n".join(
             f" {k}: rtl={got[k]} model={want[k]}" for k in want if got[k] != want[k])
         if not allow_ovf:
             assert int(d.cnt_ovf.value) == 0, "unexpected FIFO overflow"
             self.check_latency()
+
+    def accept_edges(self):
+        """One clock: the edge at which the book has to take each message.  In the cycle after the last beat of its frame, or right
+        behind the message in front of it (a replace takes two cycles)."""
+        out, free = [], 0
+        for m, (fno, _) in zip(self.model.emitted, self.model.emit_pos):
+            out.append(max(self.frame_beats[fno][-1] + PERIOD_PS, free))
+            free = out[-1] + PERIOD_PS * (1 + test_book.two_slots(m))
+        return out
 
     def expected_latency(self, i):
         """What the hardware should have measured for order i, from simulator time alone."""
@@ -462,7 +482,7 @@ async def test_reset_state(dut):
     for _ in range(20):
         await RisingEdge(dut.clk)
     assert int(dut.m_tvalid.value) == 0
-    for n in ("cnt_frm_good", "cnt_frm_bad", "cnt_msg", "cnt_ign", "cnt_drop", "cnt_ord", "cnt_ovf"):
+    for n in ("cnt_frm_good", "cnt_frm_bad", "cnt_fcs", "cnt_msg", "cnt_ign", "cnt_drop", "cnt_ord", "cnt_ovf"):
         assert int(getattr(dut, n).value) == 0, n
     assert not env.tobs and not env.drops and not env.orders
 
@@ -494,6 +514,101 @@ async def test_directed_trigger(dut):
     f = parse_ouch(o)
     assert f["price"] == px(cfg, 20) and f["shares"] == cfg.qty and f["stock"] == cfg.watch[1]   # price = best ask
     assert [parse_ouch(x)["token"] for x in env.orders] == [cfg.tok_prefix + b"0000000%d" % i for i in (1, 2, 3, 4)]
+
+
+@cocotb.test()
+async def test_damaged_trigger(dut):
+    """The case of the audit (docs/AUDIT.md, finding 3): a sell order far above the threshold arrives with a price far below it, and with a
+    wrong checksum.  No order leaves, the book does not change and no sequence number is used, so the good copy is not a duplicate.  With
+    0, 1 and 60 messages behind the trigger: the first version sent the order while the rest of the frame was still arriving."""
+    env = Env(dut)
+    cfg = env.cfg                                       # buy threshold = level 25
+    S, rest = I.SIDE_S, I.pack_other(ord("S"))
+    for behind in (0, 1, 60):
+        for gap in (0, 1, 40):                          # the good copy comes right behind it, or after everything has settled
+            for first in (False, True):                 # is the damaged frame the first one after the reset?
+                await env.start(cfg)
+                seq = 1
+                if not first:
+                    await env.send_frame(I.build_frame([rest], cfg, seq))
+                    seq += 1
+                await env.send_frame(I.build_frame([add(1, S, 100, 0, 0, cfg)] + [rest] * behind, cfg, seq), bad=True, gap=gap)
+                await env.send_frame(I.build_frame([add(1, S, 100, 0, 50, cfg)] + [rest] * behind, cfg, seq))
+                await env.drain()
+                env.check()
+                assert not env.orders and len(env.tobs) == 1 and int(dut.cnt_fcs.value) == 1
+                await env.send_frame(I.build_frame([I.pack_replace(1, 2, 100, px(cfg, 0))], cfg, seq + 1 + behind))
+                await env.drain()
+                env.check()
+                assert len(env.orders) == 1             # the trigger is still armed, and this time the price is true
+
+
+@cocotb.test()
+async def test_damaged_frames(dut):
+    """Damaged frames in front of the good ones, at line rate, in three kinds of traffic: the general one, an uncrossed market with the
+    microprice signal and an exposure limit, and full frames in which every second message sends an order.  All results are those of the good
+    frames alone."""
+    env = Env(dut)
+    n = int(os.environ.get("ITCH_FRAMES", "1500")) // 4
+    sig = I.Cfg(sig_en=1, sig_edge=9, buy_px=1_500_000 + 40 * 100, max_exp=30_000)
+    dense = I.Cfg(sig_en=1, sig_edge=8, max_exp=(1 << 32) - 1, buy_px=1_500_000 + 63 * 100)
+    burst = sum(fastest_orders(dense, 180), [])
+    for name, cfg, frames in (("general", I.Cfg(), I.gen_traffic(random.Random(71), I.Cfg(), n)),
+                              ("signal", sig, I.gen_quotes(random.Random(72), sig, n)),
+                              ("dense orders", dense, [I.build_frame(burst[i:i + 38], dense, 1 + i) for i in range(0, len(burst), 38)])):
+        await env.start(cfg)
+        rng = random.Random(name)
+        for i, f in enumerate(frames):
+            for _ in range(rng.choice((0, 1, 1, 2))):
+                await env.send_frame(I.damaged(rng, frames, i), rng, bad=True, gap=rng.choice((0, 0, 0, 1)), idle_in_frame=0.02)
+            await env.send_frame(f, rng, gap=rng.choice((0, 0, 0, 1)), idle_in_frame=0.02)
+        await env.drain()
+        env.check()
+        dut._log.info(f"{name}: {env.n_bad} damaged frames among {len(frames)} good ones; {len(env.tobs)} book updates and {len(env.orders)} orders, as without them")
+        assert env.n_bad > 0.5 * len(frames) and len(env.orders) > 20
+
+
+@cocotb.test()
+async def test_full_frames(dut):
+    """The largest standard frames (1,514 bytes) without a pause, filled with the shortest blocks (103), Deletes (69) or Replaces (39, two
+    cycles each), in every order.  All messages of a frame wait for its end, and none is lost.  In a longer frame only 128 messages
+    find a place.  The others are counted, unless the frame is damaged: then there is nothing to lose, and the counter must not move."""
+    env = Env(dut)
+    await env.start(I.Cfg(en=0))
+    cfg, seq, peak = env.cfg, 1, [0]
+    fill = lambda m: [m] * ((1514 - I.BLOCKS_OFF) // (len(m) + 2))
+    short, dele, repl = (fill(m) for m in (I.pack_other(ord("S")), I.pack_delete(7), I.pack_replace(7, 7, 100, px(cfg, 20))))
+    assert (len(short), len(dele), len(repl)) == (103, 69, 39)
+
+    async def watch():
+        while True:
+            await RisingEdge(dut.clk)
+            peak[0] = max(peak[0], int(dut.dbg_msgq_count.value))
+    w = cocotb.start_soon(watch())
+    for a in (short, dele, repl):
+        for b in (short, dele, repl):
+            for c in (short, dele, repl):
+                for ms in ([add(7, I.SIDE_S, 100, 1, 20, cfg)], a, b, c):
+                    await env.send_frame(I.build_frame(ms, cfg, seq), flow_ctl=False)
+                    seq += len(ms)
+    await env.drain()
+    w.cancel()
+    env.check()
+    dut._log.info(f"largest frames back to back: {len(env.model.emitted)} messages, none lost, peak message-FIFO depth {peak[0]}")
+    assert 100 <= peak[0] <= 128
+    for n in (127, 128, 129, 200, 1100):
+        await env.start(cfg)
+        f = I.build_frame([I.pack_other(ord("S"))] * n, cfg, 1)
+        await env.send_frame(f, bad=True)
+        await env.send_frame(I.build_frame([add(1, I.SIDE_S, 5, 0, 20, cfg)], cfg, 1))
+        await env.drain()
+        env.check()                                     # also: no overflow counted
+        await env.send_frame(I.build_frame([I.pack_other(ord("S"))] * n, cfg, 2))
+        await env.send_frame(I.build_frame([I.pack_delete(1)], cfg, 2 + n))
+        await env.drain()
+        lost = max(n - 128, 0)
+        assert int(dut.cnt_ovf.value) == lost and int(dut.cnt_ign.value) == n - lost and int(dut.cnt_msg.value) == n + 2, n
+        assert [t[3] for t in env.tobs] == [1, 0] and int(dut.cnt_fcs.value) == 1 and int(dut.cnt_gap.value) == 0
 
 
 @cocotb.test()
@@ -1104,10 +1219,10 @@ async def send_all(env, msgs, seq, **kw):
 
 @cocotb.test()
 async def test_order_burst(dut):
-    """The densest burst of orders that line rate allows (one per two Deletes): 64 and 220 orders, the number the order FIFO is
-    sized for, lose nothing, leave bit-exact and in order, and the frames follow each other without an idle beat.  300 are too
-    many: the loss is counted, and what leaves is whole."""
-    env = Env(dut)
+    """The densest burst of orders that line rate allows (one per two Deletes): 64 orders and the number the order FIFO is sized for (213,
+    with two clocks 212) lose nothing, leave bit-exact and in order, and the frames follow each other without an idle beat.  One order more
+    is one too many: the loss is counted, and what leaves is whole."""
+    env, limit = Env(dut), 213 - ASYNC
     cfg = I.Cfg(sig_en=1, sig_edge=8, max_exp=(1 << 32) - 1)
     cfg.buy_px = cfg.base_px + 63 * cfg.tick
     peak = [0]
@@ -1116,7 +1231,7 @@ async def test_order_burst(dut):
         while True:
             await RisingEdge(dut.clk)
             peak[0] = max(peak[0], int(dut.dbg_ordq_count.value))
-    for n in (64, 220, 300):
+    for n in (64, limit, limit + 1, 300):
         await env.start(cfg)
         prep, burst = fastest_orders(cfg, n)
         seq = await send_all(env, prep, 1)
@@ -1135,12 +1250,12 @@ async def test_order_burst(dut):
                       f"last order waited {max(env.lats) / 2 ** (TS_W - 32):.0f} ns")
         assert int(dut.cnt_ord.value) == n == sent + ovf and len(bt) < 6 * n
         assert gaps[1:] == [FRAME_BEATS] * (sent - 2), "idle beats between queued frames"
-        if n <= 220:
+        if n <= limit:
             assert ovf == 0
             env.check()
-            assert n < 220 or peak[0] > 100, "the burst does not use the depth it is meant to prove"
+            assert n < limit or peak[0] == 128, "the burst does not use the depth it is meant to prove"
         else:
-            assert ovf > 0 and peak[0] == 128 and int(dut.lat_cnt.value) == sent
+            assert (ovf == 1 if n == limit + 1 else ovf > 1) and peak[0] >= 127 and int(dut.lat_cnt.value) == sent
             assert [parse_ouch(o)["token"][6:] for o in env.orders] == [b"%08X" % (i + 1) for i in range(sent)]
 
 
@@ -1158,6 +1273,8 @@ async def test_kill_pulse(dut):
         seq = await send_all(env, prep, 1)
         await env.drain()
         seq = await send_all(env, burst[:-2], seq, flow_ctl=False)
+        while int(dut.dbg_msgq_count.value):
+            await RisingEdge(dut.clk)
         for _ in range(20 + wait):
             await RisingEdge(dut.clk)
         waiting = int(dut.dbg_ordq_count.value)
@@ -1215,8 +1332,8 @@ async def test_random_signal(dut):
 
 @cocotb.test()
 async def test_latency_signal(dut):
-    """Tick-to-trade is the same in every start lane with the microprice signal and all risk limits active,
-    whether the update that fires is an ask Add, a bid Add or an Execute of the ask."""
+    """Tick-to-trade with the microprice signal and all risk limits active is the same as without them, whether the update that fires is
+    an ask Add, a bid Add or an Execute of the ask: alone in its packet, and behind another message, in every start lane."""
     if ASYNC:
         return
     env = Env(dut)
@@ -1227,19 +1344,20 @@ async def test_latency_signal(dut):
              "ask execute": ([add(1, S, 101, 0, 10, cfg), add(2, B, 100, 0, 9, cfg)], I.pack_exec(1, 1))}
     res = {}
     for name, (pre, m) in kinds.items():
-        for padlen in range(12, 20):
+        for padlen in (None, *range(12, 20)):
             await env.start(cfg)
             await env.send_frame(I.build_frame(pre, cfg, 1))
             await env.drain()
             assert not env.orders
-            t = await env.send_frame(I.build_frame([I.pack_other(ord("S"), padlen), m], cfg, 1 + len(pre)))
+            front = [] if padlen is None else [I.pack_other(ord("S"), padlen)]
+            t = await env.send_frame(I.build_frame(front + [m], cfg, 1 + len(pre)))
             await env.drain()
             env.check()
             assert len(env.orders) == 1
-            res.setdefault(name, {})[(64 + padlen) % 8] = round((env.order_first_t[0] - t) / PERIOD_PS) - 1
-    dut._log.info(f"tick-to-trade with signal and risk gate (simulated), by start lane: {res}")
-    assert all(len(v) == 8 and set(v.values()) == {TTT} for v in res.values()), res
-    _save("latency_signal", {k: {str(l): c for l, c in sorted(v.items())} for k, v in res.items()})
+            res.setdefault(name, {})["alone" if padlen is None else str((64 + padlen) % 8)] = round((env.order_first_t[0] - t) / PERIOD_PS) - 1
+    dut._log.info(f"tick-to-trade with signal and risk gate (simulated), alone and behind another message by start lane: {res}")
+    assert all(len(v) == 9 and all(c == TTT + (k != "alone") for k, c in v.items()) for v in res.values()), res
+    _save("latency_signal", res)
 
 
 @cocotb.test()
@@ -1247,8 +1365,10 @@ async def test_latency(dut):
     """Tick-to-trade in clock cycles on an idle pipeline (simulated, not a hardware measurement).
 
     Definition: clock edge that captures the LAST beat of the market-data frame -> clock edge
-    at which the FIRST beat of the order frame is launched on the output register.  Measured
-    for an Add that starts in each byte lane; the framer's cost must not depend on it.
+    at which the FIRST beat of the order frame is launched on the output register.  Measured for a
+    message alone in its packet (it always starts in lane 0; a Replace takes one cycle more), and for an
+    Add behind another message, in each start lane.  Both messages wait for the verdict on their packet, and
+    the book takes them one after the other: one cycle more, in every lane.
     """
     env = Env(dut)
     probes = {
@@ -1258,43 +1378,39 @@ async def test_latency(dut):
         "order_req": dut.u_book.ord_valid,
         "tx_first_beat": dut.m_tvalid,
     }
-    await env.start(probes=probes)
     cfg = env.cfg
-    results = {}
-    for padlen in range(12, 20):                      # shifts the Add's start lane across all 8 values
+    m = add(1, I.SIDE_S, 25, 0, 10, cfg)               # ask <= threshold => fires
+    cases = [("alone", kind, None) for kind in "AFU"] + [("behind_one", str((62 + 2 + pad) % 8), pad) for pad in range(12, 20)]
+    out = {"alone": {}, "behind_one": {}, "stages": {}}
+    for group, key, pad in cases:
         await env.start(cfg, probes=probes)
-        for _ in range(10):
+        ms = [m] if pad is None else [I.pack_other(ord("S"), pad), m]
+        if key == "F":
+            ms = [add(1, I.SIDE_S, 25, 0, 10, cfg, mpid=True)]
+        elif key == "U":
+            await env.send_frame(I.build_frame([add(1, I.SIDE_S, 25, 0, 40, cfg)], cfg, 1))
+            ms = [I.pack_replace(1, 2, 25, px(cfg, 10))]
+        for _ in range(20):
             await RisingEdge(dut.clk)
-        pre = I.pack_other(ord("S"), padlen)
-        m = add(1, I.SIDE_S, 25, 0, 10, cfg)           # ask <= threshold => fires
-        f = I.build_frame([pre, m], cfg, 1)
-        start_lane = (62 + 2 + padlen) % 8
-        t_last = await env.send_frame(f, gap=0)
+        t_last = await env.send_frame(I.build_frame(ms, cfg, 1 + len(env.model.emitted)))
         await env.drain()
         env.check()
         assert len(env.orders) == 1
         cyc = lambda t: round((t - t_last) / PERIOD_PS) - 1
-        stages = {k: cyc(v) for k, v in env.probe_first.items()}
-        results[start_lane] = (cyc(env.order_first_t[0]), stages)
-    lat = {k: v[0] for k, v in results.items()}
-    dut._log.info(f"tick-to-trade (simulated) by start lane of the Add block: {lat}")
-    dut._log.info(f"stage last-seen for lane {min(lat, key=lat.get)} (best): {results[min(lat, key=lat.get)][1]}")
-    dut._log.info(f"stage last-seen for lane {max(lat, key=lat.get)} (worst): {results[max(lat, key=lat.get)][1]}")
-    best, worst = min(lat.values()), max(lat.values())
+        out[group][key] = cyc(env.order_first_t[0])
+        out["stages"][f"{group} {key}"] = {k: cyc(v) for k, v in env.probe_first.items()}
+    dut._log.info(f"tick-to-trade (simulated): alone in the packet {out['alone']}, behind one message by start lane {out['behind_one']}")
+    dut._log.info(f"stages last seen: {out['stages']['alone A']} alone, {out['stages']['behind_one 0']} behind one message")
     if not ASYNC:                                     # with two clocks the crossings add phase-dependent cycles
-        assert len(lat) == 8 and best == worst == TTT, f"tick-to-trade must be {TTT} cycles for every start lane: {lat}"
-    _save("latency" if not ASYNC else "latency_async_cycles_of_net_clock", {"cycles_by_start_lane": {str(k): v for k, v in sorted(lat.items())},
-                      "best_cycles": best, "worst_cycles": worst,
-                      "best_ns_at_156p25MHz": round(best * 6.4, 1), "worst_ns_at_156p25MHz": round(worst * 6.4, 1),
-                      "stages_best": results[min(lat, key=lat.get)][1],
-                      "stages_worst": results[max(lat, key=lat.get)][1]})
+        assert out["alone"] == {"A": TTT, "F": TTT, "U": TTT + 1}, out["alone"]
+        assert len(out["behind_one"]) == 8 and set(out["behind_one"].values()) == {TTT + 1}, out["behind_one"]
+    _save("latency" if not ASYNC else "latency_async_cycles_of_net_clock", out)
 
 
 @cocotb.test()
 async def test_burst_and_overflow(dut):
-    """With one clock the wire cannot overload the book: not even 2,000 of the shortest blocks back to back wait in
-    the message FIFO.  With a core clock too slow for that, the 64-deep FIFO fills and what does not fit is COUNTED,
-    never silently lost."""
+    """With one clock the wire cannot overload the book: of 2,000 of the shortest blocks back to back, never more than the messages of one
+    frame are in the message FIFO.  With a core clock too slow for that the FIFO fills, and what does not fit is COUNTED, never silently lost."""
     env = Env(dut)
     await env.start()
     cfg = env.cfg
@@ -1316,7 +1432,7 @@ async def test_burst_and_overflow(dut):
     w.cancel()
     env.check()
     dut._log.info(f"35-message frame: peak message-FIFO depth {peak[0]}")
-    assert len(env.tobs) == 35 and (ASYNC or peak[0] == 0)
+    assert len(env.tobs) == 35 and peak[0] <= 35
     # Shortest block = 14 bytes (1.75 beats = 11.2 ns).  A separate core clock is slowed to 50 MHz to overload the
     # book across the clock-domain crossing: the async FIFO must count, not corrupt.
     if ASYNC:
@@ -1340,7 +1456,7 @@ async def test_burst_and_overflow(dut):
     if ASYNC:
         assert ovf > 0, "expected overflow under sustained overload"
     else:
-        assert ovf == 0 and peak[0] == 0, "the book fell behind the wire"
+        assert ovf == 0 and peak[0] <= 100, "the book fell behind the wire"
     assert ign + ovf == msgs, "every message is either processed or counted as overflow"
 
 
@@ -1408,7 +1524,9 @@ def burst_mixes(cfg):
 async def test_line_rate_burst(dut):
     """Bursts of 1,000 to 2,000 messages with s_tvalid high in every cycle (no gap between frames, which is more than 10 Gb/s
     Ethernet can deliver).  For every message: cycles it waited in front of the book, and cycles from its last byte to the
-    updated top of book.  One clock: nothing ever waits more than the one slot a replace takes, and the wait does not grow."""
+    updated top of book.  One clock: the book takes the messages of a frame one after the other, from the cycle after the frame's last
+    beat on, or as soon as it is done with the frame in front.  Every frame takes the wire longer than it takes the book, so the backlog
+    is never more than the largest frame: the wait does not grow with the length of a burst."""
     env = Env(dut)
     await env.start()
     report = {}
@@ -1443,11 +1561,14 @@ async def test_line_rate_burst(dut):
         assert flat[-1] - flat[0] == (len(flat) - 1) * PERIOD_PS, "the burst has a gap"
         n = len(msgs)
         assert len(acc) == n == len(env.model.emitted)
+        inside = [[m for m, (f, _) in zip(msgs, env.model.emit_pos) if f == i] for i in range(len(frames))]
+        assert depth[0] <= max(map(len, inside)), f"{name}: {depth[0]} messages are waiting, more than the largest frame has"
+        assert all(sum(1 + test_book.two_slots(m) for m in ms) <= len(b) for ms, b in zip(inside, bt)), f"{name}: the wire is faster than the book"
         if ASYNC:
             dut._log.info(f"{name}: {n} messages, no overflow, peak FIFO depth {depth[0]}")
-            assert depth[0] <= 8, f"{name}: queue builds up to {depth[0]}"
             continue
         cap = [bt[f][off // 8] for f, off in env.model.emit_pos]  # edge that captured each message's last byte
+        end = [bt[f][-1] for f, _ in env.model.emit_pos]          # edge that captured its frame's last beat
         wait = [(a - c) // PERIOD_PS - 1 for a, c in zip(acc, cap)]
         ref = I.Model(cfg)                                        # which messages update the book
         upd = []
@@ -1462,17 +1583,15 @@ async def test_line_rate_burst(dut):
         ttt = [round(x / 2 ** (TS_W - 32) / (PERIOD_PS / 1000)) for x in env.lats]
         stat = lambda v: dict(min=min(v), p50=pct(v, 50), p99=pct(v, 99), max=max(v)) if v else None
         quarter = n // 4
+        behind = [(a - e) // PERIOD_PS - 1 for a, e in zip(acc, end)]             # cycles between the verdict and the book
         report[name] = dict(messages=n, frames=len(frames), beats=len(flat), beats_per_message=round(len(flat) / n, 2),
-                            peak_fifo=depth[0], waited=sum(x > 0 for x in wait), wait=stat(wait), wire_to_book=stat(lat),
+                            peak_fifo=depth[0], wait=stat(wait), wait_after_verdict=stat(behind), wire_to_book=stat(lat),
                             orders=len(ttt), tick_to_trade=stat(ttt),
                             wait_first_last_quarter=[max(wait[:quarter]), max(wait[-quarter:])])
         dut._log.info(f"{name}: {report[name]}")
-        if os.environ.get("BURST_REPORT_ONLY") != "1":
-            assert max(wait) <= 1 and depth[0] <= 1, f"{name}: a message waited {max(wait)} cycles, FIFO depth {depth[0]}"
-            for i, x in enumerate(wait):
-                assert x == 0 or test_book.two_slots(msgs[i - 1]), f"{name}: message {i} waited without a replace in front of it"
-            assert all(x == TTT + wait[i] + test_book.two_slots(msgs[i]) for i, x in zip(upd, lat)), name
-            assert name != "market mix" or (len(ttt) >= 45 and set(ttt) <= {TTT, TTT + 1}), ttt
+        assert acc == env.accept_edges(), f"{name}: the book did not take a message in the cycle in which it could"
+        assert all(t == acc[i] + PERIOD_PS * (TTT + test_book.two_slots(msgs[i])) for i, t in zip(upd, tob_t)), name
+        assert name != "market mix" or len(ttt) >= 45, ttt
     if not ASYNC:
         _save("line_rate_burst", report)
 
@@ -1480,8 +1599,9 @@ async def test_line_rate_burst(dut):
 @cocotb.test()
 async def test_replay_burst(dut):
     """The path of scripts/replay_itch_pcap.py in small: multi-symbol bursts with a real time axis (lone messages, full frames,
-    quiet periods), every frame at its start cycle on a 10 Gb/s wire.  Bit-exact, and on one clock the time a message takes
-    does not depend on the traffic: 4 cycles, 5 for a replace.  Long idle periods are cut to 100 cycles."""
+    quiet periods), every frame at its start cycle on a 10 Gb/s wire.  Bit-exact, and on one clock every book update comes in the cycle
+    that the end of its frame and the messages in front of it leave: 4 cycles (5 for a replace) for a message that is alone in its frame.
+    Long idle periods are cut to 100 cycles."""
     env = Env(dut)
     await env.start(I.Cfg(buy_px=1_500_000 + 32 * 100))
     cfg, n = env.cfg, 0
@@ -1508,12 +1628,18 @@ async def test_replay_burst(dut):
     if ASYNC:
         return
     w.cancel()
-    lat = []
+    lat, alone, acc = [], 0, env.accept_edges()
+    size = [sum(f == i for f, _ in m.emit_pos) for i in range(len(frames))]
     for t, i in zip(tob_t, m.tob_msg):
-        fno, off = m.emit_pos[i]
+        (fno, off), two = m.emit_pos[i], test_book.two_slots(m.emitted[i])
+        assert t == acc[i] + PERIOD_PS * (TTT + two), i
         lat.append((t - env.frame_beats[fno][off // 8]) // PERIOD_PS - 1)
-        assert lat[-1] == TTT + (m.emitted[i][0] == ord("U")) or (lat[-1] == TTT + 1 and m.emitted[i - 1][0] == ord("U")), (i, lat[-1])
-    dut._log.info(f"{len(frames)} frames, {len(lat)} book updates, {len(env.orders)} orders; last byte -> book p50 {pct(lat, 50)}, p99 {pct(lat, 99)}, max {max(lat)} cycles")
+        if size[fno] == 1:
+            alone += 1
+            assert lat[-1] == TTT + two, (i, lat[-1])
+    assert alone > 50
+    dut._log.info(f"{len(frames)} frames, {len(lat)} book updates ({alone} alone in their frame), {len(env.orders)} orders; "
+                  f"last byte -> book p50 {pct(lat, 50)}, p99 {pct(lat, 99)}, max {max(lat)} cycles")
 
 
 @cocotb.test()
@@ -1539,35 +1665,33 @@ async def test_latency_hw(dut):
     """Tick-to-trade as measured BY THE HARDWARE (RTC timestamps -> mdp_lat_stats), idle pipeline.
 
     env.check() already proves each reading equals the simulator timeline.  Here the numbers are
-    recorded.  Single clock: the result is a whole number of 156.25 MHz cycles (and equals what
-    test_latency counts).  Two clocks: it is real time, and includes both FIFO crossings."""
+    recorded, for an Add alone in its packet and behind another message.  Single clock: the result is a
+    whole number of 156.25 MHz cycles (and equals what test_latency counts).  Two clocks: it is real time, and
+    includes both FIFO crossings; eight start times meet every phase that 156.25 and 250 MHz can have."""
     env = Env(dut)
     cfg = env.cfg
     ns = lambda v: v / 2 ** (TS_W - 32)
-    res = {}
-    for padlen in range(12, 20):                      # the Add's start lane takes all 8 values
-        await env.start(cfg)
-        for _ in range(10):
-            await RisingEdge(dut.clk)
-        pre = I.pack_other(ord("S"), padlen)
-        m = add(1, I.SIDE_S, 25, 0, 10, cfg)          # ask <= threshold => fires
-        await env.send_frame(I.build_frame([pre, m], cfg, 1), gap=0)
-        await env.drain()
-        env.check()
-        assert len(env.lats) == 1 and len(env.orders) == 1
-        res[(62 + 2 + padlen) % 8] = ns(env.lats[0])
-        assert int(dut.lat_cnt.value) == 1 and int(dut.lat_last.value) == env.lats[0]
+    res = {"alone": [], "behind_one": []}
+    for group in res:
+        for k in range(8):                            # behind another message: the start lane takes all 8 values
+            await env.start(cfg)
+            for _ in range(10 + k):
+                await RisingEdge(dut.clk)
+            pre = [I.pack_other(ord("S"), 12 + k)] if group == "behind_one" else []
+            m = add(1, I.SIDE_S, 25, 0, 10, cfg)      # ask <= threshold => fires
+            await env.send_frame(I.build_frame(pre + [m], cfg, 1), gap=0)
+            await env.drain()
+            env.check()
+            assert len(env.lats) == 1 and len(env.orders) == 1
+            res[group].append(ns(env.lats[0]))
+            assert int(dut.lat_cnt.value) == 1 and int(dut.lat_last.value) == env.lats[0]
     if not ASYNC:
-        for lane, v in res.items():
-            cyc = v / (PERIOD_PS / 1000)
-            assert abs(cyc - round(cyc)) < 0.005, f"lane {lane}: {v} ns is not a whole number of cycles"
-        assert {round(v / (PERIOD_PS / 1000)) for v in res.values()} == {TTT}, f"must be {TTT} cycles for every lane: {res}"
-    best, worst = min(res.values()), max(res.values())
-    dut._log.info(f"hardware-measured tick-to-trade ({'two clocks' if ASYNC else 'one clock'}), "
-                  f"by start lane: { {k: round(v, 2) for k, v in sorted(res.items())} } ns")
+        for group, want in (("alone", TTT), ("behind_one", TTT + 1)):
+            for v in res[group]:
+                assert abs(v / (PERIOD_PS / 1000) - want) < 0.005, f"{group}: {v} ns, must be {want} cycles in every case"
+    dut._log.info(f"hardware-measured tick-to-trade ({'two clocks' if ASYNC else 'one clock'}), ns: { {k: [round(x, 2) for x in v] for k, v in res.items()} }")
     key = "latency_hw" if not ASYNC else f"latency_hw_async_core{CORE_PERIOD_PS}ps"
-    _save(key, {"ns_by_start_lane": {str(k): round(v, 3) for k, v in sorted(res.items())},
-                "best_ns": round(best, 3), "worst_ns": round(worst, 3)})
+    _save(key, {k: {"ns": [round(x, 3) for x in v], "best_ns": round(min(v), 3), "worst_ns": round(max(v), 3)} for k, v in res.items()})
 
 
 @cocotb.test()

@@ -31,7 +31,7 @@ if {$TOP eq "mdp_top"} {
     set rtl [list mdp_fifo mdp_hdr_parse mdp_msg_asm mdp_book mdp_order_tx mdp_top]
 } else {
     set outname [expr {$ASYNC_CORE ? "out_itch_async" : "out_itch"}]
-    set rtl [list mdp_fifo mdp_sync2 mdp_async_fifo mdp_rst_sync mdp_ptp_rtc mdp_lat_stats mdp_lat_hist \
+    set rtl [list mdp_fifo mdp_pkt_fifo mdp_sync2 mdp_async_fifo mdp_rst_sync mdp_ptp_rtc mdp_lat_stats mdp_lat_hist \
                   mdp_itch_unit mdp_itch_frame mdp_itch_book mdp_ouch_tx mdp_itch_top]
 }
 

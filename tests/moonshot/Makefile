@@ -8,7 +8,9 @@
 #   make microprice    the shadow trigger must be WRONG with the microprice signal on
 #   make enable        and WRONG once per stock when the trigger is switched on while the book already holds low sell orders
 #   make direct        REPRODUCES A LIMIT: m_axis wired straight to a MAC loses beats when orders follow each other
-#   make badfcs        REPRODUCES A LIMIT: a frame with a wrong checksum still sends an order
+#   make badfcs        a frame with a wrong checksum sends no order; and the bug this was until 2026-12-24, by hiding the MAC's error flag from
+#                      the design
+#   make damage        0 to 2 damaged frames in front of every frame of the stress, lane and pair cases: the same results as without them
 #   make real REPLAY=<folder>    a folder made by scripts/replay_itch_pcap.py itch; `real_windows.sh build` makes the eight documented ones in
 #                      out/real/ and `real_windows.sh run` simulates them one after another
 #   make rates ITCH=<file>       speculative frame starts per second in Nasdaq's daily file, against Eurex's limit (no simulator)
@@ -18,17 +20,17 @@ ROOT  := $(abspath $(CURDIR)/../..)
 B     ?= build
 OUT   ?= out
 MAC   := third_party/verilog-ethernet
-RTL    = $(addprefix $(ROOT)/rtl/, mdp_fifo.sv mdp_sync2.sv mdp_async_fifo.sv mdp_rst_sync.sv mdp_ptp_rtc.sv mdp_lat_stats.sv mdp_lat_hist.sv \
+RTL    = $(addprefix $(ROOT)/rtl/, mdp_fifo.sv mdp_pkt_fifo.sv mdp_sync2.sv mdp_async_fifo.sv mdp_rst_sync.sv mdp_ptp_rtc.sv mdp_lat_stats.sv mdp_lat_hist.sv \
            mdp_itch_unit.sv mdp_itch_frame.sv mdp_itch_book.sv mdp_ouch_tx.sv mdp_itch_top.sv)
 SEEDS ?= 1 2 3 4 5 6
 SETS   = $(SEEDS:%=$(OUT)/stress%) $(SEEDS:%=$(OUT)/hot%)
 SIM    = $(B)/Vw2w_top
 PY     = python3 -B
 BUDGET = $(PY) $(ROOT)/scripts/moonshot_budget.py
-.PHONY: check rule lanes stress faults microprice enable direct badfcs real rates aborts mac traffic
+.PHONY: check rule lanes stress faults microprice enable direct badfcs damage real rates aborts mac traffic
 .SECONDARY:
 
-check: rule lanes stress faults microprice enable direct badfcs
+check: rule lanes stress faults microprice enable direct badfcs damage
 
 rule:
 	$(PY) -m pytest -q -s -rx -p no:cacheprovider test_moonshot.py ../test_repo.py
@@ -70,7 +72,7 @@ faults: $(SIM) $(SETS:%=%/replay.json)
 	    echo "fault $$b noticed in $$n of $(words $(SETS)) runs"; [ $$n -gt 0 ]; done
 
 microprice: $(SIM) $(OUT)/signal1/replay.json
-	$(SIM) $(OUT)/signal1 --shadow-wrong 2146
+	$(SIM) $(OUT)/signal1 --shadow-wrong 2148
 
 enable: $(SIM) $(OUT)/enable/replay.json
 	$(SIM) $(OUT)/enable --enable-at 2 --shadow-wrong 2
@@ -80,7 +82,12 @@ direct: $(SIM) $(OUT)/pairs/replay.json
 	! $(SIM) $(OUT)/pairs --direct
 
 badfcs: $(SIM) $(OUT)/badfcs/replay.json
-	! $(SIM) $(OUT)/badfcs --badfcs 1
+	$(SIM) $(OUT)/badfcs --badfcs 1
+	$(SIM) $(OUT)/badfcs --badfcs 1 --ignore-fcs | grep "FAIL order frames: 1, expected 0"
+
+damage: $(SIM) $(SETS:%=%/replay.json) $(OUT)/lanes/replay.json $(OUT)/pairs/replay.json
+	set -e; n=0; for s in $(SETS) $(OUT)/lanes $(OUT)/pairs; do n=$$((n+1)); $(SIM) $$s --damage $$n; $(SIM) $$s --damage $$((n+100)) --lane4; done
+	! $(SIM) $(OUT)/stress1 --damage 1 --ignore-fcs
 
 real: build_fast/Vw2w_top
 	$< $(REPLAY) --samples $(REPLAY)/w2w.txt

@@ -7,7 +7,7 @@ fixed, so that the marker gets removed.
 |---|---|---|---|
 | 1 | The target part cannot carry 10GBASE-R | rules out every board with it; the timing of the logic stays valid | `pytest tests/test_repo.py -k 10g` (xfail) |
 | 2 | *Fixed in 953f436.* In a fresh clone `make ptp-sim` ran a design from October, not the RTL | | `pytest tests/test_repo.py -k compiled` now guards it |
-| 3 | A frame with a wrong checksum still sends an order | a wrong order on a damaged link | `make -C tests/moonshot badfcs` |
+| 3 | *Fixed on 2026-12-24, see [FIXES.md](FIXES.md).* A frame with a wrong checksum still sent an order | | `make -C tests/moonshot badfcs` now guards it |
 | 4 | Orders vanish when the MAC is not ready | documented requirement, but the loss is silent | `make -C tests/moonshot direct` |
 | 5 | *Fixed in 958001a.* The README contradicted its own table on 222 MHz | | |
 | 6 | The planned Alveo U50 is discontinued | plan | [AMD XCN26004](https://docs.amd.com/v/u/en-US/XCN26004) |
@@ -19,9 +19,9 @@ fixed, so that the marker gets removed.
 [mirror copy](https://yibeiic-shop.oss-cn-hangzhou.aliyuncs.com/media/store/1/file/20250403/1743664873861207.pdf)). The same table allows 10.3125 Gb/s in the FBG484 package, in which the data sheet also
 lists the XC7K70T, with Vivado 2017.1 or newer.
 
-**3. Wrong checksum.** `s_axis` has no error input. In the test a sell order at $151.00 arrives as $150.00, the MAC flags the frame, and the buy order leaves 4 cycles later [simulation]. The book keeps the wrong
-order as well. On the eight real windows the MAC's verdict came in the same beat as the message's last byte for 210 of 214 orders [model; packets rebuilt from timestamps], so there an error input would stop the
-order without costing a cycle. For the other 4 the order starts before the verdict exists.
+**3. Wrong checksum**, as the audit found it. `s_axis` had no error input. In the test a sell order at $151.00 arrived as $150.00, the MAC flagged the frame, and the buy order left 4 cycles later [simulation]. The book kept
+the wrong order as well. On the eight real windows the MAC's verdict came in the same beat as the message's last byte for 210 of 214 orders [model; packets rebuilt from timestamps]; for the other 4 the order started
+before the verdict existed. Since the fix every message waits for the verdict: 202 of these orders leave as before, 8 leave 1 to 12 cycles later, and those 4 about 1 µs later [simulation].
 
 **4. No `tready` on `m_axis`.** `docs/ITCH50.md` asks for a MAC that takes 12 beats in a row and buffers. With one that does not, 28 of 35 orders in bursts lost their first beats, 63 in all [simulation].
 They leave with a *valid* checksum and pieces of the IP header as destination address: nobody receives them, while the design counts them as sent and adds them to the exposure. A 64-beat FIFO that is bypassed while
