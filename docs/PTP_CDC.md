@@ -75,7 +75,7 @@ Minimum, maximum and mean say nothing about the tail, so every latency is also c
 
 This is the hardware half of IEEE 1588 timestamping. **Not implemented:** the 48-bit seconds
 field and the 1e9 wrap, the PTP message stack (Sync / Delay_Req / BMCA), timestamping of PTP
-event messages at the MAC, PPS output. The servo in `tests/test_rtc.py::test_servo` is a Python
+event messages at the MAC, PPS output. The servo in `tb_itch/test_rtc.py::test_servo` is a Python
 PI loop acting on the two hardware controls, to show they are sufficient; it is not RTL.
 
 ## 4. The crossing (`mdp_async_fifo`)
@@ -149,15 +149,16 @@ that changed less than 1 ns before the sampling edge to old-or-new at random (`t
 checks the model really fired: thousands of times per run). A correct Gray FIFO passes; a binary
 pointer does not (mutation `write pointer crosses in BINARY`). Synthesis never sees the define.
 
-**Mutation testing** (`make ptp-mutation`, results in `docs/mutation_report.txt`):
+**Mutation testing** (`make ptp-mutation`, results in `docs/regression.txt`):
+
 | Suite | Injected | Caught | Equivalent |
 |---|---|---|---|
 | RTC (`rtc`) | 8 | 8 | 0 |
 | Async FIFO (`fifo`) | 13 | 13 | 0 |
 | Framer stamps (`ts-framer`) | 5 | 5 | 0 |
-| Pipeline stamps and statistics (`ts-pipe`) | 13 | 12 | 1 |
+| Pipeline stamps and statistics (`ts-pipe`) | 17 | 16 | 1 |
 | CDC wiring (`cdc-pipe`) | 5 | 5 | 0 |
-| **Total** | **44** | **43** | **1** |
+| **Total** | **48** | **47** | **1** |
 
 The equivalent mutant is unobservable by construction: a latency above 2^32 units (0.5 s) cannot occur, so the upper 8 bits of the latency sum are always zero. It is marked `(equivalent)` in `tb_itch/mutation_test.py`. One survivor in the first run was a script bug (a mutant pattern with the wrong indentation, so it never ran); fixed and re-run, and it is caught.
 

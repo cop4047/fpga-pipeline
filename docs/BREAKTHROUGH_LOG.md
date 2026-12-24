@@ -629,3 +629,51 @@ Network at 156.25 MHz and book at 250 MHz in one routed design, every crossing a
 - A static check says that a flop has an enable, not that the enable is right. That the word is stable when it is taken rests on the FIFO argument in `cdc.xdc` and on the simulation with random synchroniser delays.
 - No MTBF figure for the two-flop synchronisers. Out of context: ports are not timed, `cfg_*` and the counters still cross without synchronisers and must be constrained by whoever connects them.
 - No `agy` review, as instructed.
+
+## Item 11 (2026-12-24): dossier and README, with tables that cannot drift from the evidence
+
+| | Before (`ea1f8d3`) | After |
+|---|---|---|
+| Result tables in README and dossier | typed by hand, twice | **generated** from Vivado reports, simulation results and regression log; `make evidence-check` fails if they differ |
+| `make ptp-sim` on a fresh clone [sim] | **fails, 27 of 29 pipeline tests** | passes |
+| `make replay-run` on a fresh clone | **fails, "Permission denied"** | passes |
+| Real Nasdaq windows with the RTL of items 8 and 9 [sim] | not replayed | 8 of 8 bit-exact, every RTL number unchanged |
+| RTL, timing, area | | no RTL change, no new Vivado run |
+
+### Target
+A README and a dossier in which every benchmark number can be traced to a file, and which somebody else can reproduce from a clone.
+
+### Falsify: what could make the documents wrong
+1. **Nobody had tried a fresh clone.** All earlier regressions ran in used working copies.
+2. **Numbers in several places age separately.**
+3. **The real-data figures were older than the RTL.** Items 8 and 9 changed the book, the framer and the order queue after the replay, and both said "not replayed again".
+4. **A reader takes the best number for the whole story**: 25.6 ns without "simulated", 250 MHz without "no reserve", bit-exact without "but the book is wrong".
+
+### Disprove: what was found and built
+- **Compiled files were in git**: two Icarus builds, Python caches and the C++ program. A checkout gives them the time stamp of the sources, so `make` took them for up to date. `ptp-sim` then ran a simulation
+  of the old 4-symbol design against the 8-symbol tests, and the C++ program had no execute permission. They are out of git and in `.gitignore`.
+- **`scripts/evidence.py`** writes one block into both documents. A missing number, a failed suite, a surviving mutant or a mutation log that does not cover today's mutant list stops it.
+- **`scripts/regress.sh`** runs all suites in parallel, each on its own clean export of the git index, so an old build cannot hide again.
+- **Stale statements corrected**: the README listed order output without drops as future work (done in item 8) and mutant counts of 23, 245 and 35 (25, 306 and 40); `PTP_CDC.md` had 13 pipeline-stamp mutants instead of 17
+  and pointed to the ITCH-lite report; `ITCH50.md` still called Vivado timing open. `tb_itch/results_pipeline.json` was written again with today's RTL.
+- **The README opens with what the design is not**, before the architecture.
+
+### Evidence
+- [sim] All suites pass on a clean export (`docs/regression.txt`): pipeline 29 with one clock, 29 with two and 29 at `SYM_W=2 ORD_AW=10`; book 7 (both sizes), framer 9, histogram 2, RTC 5, async FIFO 5, one-clock FIFO 1,
+  ITCH-lite 10, replay tools 19.
+- **Replay with today's RTL**: 8 windows of 600,000 Nasdaq messages and 60 synthetic sets, 68 of 68 bit-exact in RTL and C++. Orders 25.6 / 32.0 / 32.0 ns (p50 / p99 / max, 214), book updates 25.6 / 32.0 / 32.0 ns (61,260), as before.
+- Mutation, every suite re-run: 479 of 483 caught, 4 equivalent, none survived. Book and risk 150/150, forwarding 155 of 156, OUCH 40/40, sizes 13/13, framer 24 of 25, histogram 30 of 31, timestamps in the pipeline 16 of 17,
+  clock wiring 5/5, async FIFO 13/13, RTC 8/8, timestamps in the framer 5/5, assertions 20/20.
+- The first clock-wiring run was **invalid**: the unmutated two-clock design needs about 2,000 s on a busy machine and the harness allows 1,800. Repeated with 6,000 s; `regress.sh` sets that now.
+- **The check was checked**: eight corruptions (a number in either document, a Vivado slack, a Critical crossing, a failed test, a survivor, a mutant that never ran, a simulation result) are all reported; an unrelated edit is not.
+- The two-clock latencies vary by a cycle between runs, because the synchroniser model is random. The idle range of 57.6 to 64.0 ns is the same.
+- Verilator `-Wall`: clean in both clock configurations.
+
+### Limits of the claim
+- **Only the generated block is checked.** Text, the replay table and the history table in the dossier are still typed by hand.
+- The check proves that a table says what a report says. It does not prove that the report is right.
+- The Vivado numbers are the runs of items 9 and 10; nothing was routed again. The RTL has not changed since.
+- The C++ times are those of 2026-12-23. The repeat ran next to other jobs, so it only counts as a check of the results.
+- `make formal` (ITCH-lite arithmetic) was not run: Yosys is not installed on this machine.
+- The book rules are unchanged and still wrong for the real feed. That is the next step of the project, not a detail of this one.
+- No `agy` review, as instructed.

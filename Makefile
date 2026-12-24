@@ -12,7 +12,7 @@
 #   make itch-book      book alone, one message offered per cycle (hazards, throughput)  ~45 s
 #   make itch-hist      latency histogram alone  ~30 s
 #   make itch-lint      Verilator -Wall lint of the whole ITCH design
-#   make itch-mutation  inject bugs into the framer, check the TB catches them  ~3 min
+#   make itch-mutation  inject bugs into the framer, check the TB catches them
 #   make itch-book-mutation  same for the book and its forwarding paths (book tests, then pipeline tests), 16 at a time
 #   make itch-size-mutation  table sizes and widths, and the latency histogram
 #   make itch-inv-mutation   faults that the assertions in the RTL (FIFOs, occupancy) must report themselves  ~3 min
@@ -26,12 +26,15 @@
 #   make replay-gen     synthetic multi-symbol burst replay folder (real data: scripts/replay_itch_pcap.py itch)
 #   make replay-run REPLAY=<folder>   same frames through RTL (Verilator) and C++, both checked against the model, latency side by side
 #   make replay-test    unit tests of the replay tools (file readers, packetiser, window cut)
+#   make evidence       rewrite the result tables in README.md and the dossier from the raw reports
+#   make evidence-check  fail if those tables disagree with the reports
+#   scripts/regress.sh  every suite in parallel on a clean export of the git index (-m: mutation suites too)
 #   make clean
 PART   ?= xc7k70tfbg676-2
 PERIOD ?= 6.4
 
 .PHONY: sim lint mutation sta formal yosys vivado sweep clean itch-sim itch-book itch-hist itch-size-mutation itch-pipe itch-lint itch-mutation itch-book-mutation itch-ouch-mutation itch-inv-mutation itch-yosys \
-        ptp-sim ptp-lint ptp-mutation replay-gen replay-run replay-test
+        ptp-sim ptp-lint ptp-mutation replay-gen replay-run replay-test evidence evidence-check
 
 sim:
 	$(MAKE) -C tb
@@ -124,6 +127,12 @@ replay-run: $(REPLAY_BUILD)/Vmdp_itch_top
 
 replay-test:
 	python3 -m pytest -q model/test_itch_replay.py
+
+evidence:
+	python3 scripts/evidence.py
+
+evidence-check:
+	python3 scripts/evidence.py --check
 
 itch-yosys:
 	mkdir -p syn/out_itch

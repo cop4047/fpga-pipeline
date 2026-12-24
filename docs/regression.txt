@@ -1,0 +1,44 @@
+Regression of 2026-12-24 (item 11).  Read by scripts/evidence.py.  Icarus 12, cocotb 2.1.0, WSL2 on a laptop.
+Tests: scripts/regress.sh on the index of this commit,
+before the documents, the generated tables and the time limit in regress.sh were finished; rtl, tests, model and baseline are the same.
+Mutation: the same command per suite, on the same rtl and tests.  cdc-pipe and inv-cdc ran with MUTATION_TIMEOUT=6000: with the default of 1,800 s
+the unmutated two-clock design gave no verdict next to the other jobs, and that run was discarded.
+
+tree 5709a57ffb914bc44d43f9d5dbaf393385cf96e0
+lint exit=0 7s 
+sfifo exit=0 15s TESTS=1 PASS=1 FAIL=0 SKIP=0;
+units exit=0 30s TESTS=5 PASS=5 FAIL=0 SKIP=0;
+hist exit=0 32s TESTS=2 PASS=2 FAIL=0 SKIP=0;
+rtest exit=0 4s 19 passed in 2.11s;
+fifo exit=0 49s TESTS=5 PASS=5 FAIL=0 SKIP=0;
+cppchk exit=0 15s 
+lite exit=0 108s TESTS=10 PASS=10 FAIL=0 SKIP=0;
+replay exit=0 136s 
+framer exit=0 183s TESTS=9 PASS=9 FAIL=0 SKIP=0;
+book_s exit=0 248s TESTS=7 PASS=7 FAIL=0 SKIP=0;
+book exit=0 536s TESTS=7 PASS=7 FAIL=0 SKIP=0;
+pipe_s exit=0 1048s TESTS=29 PASS=29 FAIL=0 SKIP=0;
+pipe1 exit=0 1394s TESTS=29 PASS=29 FAIL=0 SKIP=0;
+pipe2 exit=0 1664s TESTS=29 PASS=29 FAIL=0 SKIP=0;
+burst 64 orders in 332 cycles (5.19 per order): 64 sent, 0 lost, peak queue 37, last order waited 2810 ns
+burst 220 orders in 1193 cycles (5.42 per order): 220 sent, 0 lost, peak queue 121, last order waited 9280 ns
+burst 300 orders in 1630 cycles (5.43 per order): 263 sent, 37 lost, peak queue 128, last order waited 9850 ns
+replay-real 68 of 68 sets: 8 windows of 600,000 Nasdaq messages, 60 synthetic sets of 20,000, RTL and C++ against the model
+formal not run: Yosys is not installed
+
+mut_book exit=0 2955s 0 not run (pattern or build problem); 150 killed, 0 survived, 0 equivalent (cannot be killed), of 150 mutants
+mut_cdc-pipe exit=0 913s 0 not run (pattern or build problem); 5 killed, 0 survived, 0 equivalent (cannot be killed), of 5 mutants
+mut_fifo exit=0 22s 0 not run (pattern or build problem); 13 killed, 0 survived, 0 equivalent (cannot be killed), of 13 mutants
+mut_framer exit=0 119s 0 not run (pattern or build problem); 24 killed, 0 survived, 1 equivalent (cannot be killed), of 25 mutants
+mut_hazard exit=0 1727s 0 not run (pattern or build problem); 155 killed, 0 survived, 1 equivalent (cannot be killed), of 156 mutants
+mut_hist exit=0 29s 0 not run (pattern or build problem); 30 killed, 0 survived, 1 equivalent (cannot be killed), of 31 mutants
+mut_inv-book exit=0 200s 0 not run (pattern or build problem); 5 killed, 0 survived, 0 equivalent (cannot be killed), of 5 mutants
+mut_inv-cdc exit=0 918s 0 not run (pattern or build problem); 1 killed, 0 survived, 0 equivalent (cannot be killed), of 1 mutants
+mut_inv-fifo exit=0 21s 0 not run (pattern or build problem); 6 killed, 0 survived, 0 equivalent (cannot be killed), of 6 mutants
+mut_inv-pipe exit=0 1574s 0 not run (pattern or build problem); 1 killed, 0 survived, 0 equivalent (cannot be killed), of 1 mutants
+mut_inv-sfifo exit=0 7s 0 not run (pattern or build problem); 7 killed, 0 survived, 0 equivalent (cannot be killed), of 7 mutants
+mut_ouch exit=0 2224s 0 not run (pattern or build problem); 40 killed, 0 survived, 0 equivalent (cannot be killed), of 40 mutants
+mut_rtc exit=0 15s 0 not run (pattern or build problem); 8 killed, 0 survived, 0 equivalent (cannot be killed), of 8 mutants
+mut_size exit=0 2100s 0 not run (pattern or build problem); 13 killed, 0 survived, 0 equivalent (cannot be killed), of 13 mutants
+mut_ts-framer exit=0 52s 0 not run (pattern or build problem); 5 killed, 0 survived, 0 equivalent (cannot be killed), of 5 mutants
+mut_ts-pipe exit=0 2026s 0 not run (pattern or build problem); 16 killed, 0 survived, 1 equivalent (cannot be killed), of 17 mutants

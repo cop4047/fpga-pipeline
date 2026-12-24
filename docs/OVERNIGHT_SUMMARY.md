@@ -1,6 +1,6 @@
 # Technical dossier: ITCH 5.0 to OUCH 4.2 on an FPGA
 
-State after backlog item 7 (2026-12-23), with the order queue of item 8. It replaces the summary of the first night, which is in the git history (`2b382fc`).
+State after backlog item 11 (2026-12-24), the last one. How each step was done, and what its limits are: [BREAKTHROUGH_LOG.md](BREAKTHROUGH_LOG.md).
 
 Every number carries its source. **[sim]** = RTL simulation, cycle counts. **[Vivado]** = 2026.1, post-route, out-of-context,
 `xc7k70tfbg676-2`, one run each, about +/-0.5 ns of placement noise. **[CPU]** = measured on a laptop. **There is no hardware: nothing
@@ -14,6 +14,26 @@ here was measured on a board, and MAC, PCS and PHY are not included anywhere.**
 3. **Fitness for the real feed: not there yet.** On the same data the design's best bid and ask are the *true* ones after only **27.6 %** of the
    messages for watched stocks. All three implementations follow the same rules, so they agree on the same wrong book. Two rules cause most of it (see "What the real
    data showed"). Until they are changed, this is a fast and well-verified pipeline, not a usable trading book.
+
+## How the design got here
+
+| Item | Tick-to-trade, idle [sim] | What changed | 250 MHz, WNS [Vivado] | LUT, 156.25 MHz run [Vivado] |
+|---|---|---|---|---|
+| start | 7 cycles, 44.8 ns | ITCH 5.0 framer and book, 1,024 orders, 4 symbols | -0.285 ns | 4,326 |
+| 1 | 5 cycles, 32.0 ns | book from 6 states to 4 | +0.064 ns | 5,376 |
+| 2 | 5 | exact microprice without a divider; risk gate | -0.013 ns | 7,703 |
+| 3 | **4 cycles, 25.6 ns** | OUCH 4.2; the frame starts on the decision | -0.081 ns | 7,850 |
+| 4 | 4 | one message per cycle, all hazards forwarded | -0.347 ns | 10,162 |
+| 5 | 4 | 4,096 orders, 8 symbols, 64-bin histogram | -0.320 ns | 14,164 |
+| 6 | 4 | assertions; clock crossings that are really constrained | -0.586 ns | 14,072 |
+| 7 | 4 | real Nasdaq messages: the RTL is right, the book rules are not | no new run | no new run |
+| 8 | 4 | order queue: 0 lost up to 220 orders | -0.238 ns | 14,358 |
+| 9 | 4 | late signals select last | -0.093 ns; **+0.070 ns** with the high-effort flow | 14,685 |
+| 10 | 4 | two-clock sign-off: core +0.001 ns, crossings clean | no RTL change | no RTL change |
+| 11 | 4 | this dossier; tables generated from the evidence; a fresh clone builds | no RTL change | no RTL change |
+
+The column at 250 MHz is one run each with the default flow, so differences below about 0.5 ns between rows mean nothing by themselves.
+Items 4 and 5 are where the area went: throughput and capacity cost far more than latency did.
 
 ## Architecture
 
@@ -105,6 +125,8 @@ How to read the two tables:
 - The timer costs 30 ns (subtracted) and moves in steps of 10 ns, so short C++ times are good to about +/-10 ns.
 - "events x 10": the C++ replay is repeated ten times per run. That samples its jitter; it does not add market events.
 - The RTL has three outcomes: 4 cycles, 5 for a replace or a message right behind one, and more only for an order that waits for another order's frame (57.6 ns, synthetic sets).
+- **RTL rows repeated on 2026-12-24** with the RTL of items 8 and 9, all 8 windows and 60 sets: every RTL number is the same, and RTL and C++ are bit-exact. The C++ times are those of 2026-12-23;
+  the repeat ran next to other jobs and is no benchmark.
 - The packets are **reconstructed**. Nasdaq's files hold messages and nanosecond timestamps, not the MoldUDP64 packets. Rule: whenever the wire is free, everything due is sent in one frame.
   Real packet boundaries differ, which mostly affects how long the program waits for the end of a frame.
 
@@ -132,26 +154,49 @@ The shift and the opening book use only messages from before the window. Without
 **What the replay does not test.** With two forwarding paths of the book broken on purpose, the 300,000-message window at the open still passed: messages for watched stocks are too far apart to
 collide in the pipeline. The synthetic bursts caught both. Real data checks the rules, random data checks the hazards; neither replaces the other.
 
-### Timing and area [Vivado]
+### Simulation, timing, area, verification
 
-| Clock target | 156.25 MHz | 200 MHz | 222 MHz | 250 MHz |
-|---|---|---|---|---|
-| One clock, WNS, synthesis at 4.0 ns and high-effort flow (run 25) | | | | **+0.070 ns** |
-| One clock, WNS, default flow (run 23, same RTL) | +0.694 ns | +0.298 ns | +0.011 ns | **-0.093 ns** |
-| Two clocks, default flow plus post-route passes (run 29) | network +0.027 ns | | | core **+0.001 ns** |
-| Two clocks, high-effort flow (run 27) | network +0.849 ns | | | core **-0.012 ns** |
+Generated from the raw reports by `scripts/evidence.py`, the same block as in the README.
 
-One clock, 156.25 / 250 MHz run: 14,685 / 15,229 LUTs (35.8 / 37.1 %), 10,699 / 10,686 FF, 11 RAMB36, 1 RAMB18, 0 DSP. All latency figures use 156.25 MHz, the clock of a 64-bit 10G data path, which is met.
-+0.070 ns is less than the placement noise (+/-0.5 ns): 250 MHz is reached, not reached with reserve. With two clocks the core has no reserve at all. Its crossings are clean in every run. **There is no Alveo U50 result**: the part is not installed.
+<!-- evidence:begin (generated by scripts/evidence.py, do not edit) -->
+| RTL simulation, 156.25 MHz | Result |
+| --- | --- |
+| Tick-to-trade, idle, all 8 start lanes | **4 cycles = 25.6 ns** |
+| The same, last beat of the 91-byte order frame | 15 cycles = 96.0 ns |
+| Tick-to-trade with a separate 250 MHz core clock, idle | 57.6 to 64.0 ns |
+| Book throughput | 1 message per cycle; a replace takes 2 |
+| Longest wait before the book, 8 line-rate bursts of 1,000 to 2,000 messages | 1 cycle |
+| Last byte to updated book, market mix, p50 / p99 / max | 25.6 / 32.0 / 32.0 ns |
+| 64 orders at the densest rate the wire allows | **0 lost**; peak queue 37 of 128, last order after 2.81 us |
+| 220 orders at the densest rate the wire allows | **0 lost**; peak queue 121 of 128, last order after 9.28 us |
+| 300 orders at the densest rate the wire allows | 37 lost, all counted; peak queue 128 of 128, last order after 9.85 us |
 
-### Verification
+| Vivado 2026.1, post-route, out-of-context, xc7k70tfbg676-2 | Run | WNS (ns) | Failing endpoints | LUT | FF | RAMB36 + 18 | DSP |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| One clock, 250 MHz, high-effort flow | 25 | **+0.070** | 0 of 41,532 | 15,229 (37.1 %) | 10,686 | 11 + 1 | 0 |
+| One clock, 156.25 MHz, default flow | 23 | +0.694 | 0 of 41,552 | 14,685 (35.8 %) | 10,699 | 11 + 1 | 0 |
+| The same, 200 MHz | 23 | +0.298 |  |  |  |  |  |
+| The same, 222 MHz | 23 | +0.011 |  |  |  |  |  |
+| The same, 250 MHz | 23 | -0.093 (**missed**) |  |  |  |  |  |
+| Two clocks, 156.25 / 250 MHz, default flow | 26 | +0.027 / -0.097 (**missed**) | 27 of 44,637 | 14,670 (35.8 %) | 10,462 | 11 + 1 | 0 |
+| Two clocks, 156.25 / 250 MHz, high-effort flow | 27 | +0.849 / -0.012 (**missed**) | 4 of 44,667 | 14,783 (36.1 %) | 10,494 | 11 + 1 | 0 |
+| Two clocks, 156.25 / 250 MHz, run 26 and post-route passes | 29 | +0.027 / **+0.001** | 0 of 44,637 | 14,671 (35.8 %) | 10,462 | 11 + 1 | 0 |
 
-| | |
-|---|---|
-| cocotb | RTC 5, async FIFO 5, one-clock FIFO 1, histogram 2, book 7, framer 9, pipeline 29 with one clock and 29 with two; ITCH-lite 10 |
-| Replay tools | 19 unit tests: file formats, cut-off downloads, wire timing, window cut without look-ahead, reference book |
-| Mutation | every suite re-run for item 9; all non-equivalent faults caught, see `BREAKTHROUGH_LOG.md` |
-| Lint | Verilator `-Wall` clean, both clock configurations |
+`report_cdc` on run 29: no Critical and no Warning left, 1,015 endpoints waived, each waiver tied to evidence in the netlist.
+
+| Verification | Result |
+| --- | --- |
+| Tests, all passed | pipeline, one clock 29; pipeline, two clocks 29; pipeline, 4 symbols and 1,024 orders 29; book 7; book, 4 symbols and 1,024 orders 7; framer 9; histogram 2; RTC 5; async FIFO 5; one-clock FIFO 1; ITCH-lite 10; replay tools 19 |
+| Injected faults, 479 of 483 caught, 4 equivalent | book and risk gate 150/150; forwarding and cached levels 155/156 (1 equivalent); OUCH transmitter and order queue 40/40; framer 24/25 (1 equivalent); table sizes 13/13; histogram 30/31 (1 equivalent); timestamps, clock, CDC 47/48 (1 equivalent); assertions in the RTL 20/20 |
+| Replay, bit-exact in RTL and C++ | 68 of 68 sets (real Nasdaq windows and synthetic bursts) |
+| Verilator `-Wall` | clean, one and two clocks |
+<!-- evidence:end -->
+
+- All latency figures use 156.25 MHz, the clock of a 64-bit 10G data path, which is met with room.
+- +0.070 ns at 250 MHz is less than the placement noise (+/-0.5 ns): 250 MHz is reached, not reached with reserve. Two other placements of that netlist gave +0.018 and +0.032 ns.
+- With two clocks the core has no reserve at all (+0.001 ns, the best of several builds). Its crossings are clean in every run.
+- **There is no Alveo U50 result**: the part is not installed.
+- A mutant counts as equivalent only with an explanation in `tb_itch/mutation_test.py` why no test can see it.
 
 ## Reproduce
 
@@ -159,6 +204,8 @@ Simulation and replay (Linux or WSL2, with Icarus, Verilator, cocotb):
 
 ```bash
 make itch-sim itch-book itch-hist ptp-sim itch-lint replay-test      # regression
+scripts/regress.sh -m                                                # the same and all mutation suites, in parallel, on a clean export
+make evidence-check                                                  # do the tables still say what the reports say?
 
 make replay-gen REPLAY=replay/gen && make replay-run REPLAY=replay/gen          # synthetic burst, RTL against C++
 
@@ -180,25 +227,25 @@ cd C:/path/to/fpga-pipeline/syn
 
 # 1. Kintex-7, one clock: synthesis, place and route at 156.25 MHz
 set ASYNC_CORE 0
-set RUN 22-short-name
-source build.tcl                      ;# reports in syn/runs/22-short-name
-# then, from a command prompt, 200 / 222 / 250 / 286 MHz in parallel:   syn\run_sweep_par.bat 22-short-name
+set RUN 30-short-name
+source build.tcl                      ;# reports in syn/runs/30-short-name
+# then, from a command prompt, 200 / 222 / 250 / 286 MHz in parallel:   syn\run_sweep_par.bat 30-short-name
 
 # 1b. The 250 MHz build: synthesis at 4.0 ns too, exploring directives, 0.1 ns extra uncertainty that is removed before reporting
 close_project
 set PERIOD 4.0
 set EFFORT high
-set RUN 25-short-name
+set RUN 31-short-name
 source build.tcl
 
 # 2. Two clocks: network 156.25 MHz, book 250 MHz; checks every crossing after routing
 close_project
 set ASYNC_CORE 1
 set CORE_PERIOD 4.0
-set RUN 26-short-name-async
+set RUN 32-short-name-async
 source build.tcl                      ;# writes cdc.rpt, waivers.rpt, bus_skew.rpt, clock_interaction.rpt and prints RESULT cdc=clean
 # then, from a command prompt: passes after routing, the best one is kept and checked
-# vivado -mode batch -source postroute.tcl -tclargs runs/26-short-name-async/mdp_itch_top_routed.dcp runs/27-short-name-post 0.05 0.05
+# vivado -mode batch -source postroute.tcl -tclargs runs/32-short-name-async/mdp_itch_top_routed.dcp runs/33-short-name-post 0.05 0.05
 
 # 3. Alveo U50 at 322.265625 MHz: needs the xcu50 part, never run
 close_project

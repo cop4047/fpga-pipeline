@@ -1,11 +1,10 @@
 # ITCH 5.0 support — scope and design decisions
 
-Status: **steps 1, 2 and 3 done** (RTL complete and verified in simulation; Vivado timing in
-[TIMING_LOG.md](TIMING_LOG.md)). Step 1: Python model `model/itch50.py`, vector generator,
+Status: **steps 1 to 5 done** (RTL complete and verified in simulation, real messages replayed; Vivado timing in
+[TIMING_LOG.md](TIMING_LOG.md)). The numbers of today are in the [README](../README.md); this file has the rules and the reasons. Step 1: Python model `model/itch50.py`, vector generator,
 C++ port `baseline/cpu_itch50.cpp` (bit-exact, sanitizer-clean). Step 2: RTL framer
 `rtl/mdp_itch_frame.sv` + `rtl/mdp_itch_unit.sv`, verified against the model (see
-"Framer" below). Step 3: book, top level and full-pipeline regression (see "Book and pipeline" below). Step 4 (timestamps, CDC) is done in simulation, see PTP_CDC.md. Remaining: Vivado
-timing and the README timing log. This replaces "ITCH-lite" (fixed 16-byte
+"Framer" below). Step 3: book, top level and full-pipeline regression (see "Book and pipeline" below). Step 4 (timestamps, CDC): see PTP_CDC.md. This replaces "ITCH-lite" (fixed 16-byte
 messages) with the real Nasdaq TotalView-ITCH 5.0 message layouts carried in
 MoldUDP64, the way the feed is actually delivered. Layouts below were checked
 against Nasdaq's specifications (ITCH 5.0 and MoldUDP64).
@@ -56,15 +55,15 @@ length, skipped, and counted as `ignored`. It is not an error.
 | Timestamps, locate, tracking, match numbers | Parsed, not used. | |
 | Minimum block length | A block shorter than 12 bytes (the shortest real ITCH message) ends the packet and is counted as `trunc`. | Lets the framer assume at most one block starts per beat. A packet with tiny blocks is treated as malformed. |
 
-## What will change in the numbers (be ready to report it)
+## What was expected to change in the numbers (written before the RTL)
 
-The current 5-cycle tick-to-trade assumes a fixed 16-byte message aligned to two
+The 5-cycle tick-to-trade of ITCH-lite assumes a fixed 16-byte message aligned to two
 beats. A real `A` message plus its 2-byte length is 38 bytes: the parser must see
 about 5 beats of it before the decision is known, and the framer must cope with
 messages starting at any byte offset and several messages per beat. **Expect the
 cycle count to rise and the 200 MHz closure to need re-checking.** Whatever the
 new numbers are, they replace the old ones in the README, with a new iteration
-in the timing log.
+in the timing log. (Outcome: 7 cycles at first, 4 today.)
 
 ## Plan, in order
 
@@ -107,7 +106,7 @@ Checks (all against `model/itch50.py`):
 |---|---|
 | Messages (length + first 40 bytes) and 7 counters, 6 directed + random tests | pass |
 | Random traffic: 12,000 frames back to back with no idle cycles; 6,000 frames with heavy idle (30% of cycles) | pass |
-| Mutation testing: 23 injected framer bugs | 22 killed; 1 equivalent (documented in `tb_itch/mutation_test.py`) |
+| Mutation testing: 25 injected framer bugs | 24 killed; 1 equivalent (documented in `tb_itch/mutation_test.py`) |
 | Verilator `-Wall` | clean |
 
 Added latency: the message is presented **exactly 1 cycle after the beat that holds its last
@@ -119,7 +118,7 @@ One consequence: a 12 to 16-byte first block now ends in beat 9, the cycle in wh
 count for its packet is still being stored, so block 0 uses the registered `seq < expected`
 comparison directly (`test_duplicate_short_first_block`).
 
-Not yet done: timing (Vivado) for the framer, and any claim about its Fmax or area.
+Timing: only as part of the whole design, see [TIMING_LOG.md](TIMING_LOG.md). There is no Fmax of the framer on its own.
 
 ## Book and pipeline (step 3): what was built and how it was checked
 
