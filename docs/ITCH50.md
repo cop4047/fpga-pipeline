@@ -50,9 +50,9 @@ length, skipped, and counted as `ignored`. It is not an error.
 | Decision | Choice | Cost / limit |
 |---|---|---|
 | Symbols | Watchlist of `N_SYM` (8, parameter `SYM_W`) configured 8-byte stock names; an Add whose stock is not on the list is dropped `NOT_WATCHED` (counted, not an error). | Real use needs more symbols; the watchlist compare is a CAM-like block that grows with `N_SYM`. |
-| Order reference | 64-bit refs, direct-mapped table indexed by the low `ORD_AW` (12: 4,096 slots) bits, **full 64-bit ref stored as a tag**. A lookup whose tag differs is `UNK_REF`; an Add into an occupied slot is `COLLISION` (new drop reason). | Collisions are dropped, not chained. On real data (2026-12-23) 28.5 % of the Adds for watched stocks collided; the earlier assumption that increasing refs spread well was wrong. |
+| Order reference | 64 bits, all of them compared. The low `ORD_AW` (12) bits pick one of 4,096 sets with places for four orders (`WAY_W` = 2), 16,384 in all; the next 12 bits, the key, pick the place. A reference that is not stored is `UNK_REF`. A new order is `COLLISION` if its set is full, or if another order of the set has the same key (so the same low 24 bits). | A refused order is missing from the book. In eight windows of real messages that is 0.4 % of the new orders [model]; until 2026-12-24, with one place per set, it was 35 %. |
 | Price window | 64 ticks from `cfg_base_px`, tick size a parameter (default 100 = $0.01). Price not on a tick, or outside the window: `BAD_PRICE`. | Fixed window as before. |
-| Replace (`U`) | Looked up by old ref; side, symbol and remaining level come from the table; new price must be inside the window. If the new order cannot be stored, the whole message is dropped and the old order stays. | Two book updates per message: two pipeline slots instead of one. **On a real feed the old order then stays in the book for good** (it no longer exists on the exchange); this is the largest error found by the replay. |
+| Replace (`U`) | Looked up by old ref; side, symbol and remaining level come from the table; new price must be inside the window. If the new order cannot be stored, it is dropped with its reason, and the old one goes all the same: the exchange has cancelled it. | Two book updates per message: two pipeline slots instead of one. |
 | Execute/Cancel above remaining | Clamped to remaining (as today). | Real feeds do not do this; it is a defensive rule and is listed as such. |
 | Timestamps, locate, tracking, match numbers | Parsed, not used. | |
 | Minimum block length | A block shorter than 12 bytes (the shortest real ITCH message) ends the packet and is counted as `trunc`. | Lets the framer assume at most one block starts per beat. A packet with tiny blocks is treated as malformed. |
@@ -150,8 +150,8 @@ Book pipeline (cycle 0 = the cycle the message is accepted):
 
 | Stage | Cycle | Work |
 |---|---|---|
-| accept | 0 | capture 36 bytes + length; read the order-table slot for `ref[11:0]` |
-| DX | 1 | decode type and length; side; 8-way 64-bit watchlist compare and price -> level (equality with the level-price table), both from 3-bit partial matches registered at accept; order-table entry with the three messages ahead forwarded into it; valid and 52-bit tag compare; remaining - shares for execute and cancel; read the slot of a replace's new reference |
+| accept | 0 | capture 36 bytes + length; read the order-table set for `ref[11:0]`, all four places |
+| DX | 1 | decode type and length; side; 8-way 64-bit watchlist compare and price -> level (equality with the level-price table), both from 3-bit partial matches registered at accept; the order-table entry, picked by its 12-bit key, with the three messages ahead forwarded into it, and the 52-bit tag compare next to it; a free place for a new order; remaining - shares for execute and cancel; read the set of a replace's new reference |
 | RD | 2 | the single accept/drop decision, in the model's priority order; level-RAM read; clamp an execute / cancel that exceeds the remaining shares; new best bid / ask, their sizes and the spread, from the cached best and second-best levels |
 | WR | 3 | level RAM, occupancy bit, order table and cached levels written; price threshold, microprice test and risk gate -> order request (or risk reject) and top-of-book tap |
 
@@ -160,8 +160,7 @@ the new one) and takes two slots. Nothing stalls on a dependency; the newest val
 
 | Read | Written | Forwarded from |
 |---|---|---|
-| order table, issued at accept | end of WR | d = 1: result of RD; d = 2: WR; d = 3: copy of the last write (the block RAM returns old data on a collision) |
-| new slot of a replace, issued in DX | end of WR | d = 1: WR; d = 2: copy of the last write |
+| order table, issued at accept (second step of a replace: in DX) | end of WR | d = 1: result of RD; d = 2: WR; d = 3: copy of the last write (the block RAM returns old data if both hit one address). Forwarded are the entry, to a message about the same reference, and which places are in use, to every new order of the same set |
 | level total and order count, RD | end of WR | d = 1: the values being written |
 | best levels, sizes, spread, RD | end of WR | d = 1: the RD/WR registers |
 | second-best level and size, RD | end of WR | d = 1: one of four candidates, each prepared in full and selected last |
@@ -173,12 +172,14 @@ works in every cycle, and no adder follows a RAM read or an encoder.
 
 Decisions made while building it:
 
-- The order table stores `ref[63:12]` as a tag, so a lookup is exact on all 64 bits. Occupied slot with the same
-  reference is `DUP_REF`, with a different one `COLLISION`; a failed lookup is `UNK_REF`.
-- Level totals are 44 bits wide (4,096 orders of 2^32 - 1 shares), so they never wrap. Until 2026-12-22 they were 32 bits
+- The order table stores `ref[63:12]` as a tag, so a lookup is exact on all 64 bits. A new order whose reference is stored already is
+  `DUP_REF`; one that finds no place, or its key in use, is `COLLISION`; a failed lookup is `UNK_REF`.
+- The place is picked by 12 bits of the tag, not by all 52: two LUTs behind the block RAM instead of four. The full compare runs next to it and only
+  decides whether the lookup counts. The price is the rule that no two orders of a set may share the key.
+- Level totals are 46 bits wide (16,384 orders of 2^32 - 1 shares), so they never wrap. Until 2026-12-22 they were 32 bits
   and an Add could make a level look empty by wrapping its total to 0 (model, C++ and RTL agreed on that).
 - Each level also has a count of its orders (`cnt_t`), moved through the caches together with the size. "This removal empties the level" is
-  "a whole order goes and it was the only one", one LUT instead of a 44-bit compare. Both are the same because every order holds at
+  "a whole order goes and it was the only one", one LUT instead of a 46-bit compare. Both are the same because every order holds at
   least one share; a simulation assertion compares them on every update.
 - The trigger threshold in levels, `floor((buy_px - base) / TICK)`, comes from a 6-step binary search on registers
   instead of a divider. Configuration is static; it settles a few cycles after a change.
@@ -195,7 +196,7 @@ Results (simulation, Icarus + cocotb, bit-exact against `model/itch50.py`):
 
 | Check | Result |
 |---|---|
-| Book on its own (`make itch-book`) | 7 tests, one message offered in every cycle: 18,000 random messages that mostly depend on the ones just in front, every result checked in its exact cycle; emptying 64 levels one per cycle; exposure limit when a symbol fires every second cycle; slots per message type; all 4,096 slots and all 1,024 {symbol, side, level} totals in use, looked up, replaced, removed, and cleared by a reset; a level total one bit short of its full width; prices that differ from a level's price in a single bit |
+| Book on its own (`make itch-book`) | 9 tests, one message offered in every cycle: 18,000 random messages that mostly depend on the ones just in front, every result checked in its exact cycle; emptying 64 levels one per cycle; exposure limit when a symbol fires every second cycle; replaces that cannot be stored; sets of the order table filled up and refilled (by hand); slots per message type; all 16,384 places of the order table and all 1,024 {symbol, side, level} totals in use, looked up, replaced, removed, and cleared by a reset; a level total one bit short of its full width; prices that differ from a level's price in a single bit |
 | Full-pipeline tests | 32 tests (some apply to one clock configuration only): directed trigger / drops / replace / width and boundary cases / base near 2^32 / duplicate watchlist names / threshold sweep / base-price sweep / book cycle counts / latency / burst and overload / line-rate bursts of 1,000 to 2,000 messages / damaged frames, also as the only cause of an order / largest frames back to back / microprice boundary / risk limits / live kill switch / OUCH field decode / order queue and overflow / densest order burst / short kill pulse / latency histogram, plus constrained-random (3 seeds x 1,500 frames, about 24 k messages, 8 drop reasons all exercised) |
 | Scoreboards | top-of-book events, drop reasons in order, exact bytes of every order frame, 13 counters; on one clock also the exact cycle in which the book takes each message |
 | Mutation testing, book and risk gate | 150 injected bugs: 150 killed |

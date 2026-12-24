@@ -20,7 +20,7 @@ proc cdc_driven {pins} {                        ;# 1 if there are pins and none 
 
 # CDC-13, FIFO word -> block RAM address: safe because the port is disabled while the word can change (see cdc.xdc).
 # Before that enable existed, the pin was tied to 1.
-set ram [get_cells -quiet -hierarchical -filter {NAME =~ *u_book/ord_mem_reg* && REF_NAME =~ RAMB*}]
+set ram [get_cells -quiet -hierarchical -filter {NAME =~ *u_book/g_way*ord_mem_reg* && REF_NAME =~ RAMB*}]
 set en_ok [cdc_driven [get_pins -quiet -of_objects $ram -filter {REF_PIN_NAME == ENBWREN}]]
 puts "CDC order table: [llength $ram] block RAMs, read enable [expr {$en_ok ? {driven by logic} : {MISSING}}]"
 if {$en_ok} {

@@ -53,9 +53,9 @@ All other bits are read, including all 64 of the sequence number and of the orde
 | | **Book** | | | | |
 | 12 | Every price is a whole cent | An offer in between does not exist for the design, even if it is the best | 0.49 % of the new orders, all below $1 | yes | `limit_price_between_two_cents` |
 | 13 | 64 prices from one base price are enough | An offer *below* the window is not seen: the cheapest ones bring no order | AUDIT, finding 7 | partly | `limit_offer_below_the_window` |
-| 14 | 4,096 slots, one place per order | A collision loses the new order | one stock had up to 166,012 orders at a time, one price level up to 6,987 | yes | `limit_two_orders_in_one_slot` |
-| 15 | A replace that cannot be stored can be ignored | A ghost order stays | AUDIT, finding 7 | yes | `limit_replace_that_does_not_fit_leaves_a_ghost` |
-| 16 | A drop needs no explanation | A lost order looks like one of a foreign stock, and a replace that makes a ghost gives the same reason as a harmless one: the counters cannot show that the book is wrong | | no | `limit_drops_do_not_tell_a_loss_from_a_foreign_message` |
+| 14 | 4,096 sets of four orders, no two of a set with the same low 24 bits of the reference (until 2026-12-24 one order per set) | The fifth order of a set is lost | one stock had up to 166,012 orders at a time, one price level up to 6,987 | yes | `limit_fifth_order_in_a_set`, `limit_two_orders_with_the_same_24_bits`, `four_orders_in_one_set` |
+| 15 | A replace that cannot be stored can be ignored: wrong, fixed on 2026-12-24, the old order goes | None now; before, a ghost order stayed | AUDIT, finding 7 | fixed | `replace_that_does_not_fit_takes_the_old_order` |
+| 16 | A drop needs no explanation | The later messages about a lost order look like those about one of a foreign stock: the counters cannot show that the book is wrong | | no | `limit_drops_do_not_tell_a_loss_from_a_foreign_message` |
 | 17 | The own book is possible | Nothing checks it: the design also buys when its best bid is above its best ask | windows: locked or crossed after 81,066 of 150,258 messages, 54 of 214 orders sent then | no | `limit_buys_on_a_crossed_book` |
 | | **Trigger and order** | | | | |
 | 18 | One order per change from dear to cheap | One that is refused or finds nothing is not repeated | | yes | `limit_one_order_per_change` |

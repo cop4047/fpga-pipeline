@@ -92,7 +92,7 @@ def stress(cfg, a):
 
 
 def hot(cfg, a):
-    """tb_itch/test_book.py's messages that depend on each other (six table slots with two references each, eight levels around the
+    """tb_itch/test_book.py's messages that depend on each other (two sets of the order table with eight references each, eight levels around the
     threshold, two symbols), in full packets without a pause: every hazard the wire allows."""
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tb_itch"))
     import test_book                            # needs cocotb, for its imports only

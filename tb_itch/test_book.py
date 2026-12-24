@@ -53,6 +53,14 @@ def cover(d):
         out["order d=2"] = fw and not fa
         out["order d=2, an old order that went alone"] = fw and not fa and g("drop_valid")      # applied and reported: only such a replace
         out["order d=3"] = fl and not fw and not fa
+    if g("dx_v") and (g("dx_ph") or g("is_a") or g("is_f")):   # a new order looks for a place; full before = in the RAM, or after the older steps
+        full = (1 << I.N_WAY) - 1
+        ram, old, now = g("q_vld") == full, g("u0") == full, g("u1") == full
+        out["last place taken d=1"] = g("a_ok") and now and not old
+        out["only place freed d=1"] = g("a_ok") and old and not now
+        for dist, hit in (("d=2", g("s_w")), ("d=3", g("s_l") and not g("s_w"))):
+            out["last place taken " + dist] = hit and old and not ram
+            out["only place freed " + dist] = hit and ram and not old
     if g("a_ok"):
         rep = g("t_rep") and not g("a_ph")
         out["level d=1"] = g("f_lvl")
@@ -62,9 +70,6 @@ def cover(d):
         out["best removed twice in a row"] = gone and g("f_side") and g("w_gone")
         out["replace accepted"] = rep
         out["replace: only the old order goes"] = rep and g("dec_drop")
-    if g("a_v") and g("t_rep") and not g("a_ph"):
-        out["new slot d=1"] = g("fw2")
-        out["new slot d=2"] = g("fl2") and not g("fw2")
     if g("w_v"):
         out["second refilled"] = g("up2")
         out["third refilled"] = g("up3")
@@ -110,7 +115,7 @@ class Bench:
         for _ in range(4):
             await RisingEdge(d.clk)
         d.rst.value = 0
-        for _ in range(I.N_ORD + 3000):
+        for _ in range(I.N_SET + 3000):
             await RisingEdge(d.clk)
             if int(d.ready.value):
                 break
@@ -199,13 +204,13 @@ class Bench:
             ev(cyc + 3, ("ign",))
 
 
-def hot_traffic(rng, cfg, n, slots=6, levels=8, syms=2, base=20, crossed=True, deep=False):
-    """Messages that depend on each other: few table slots (two tags each), few levels and sizes, few symbols, and
-    a bias towards the order that was used last and towards the best level.  crossed=False keeps bids below asks, so
+def hot_traffic(rng, cfg, n, sets=2, levels=8, syms=2, base=20, crossed=True, deep=False):
+    """Messages that depend on each other: few sets of the order table (eight references for four places, two pairs with the same key), few
+    levels and sizes, few symbols, and a bias towards the order that was used last and towards the best level.  crossed=False keeps bids below asks, so
     that the spread and the microprice signal mean something.  deep=True weakens both biases, so that many levels fill up."""
     gm = I.Model(cfg)
     out, prev = [], 1
-    refs = [s + t * I.N_ORD for s in range(1, slots + 1) for t in (0, 5)]
+    refs = [s + k * I.N_SET + t * I.N_KEY for s in range(1, sets + 1) for k, t in ((0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (5, 0), (0, 5), (3, 1))]
     px = lambda l: cfg.base_px + l * cfg.tick
     while len(out) < n:
         live = list(gm.tbl.values())
@@ -231,7 +236,7 @@ def hot_traffic(rng, cfg, n, slots=6, levels=8, syms=2, base=20, crossed=True, d
             m = I.pack_replace(ref, rng.choice(refs), shs, px(lvl))
         elif k < 0.94:
             m = I.pack_other(ord("S"))
-        else:                                                    # refused, on a slot in use: must leave no trace, except that a replace empties it
+        else:                                                    # refused, about an order in the table: must leave no trace, except that a replace removes it
             m = rng.choice((I.pack_exec(ref, 0), I.pack_replace(ref, ref, 5, px(64)), I.pack_add(ref, 0x58, 1, cfg.watch[0], px(1)),
                             I.pack_add(ref, side, 1, cfg.watch[0], px(64)), I.pack_add(ref, side, 0, cfg.watch[0], px(1)),
                             I.pack_add(ref, side, 1, b"NOTHERE ", px(1)), I.pack_add(ref, side, 1, cfg.watch[0], px(1)) + b"\0",
@@ -256,7 +261,7 @@ async def test_hazards_random(dut):
                             max_exp=rng.choice((100 * 7, 100 * 40 + 99, 0xFFFFFFFF)), qty=100)
                 await b.start(cfg)
                 n = N_MSG // 4 if not idle else N_MSG // 8
-                msgs = hot_traffic(rng, cfg, n, slots=(2, 24, 6, 40)[part], levels=(3, 20, 8, 30)[part], syms=(1, 1, 2, I.N_SYM)[(part + seed) % 4],
+                msgs = hot_traffic(rng, cfg, n, sets=(1, 6, 2, 10)[part], levels=(3, 20, 8, 30)[part], syms=(1, 1, 2, I.N_SYM)[(part + seed) % 4],
                                    crossed=part % 2 == 0, deep=part % 2 == 1)
                 used = await b.run(msgs, idle, rng)
                 m = b.model
@@ -266,23 +271,23 @@ async def test_hazards_random(dut):
     dut._log.info(f"hazard coverage: {dict(sorted(COVER.items()))}")
     need = 10 * len(SEEDS) * N_MSG // 6000
     low = {k: v for k, v in COVER.items() if v < need}
-    assert len(COVER) == 20 and not low, f"paths hardly exercised: {low} of {sorted(COVER)}"
+    assert len(COVER) == 24 and not low, f"paths hardly exercised: {low} of {sorted(COVER)}"
 
 
 @cocotb.test()
 async def test_replace_not_stored(dut):
     """The exchange has cancelled the old order of a replace, whatever this design can do with the new one.  So the old order goes even if the new one
     cannot be stored (docs/AUDIT.md, finding 7): every reason, with nothing, a sell order above or one below the threshold behind
-    the order that goes, and every kind of message about the freed slot 1 to 4 messages later.  What has to come out is written down here
+    the order that goes, and every kind of message about the freed place 1 to 4 messages later.  What has to come out is written down here
     by hand, because the model once had the same bug as the RTL; run() compares the RTL with the model, cycle by cycle."""
     b = Bench(dut)
     cfg = I.Cfg(buy_px=1_500_000 + 32 * 100)                                # buy when the best ask is at level 32 or below
     await b.start(cfg)
     w, px = cfg.watch[0], lambda l: cfg.base_px + l * cfg.tick
     new = [(9, 5, px(64), I.R_BAD_PRICE), (9, 5, px(-1), I.R_BAD_PRICE), (9, 5, px(20) + 1, I.R_BAD_PRICE), (9, 0, px(20), I.R_BAD_QTY),
-           (500 + I.N_ORD, 5, px(21), I.R_COLLISION), (500, 5, px(21), I.R_DUP_REF)]                     # reference, shares, price
+           (500 + I.N_KEY, 5, px(21), I.R_COLLISION), (500, 5, px(21), I.R_DUP_REF)]                     # reference, shares, price
     later = [(I.pack_delete(1), None, None), (I.pack_exec(1, 5), None, None), (I.pack_cancel(1, 5), None, None), (I.pack_replace(1, 2, 5, px(9)), None, None),
-             (I.pack_add(1, S, 7, w, px(25)), 1, 25), (I.pack_add(1 + I.N_ORD, S, 7, w, px(25)), 1 + I.N_ORD, 25), (I.pack_add(7, S, 7, w, px(20)), 7, 20),
+             (I.pack_add(1, S, 7, w, px(25)), 1, 25), (I.pack_add(1 + I.N_KEY, S, 7, w, px(25)), 1 + I.N_KEY, 25), (I.pack_add(7, S, 7, w, px(20)), 7, 20),
              (I.pack_replace(500, 1, 5, px(5)), None, None)]                # message, reference and level of the sell order it adds
     msgs, asks, bids, drops, orders = [], [], [], [], []
     low = lambda *l: min((x for x in l if x is not None), default=None)
@@ -294,7 +299,7 @@ async def test_replace_not_stored(dut):
                     msgs += [I.pack_add(1, S, 100, w, px(20)), I.pack_replace(1, ref, shs, p)] + [I.pack_other(ord("S"))] * gap + [m]
                     a = [None] + [behind] * bool(behind) + [20, behind]     # best ask after each of them: 20 is gone after the replace
                     drops.append(why)
-                    moved = two_slots(m) and I.be(m[11:19]) == 500          # the buy order moves into the freed slot
+                    moved = two_slots(m) and I.be(m[11:19]) == 500          # the buy order moves into the freed place
                     if added or moved:
                         a.append(low(behind, lvl))
                     else:
@@ -313,6 +318,69 @@ async def test_replace_not_stored(dut):
     assert [lvl(t.ask_vld, t.ask_px) for t in m.tobs] == asks and [lvl(t.bid_vld, t.bid_px) for t in m.tobs] == bids
     assert m.drops == drops and [lvl(1, I.be(f[70:74])) for f in m.orders_tx] == orders and not m.tbl
     dut._log.info(f"{len(new) * 3 * len(later) * 4} replaces that could not be stored: every old order went, {len(orders)} orders sent as by hand")
+
+
+@cocotb.test()
+async def test_set_of_four(dut):
+    """Orders whose references share the low 12 bits.  The table had one place for them: the second order was refused, on real messages every third
+    one (docs/AUDIT.md, finding 7).  Now it has four, and any four such orders are stored.  Still refused: the fifth, and one with the
+    same low 24 bits as a stored one.  Both fit as soon as an order has left, whichever of the four it is, however it leaves and
+    if the new one is right behind it.  Expected results by hand: `live` is all there is to know."""
+    b = Bench(dut)
+    cfg = I.Cfg(buy_px=1_500_000 + 32 * 100)                                # buy when the best ask is at level 32 or below
+    await b.start(cfg)
+    rng = random.Random(4)
+    w, px = cfg.watch[0], lambda l: cfg.base_px + l * cfg.tick
+    msgs, asks, drops, orders, live = [], [], [], [], {}
+
+    def step(m, change=None, why=None):                                     # change: {reference: level of its sell order, None = gone}
+        msgs.append(m)
+        if why:
+            drops.append(why)
+        if change:
+            old = min(live.values(), default=99)
+            for r, l in change.items():
+                live.pop(r, None) if l is None else live.update({r: l})
+            now = min(live.values(), default=99)
+            asks.append(None if now == 99 else now)
+            if now <= 32 < old:
+                orders.append(now)
+
+    leave = {"delete": lambda r, k: (I.pack_delete(r), {r: None}, None),
+             "execute": lambda r, k: (I.pack_exec(r, 10), {r: None}, None),
+             "cancel more than there is": lambda r, k: (I.pack_cancel(r, 11), {r: None}, None),
+             "replace, to another set": lambda r, k: (I.pack_replace(r, r + 1, 10, px(50)), {r: None, r + 1: 50}, None),
+             "replace, new price too high": lambda r, k: (I.pack_replace(r, r + 1, 10, px(64)), {r: None}, I.R_BAD_PRICE),
+             "replace, inside the set": lambda r, k: (I.pack_replace(r, k, 10, px(30)), {r: None, k: 30}, None)}
+    n = 0
+    for i in range(4):
+        for how, f in leave.items():
+            for gap in range(4):
+                for same_key in (False, True):                              # the new order has the key of the one that leaves, or a fifth one
+                    low = rng.getrandbits(I.ORD_AW - 1) << 1                # (r + 1 is another set)
+                    keys = rng.sample(range(1 << I.KEY_W), 5)
+                    ref = [rng.getrandbits(40) << (I.ORD_AW + I.KEY_W) | k << I.ORD_AW | low for k in keys]
+                    if same_key:
+                        ref[4] = ref[i] ^ I.N_KEY << rng.randrange(40)
+                    for k in rng.sample(range(4), 4):
+                        step(I.pack_add(ref[k], S, 10, w, px(41 + k)), {ref[k]: 41 + k})
+                    step(I.pack_add(ref[4], S, 10, w, px(30)), why=I.R_COLLISION)               # no place, or its key is in use
+                    if how != "replace, inside the set":                                       # there the new order comes with the message that frees the place
+                        step(*f(ref[i], ref[4]))
+                        msgs.extend([I.pack_other(ord("S"))] * gap)
+                        step(I.pack_add(ref[4], S, 10, w, px(30)), {ref[4]: 30})
+                    else:
+                        step(*f(ref[i], ref[4]))
+                        msgs.extend([I.pack_other(ord("S"))] * gap)
+                    step(I.pack_add(ref[4], S, 10, w, px(29)), why=I.R_DUP_REF)
+                    for r in rng.sample(list(live), len(live)):                                # every one of them is found again
+                        step(I.pack_delete(r), {r: None})
+                    n += 1
+    await b.run(msgs)
+    m = b.model
+    assert [(t.ask_px - cfg.base_px) // cfg.tick if t.ask_vld else None for t in m.tobs] == asks
+    assert m.drops == drops and [(I.be(f[70:74]) - cfg.base_px) // cfg.tick for f in m.orders_tx] == orders and not m.tbl
+    dut._log.info(f"{n} sets filled up, one order each let in when another one left; {len(orders)} orders sent as by hand")
 
 
 @cocotb.test()
@@ -347,8 +415,8 @@ async def test_empty_the_book(dut):
 
 @cocotb.test()
 async def test_full_table(dut):
-    """Every slot of the order table and every {symbol, side, level} in use at the same time, one message per cycle.  Then every
-    order is found again by its full reference (an alias with another tag is refused in every slot) and removed, so
+    """Every place of the order table and every {symbol, side, level} in use at the same time, one message per cycle.  Then every
+    order is found again by its full reference (an alias that differs in one bit is refused in every place) and removed, so
     a missing address, symbol or level bit anywhere shows up."""
     b = Bench(dut)
     rng = random.Random(77)
@@ -358,29 +426,36 @@ async def test_full_table(dut):
     cells = [(s, d, l) for s in range(I.N_SYM) for d in (S, B) for l in range(I.N_LVL)]
     use = [cells[i % len(cells)] for i in range(n)]
     rng.shuffle(use)
-    tag = [rng.getrandbits(64 - I.ORD_AW) << I.ORD_AW for _ in range(n)]
-    adds = [I.pack_add(tag[r] | r, d, rng.randint(1, 10**6), cfg.watch[s], cfg.base_px + l * cfg.tick) for r, (s, d, l) in enumerate(use)]
+    keys = [rng.sample(range(1 << I.KEY_W), 3 * I.N_WAY) for _ in range(I.N_SET)]              # of every set: for the first orders, for those after the replaces, for refused ones
+
+    def refs(part):                                                          # order r is in set r % N_SET
+        return [rng.getrandbits(64 - I.ORD_AW - I.KEY_W) << (I.ORD_AW + I.KEY_W) | keys[r % I.N_SET][part * I.N_WAY + r // I.N_SET] << I.ORD_AW | r % I.N_SET for r in range(n)]
+    ref = refs(0)
+    adds = [I.pack_add(ref[r], d, rng.randint(1, 10**6), cfg.watch[s], cfg.base_px + l * cfg.tick) for r, (s, d, l) in enumerate(use)]
     rng.shuffle(adds)
     await b.run(adds)
     assert len(b.model.tbl) == n and len(b.model.tobs) == n, "the table did not fill up"
     assert len({k for k, q in b.model.lvl.items() if q}) == len(cells)
-    slots = list(range(n))
-    rng.shuffle(slots)
-    # reset with everything in use: the clear has to reach every slot and every level total
+    places = list(range(n))
+    rng.shuffle(places)
+    more = refs(2)
+    await b.run([I.pack_add(more[r], S, 1, cfg.watch[0], cfg.base_px) for r in places[:I.N_SET]])      # no set has room
+    assert b.model.drops == [I.R_COLLISION] * I.N_SET
+    # reset with everything in use: the clear has to reach every place and every level total
     await b.start(cfg)
-    await b.run([I.pack_delete(tag[r] | r) for r in slots])
+    await b.run([I.pack_delete(ref[r]) for r in places])
     assert b.model.drops == [I.R_UNK_REF] * n
     b.model.drops.clear()
     await b.run(adds)
-    alias = [I.pack_exec(tag[r] ^ (1 << rng.randrange(I.ORD_AW, 64)) | r, 1) for r in slots]
-    await b.run(alias + [I.pack_add(tag[r] | r, S, 1, cfg.watch[0], cfg.base_px) for r in slots[:64]])
+    alias = [I.pack_exec(ref[r] ^ 1 << rng.randrange(64), 1) for r in places]
+    await b.run(alias + [I.pack_add(ref[r], S, 1, cfg.watch[0], cfg.base_px) for r in places[:64]])
     assert b.model.drops.count(I.R_UNK_REF) == n and b.model.drops.count(I.R_DUP_REF) == 64
-    # every order gets a new reference in its own slot: all tag bits of the second reference of a replace
-    old, tag = tag, [rng.getrandbits(64 - I.ORD_AW) << I.ORD_AW for _ in range(n)]
-    lvls = {e[0] & (n - 1): e[3] for e in b.model.tbl.values()}
-    await b.run([I.pack_replace(old[r] | r, tag[r] | r, rng.randint(1, 10**6), cfg.base_px + lvls[r] * cfg.tick) for r in slots])
-    rng.shuffle(slots)
-    await b.run([I.pack_delete(tag[r] | r) for r in slots])
+    # every order gets a new reference in its own place: all bits of the second reference of a replace
+    old, ref = ref, refs(1)
+    lvls = {e[0]: e[3] for e in b.model.tbl.values()}
+    await b.run([I.pack_replace(old[r], ref[r], rng.randint(1, 10**6), cfg.base_px + lvls[old[r]] * cfg.tick) for r in places])
+    rng.shuffle(places)
+    await b.run([I.pack_delete(ref[r]) for r in places])
     assert not b.model.tbl and not any(b.model.lvl.values()) and len(b.model.tobs) == 3 * n
     dut._log.info(f"{n} orders on {len(cells)} levels of {I.N_SYM} symbols: added, looked up, replaced and removed without a bubble")
 
@@ -399,7 +474,7 @@ async def test_level_total_width(dut):
     rest = [I.pack_add(half, S, half, w, p), I.pack_add(half + 1, S, 12345, w, p), I.pack_add(half + 9, B, 7, w, p - cfg.tick)]
     await b.run(big + rest)
     await b.run([I.pack_delete(half + 1), I.pack_exec(0, 1), I.pack_add(half + 2, S, 1, w, p)])
-    assert b.model.lvl[(I.N_SYM - 1, 1, 40)] == 1 << (31 + I.ORD_AW) and not b.model.orders_tx
+    assert b.model.lvl[(I.N_SYM - 1, 1, 40)] == 1 << (31 + I.ORD_AW + I.WAY_W) and not b.model.orders_tx
     await b.run([I.pack_delete(r) for r in range(half + 1)] + [I.pack_delete(half + 2)])
     assert len(b.model.tbl) == 1 and b.model.tobs[-1].ask_vld == 0 and all(t.ask_vld for t in b.model.tobs[:-1])
 

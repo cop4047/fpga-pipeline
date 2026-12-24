@@ -110,11 +110,16 @@ module w2w_top (
     end
 
     // ---- shadow of a trigger that does not wait for the book
-    logic [11:0] i1, i2;
-    wire  [94:0] e1 = dut.u_book.ord_mem[i1];           // {vld, tag[52], sym[3], side, level[6], shares[32]}, as it is in this cycle
-    wire  [94:0] e2 = dut.u_book.ord_mem[i2];
-    always_ff @(posedge clk)                             // the slices below still mean what they say
-        if (dut.u_book.w_v && {dut.u_book.w_ent.vld, dut.u_book.w_ent.tag, dut.u_book.w_ent.sym, dut.u_book.w_ent.side, dut.u_book.w_ent.lvl, dut.u_book.w_ent.rem} != 95'(dut.u_book.w_ent))
+    logic [11:0]      i1, i2;
+    logic [3:0][56:0] set1, set2;                        // {vld, tag[52], sym[3], side} of the four places, as they are in this cycle
+    for (genvar w = 0; w < 4; w++) begin : g_set         // an entry of the table goes on with level[6], shares[32]
+        assign set1[w] = dut.u_book.g_way[w].ord_mem[i1][94:38];
+        assign set2[w] = dut.u_book.g_way[w].ord_mem[i2][94:38];
+    end
+    wire  [94:0] w_ent = dut.u_book.w_ent;
+    always_ff @(posedge clk)                             // the slices still mean what they say
+        if (dut.u_book.w_v && ({dut.u_book.w_ent.vld, dut.u_book.w_ent.tag, dut.u_book.w_ent.sym, dut.u_book.w_ent.side, dut.u_book.w_ent.lvl, dut.u_book.w_ent.rem} != w_ent
+                               || $bits(dut.u_book.w_ent) != 95 || dut.u_book.KEY_W != 12))
             $fatal(1, "w2w_top: order-table entry changed");
     logic [7:0]  exp_ok_n;                               // the book's exp_ok of the next cycle: the order that is just being sent counts
     always_comb for (int i = 0; i < 8; i++)
@@ -125,9 +130,9 @@ module w2w_top (
         .en(dut.u_book.en_q),
         .base_px(cfg_base_px), .watch(cfg_watch), .thr_mask(dut.u_book.thr_mask), .col_mask(dut.u_book.col_mask),
         .fired(dut.u_book.fired), .exp_ok(exp_ok_n), .kill(dut.u_book.kill), .qty_bad(dut.u_book.qty_bad_q),
-        .idx1(i1), .idx2(i2), .e1_vld(e1[94]), .e1_side(e1[38]), .e2_vld(e2[94]), .e1_tag(e1[93:42]), .e1_sym(e1[41:39]),
-        .w_v(dut.u_book.w_v), .w_fin(dut.u_book.fin), .w_cond(dut.u_book.cond_px), .w_vld(dut.u_book.w_ent.vld),
-        .w_eside(dut.u_book.w_ent.side), .w_idx(dut.u_book.w_idx), .w_tag(dut.u_book.w_ent.tag), .w_sym(dut.u_book.w_sym),
+        .idx1(i1), .idx2(i2), .set1, .set2,
+        .w_v(dut.u_book.w_v), .w_fin(dut.u_book.fin), .w_cond(dut.u_book.cond_px),
+        .w_idx(dut.u_book.w_idx), .w_way(dut.u_book.w_way), .w_ent(w_ent[94:38]), .w_sym(dut.u_book.w_sym),
         .older(dut.u_book.dx_v || dut.u_book.a_v),
         .b_fire(dut.u_book.go_px || (dut.u_book.go_sig && dut.u_book.z_neg)), .b_rej(dut.u_book.rej_px || (dut.u_book.rej_sig && dut.u_book.z_neg)),
         .b_sym(dut.u_book.w_sym), .b_lvl(dut.u_book.n_ask_lvl),

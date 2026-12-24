@@ -163,23 +163,30 @@ def test_limit_offer_below_the_window():
     assert r.drop == [BAD_PRICE] and r.best() == (None, px(30)) and r.n["orders"] == 0             # right: $149.99, and an order
 
 
-def test_limit_two_orders_in_one_slot():
-    r = same([frame(1, sell(1, 30)), frame(2, sell(1 + I.N_ORD, 20))])
+def test_four_orders_in_one_set():
+    r = same([frame(1, *[sell(1 + k * I.N_SET, 30 - 2 * k) for k in range(4)])])                    # the same low 12 bits: until 2026-12-24 only the first was stored
+    assert r.drop == [] and r.best() == (None, px(24)) and r.orders() == [(AAPL, 100, px(24))]
+
+
+def test_limit_fifth_order_in_a_set():
+    r = same([frame(1, *[sell(1 + k * I.N_SET, 30 - k) for k in range(4)]), frame(5, sell(1 + 4 * I.N_SET, 20))])
+    assert r.drop == [COLLISION] and r.best() == (None, px(27)) and r.n["orders"] == 0             # right: level 20, and an order
+
+
+def test_limit_two_orders_with_the_same_24_bits():
+    r = same([frame(1, sell(1, 30)), frame(2, sell(1 + I.N_KEY, 20))])
     assert r.drop == [COLLISION] and r.best() == (None, px(30)) and r.n["orders"] == 0             # right: level 20, and an order
 
 
-def test_limit_replace_that_does_not_fit_leaves_a_ghost():
+def test_replace_that_does_not_fit_takes_the_old_order():
     r = same([frame(1, sell(1, 30)), frame(2, I.pack_replace(1, 2, 100, px(I.N_LVL)))])
-    assert r.drop == [BAD_PRICE] and r.best() == (None, px(30))                                     # right: nothing inside the window
+    assert r.drop == [BAD_PRICE] and r.best() == (None, None)        # until 2026-12-24 level 30 stayed for good, a ghost
 
 
 def test_limit_drops_do_not_tell_a_loss_from_a_foreign_message():
-    lost = same([frame(1, sell(1, 30)), frame(2, sell(1 + I.N_ORD, 20)), frame(3, I.pack_delete(1 + I.N_ORD))])
+    lost = same([frame(1, sell(1, 30)), frame(2, sell(1 + I.N_KEY, 20)), frame(3, I.pack_delete(1 + I.N_KEY))])
     foreign = same([frame(1, sell(1, 30)), frame(2, sell(2, 20, stock=IBM)), frame(3, I.pack_delete(2))])
     assert (lost.drop, foreign.drop) == ([COLLISION, UNK_REF], [NOT_WATCHED, UNK_REF])
-    ghost = same([frame(1, sell(1, 30)), frame(2, I.pack_replace(1, 2, 100, px(I.N_LVL)))])
-    harmless = same([frame(1, sell(1, 30)), frame(2, I.pack_replace(77, 2, 100, px(I.N_LVL)))])
-    assert ghost == harmless                                         # one of the two books is wrong from here on
 
 
 def test_limit_buys_on_a_crossed_book():

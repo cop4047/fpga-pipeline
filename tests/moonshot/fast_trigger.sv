@@ -10,7 +10,7 @@
 //   fired[s] always equals "the best ask of s is at or below the threshold".  So an order needs a message that puts a sell
 //   order at or below the threshold while no other is there: an accepted sell Add, or a Replace of a sell order.  The new best
 //   ask is then that message's own price.  Neither the level totals nor the best-price logic are needed for the decision:
-//   the message, one bit per symbol and one or two order-table lookups are enough.
+//   the message, one bit per symbol and one or two sets of the order table are enough.
 // Not true for the first message of a stock after cfg_en or the threshold has changed over a filled book: `fired` is out of date
 // until then (`make enable`).  A real version has to leave that one decision to the book.
 //
@@ -18,10 +18,10 @@
 // issued earlier than today: the reference of an A, F or U is complete 16 or more bytes before the message ends, the new
 // reference of a U 8 bytes before.
 // BREAK plants one fault, to show that the comparison notices it:
-//   1 no forwarding of `fired`   2 occupied slot ignored   3 side ignored   4 no forwarding of the table entry
+//   1 no forwarding of `fired`   2 no room for the order ignored   3 side ignored   4 no forwarding of the table entry
 module fast_trigger #(
-    parameter int SYM_W = 3, LVL_W = 6, ORD_AW = 12, TICK = 100,
-    localparam int TAG_W = 64 - ORD_AW, N_SYM = 1 << SYM_W, N_LVL = 1 << LVL_W
+    parameter int SYM_W = 3, LVL_W = 6, ORD_AW = 12, WAY_W = 2, KEY_W = 12, TICK = 100,
+    localparam int TAG_W = 64 - ORD_AW, N_SYM = 1 << SYM_W, N_LVL = 1 << LVL_W, N_WAY = 1 << WAY_W, EW = 1 + TAG_W + SYM_W + 1
 ) (
     input  logic               clk, rst,
     input  logic [2:0]         BREAK,
@@ -34,15 +34,14 @@ module fast_trigger #(
     input  logic [N_LVL-1:0]   thr_mask, col_mask,
     input  logic [N_SYM-1:0]   fired, exp_ok,
     input  logic               kill, qty_bad,
-    // order-table entries at the slots of the first and the second reference
+    // the sets of the first and the second reference in the order table, {valid, tag, symbol, side} of every place
     output logic [ORD_AW-1:0]  idx1, idx2,
-    input  logic               e1_vld, e1_side, e2_vld,
-    input  logic [TAG_W-1:0]   e1_tag,
-    input  logic [SYM_W-1:0]   e1_sym,
+    input  logic [N_WAY-1:0][EW-1:0] set1, set2,
     // WR stage of the book: the write that is only just happening, and the state bit it leaves
-    input  logic               w_v, w_fin, w_cond, w_vld, w_eside,
+    input  logic               w_v, w_fin, w_cond,
     input  logic [ORD_AW-1:0]  w_idx,
-    input  logic [TAG_W-1:0]   w_tag,
+    input  logic [WAY_W-1:0]   w_way,
+    input  logic [EW-1:0]      w_ent,
     input  logic [SYM_W-1:0]   w_sym,
     input  logic               older,        // the book still has an older message in DX or RD
     // what the book decides
@@ -90,17 +89,34 @@ module fast_trigger #(
         for (int i = N_SYM-1; i >= 0; i--) if (m[95:32] == watch[64*i +: 64]) begin hit = 1'b1; a_sym = SYM_W'(i); end
     end
 
-    // table entries, the write of this cycle forwarded
-    wire f1 = (BREAK != 4) && w_v && w_idx == idx1;
-    wire f2 = (BREAK != 4) && w_v && w_idx == idx2;
-    wire v1 = f1 ? w_vld : e1_vld;
-    wire v2 = f2 ? w_vld : e2_vld;
-    wire hit1 = v1 && (f1 ? w_tag : e1_tag) == ref1[63:ORD_AW];
-    wire s1   = f1 ? w_eside : e1_side;
+    // both sets, the write of this cycle forwarded.  An order fits if its set has a free place and no order with the same KEY_W bits
+    typedef struct packed {
+        logic             vld;
+        logic [TAG_W-1:0] tag;
+        logic [SYM_W-1:0] sym;
+        logic             side;
+    } ent_t;
+    ent_t             e1 [0:N_WAY-1], e2 [0:N_WAY-1];
+    ent_t             old;                                                   // the order of the set that has the key of ref1
+    logic [N_WAY-1:0] v1, k1, v2, k2;                                        // place in use, key in use; v2, k2 after the old order of a U has left
+    always_comb begin
+        old = '0;
+        for (int i = 0; i < N_WAY; i++) begin
+            e1[i] = (BREAK != 4 && w_v && w_idx == idx1 && w_way == WAY_W'(i)) ? w_ent : set1[i];
+            e2[i] = (BREAK != 4 && w_v && w_idx == idx2 && w_way == WAY_W'(i)) ? w_ent : set2[i];
+            v1[i] = e1[i].vld;
+            k1[i] = v1[i] && e1[i].tag[KEY_W-1:0] == ref1[ORD_AW +: KEY_W];
+            v2[i] = e2[i].vld && !(idx1 == idx2 && k1[i]);
+            k2[i] = v2[i] && e2[i].tag[KEY_W-1:0] == ref2[ORD_AW +: KEY_W];
+            if (k1[i]) old = e1[i];
+        end
+    end
+    wire room1 = !(&v1) && !(|k1), room2 = !(&v2) && !(|k2);
+    wire hit1  = old.vld && old.tag == ref1[63:ORD_AW];
 
-    wire add_ok = af && hit && (m[135:128] == 8'h53 || (BREAK == 3 && m[135:128] == 8'h42)) && (!v1 || BREAK == 2);
-    wire rep_ok = u && hit1 && s1 && (!v2 || idx1 == idx2);
-    wire [SYM_W-1:0] sym = u ? (f1 ? w_sym : e1_sym) : a_sym;
+    wire add_ok = af && hit && (m[135:128] == 8'h53 || (BREAK == 3 && m[135:128] == 8'h42)) && (room1 || BREAK == 2);
+    wire rep_ok = u && hit1 && old.side && room2;
+    wire [SYM_W-1:0] sym = u ? old.sym : a_sym;
     wire armed  = !((BREAK != 1 && w_fin && w_sym == sym) ? w_cond : fired[sym]);
     wire go     = v && en && (add_ok || rep_ok) && px_ok && shs != 0 && thr_mask[lvl] && armed;
     wire pass   = !kill && exp_ok[sym] && col_mask[lvl] && !qty_bad;

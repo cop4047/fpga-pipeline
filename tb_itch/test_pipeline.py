@@ -220,7 +220,7 @@ class Env:
         self._cur = bytearray()
         self._mon = [cocotb.start_soon(self._monitor_core()), cocotb.start_soon(self._monitor_net())]
         # clearing the order table takes 2^ORD_AW cycles of the core clock
-        for _ in range(I.N_ORD * (self.core_ps if ASYNC else self.net_ps) // self.net_ps + 3000):
+        for _ in range(I.N_SET * (self.core_ps if ASYNC else self.net_ps) // self.net_ps + 3000):
             await RisingEdge(d.clk)
             if int(d.o_ready.value):
                 for _ in range(20):                  # let the threshold search settle
@@ -633,10 +633,10 @@ async def test_directed_drops(dut):
         I.pack_exec(10, 0),                                                      # BAD_QTY (E)
         I.pack_cancel(10, 0),                                                    # BAD_QTY (X)
         add(10, B, 5, 0, 6, cfg),                                                # DUP_REF
-        add(10 + I.N_ORD, B, 5, 0, 6, cfg),                                      # COLLISION
+        add(10 + I.N_KEY, B, 5, 0, 6, cfg),                                      # COLLISION
         I.pack_delete(999),                                                      # UNK_REF
         I.pack_exec(998, 5),                                                     # UNK_REF
-        I.pack_cancel(10 + I.N_ORD, 5),                                          # UNK_REF (slot occupied, tag differs)
+        I.pack_cancel(10 + I.N_KEY, 5),                                          # UNK_REF (same set and key, another order)
         I.pack_replace(997, 996, 5, px(cfg, 3)),                                 # UNK_REF
         I.pack_replace(10, 20, 5, px(cfg, 64)), good,                            # BAD_PRICE; it takes order 10 away, so that one comes again
         I.pack_replace(10, 20, 0, px(cfg, 3)), good,                             # BAD_QTY
@@ -671,27 +671,27 @@ async def test_directed_drops(dut):
 
 @cocotb.test()
 async def test_directed_replace(dut):
-    """Replace: price move, same level, same slot, different slot, onto occupied slot, partial fills first."""
+    """Replace: price move, same level, same or another set of the order table, onto a reference in use, partial fills first."""
     env = Env(dut)
     await env.start()
     cfg = env.cfg
     S, B = I.SIDE_S, I.SIDE_B
     msgs = [
         add(1, S, 100, 0, 30, cfg), add(2, B, 50, 0, 10, cfg),
-        I.pack_replace(1, 3, 80, px(cfg, 20)),                    # ask moves 30 -> 20, new ref, different slot
+        I.pack_replace(1, 3, 80, px(cfg, 20)),                    # ask moves 30 -> 20, new ref, different set
         I.pack_replace(3, 4, 80, px(cfg, 20)),                    # same level (remove then add on one address)
-        I.pack_replace(4, 4 + I.N_ORD, 60, px(cfg, 21)),          # same slot, new ref (allowed)
-        I.pack_replace(4 + I.N_ORD, 4 + I.N_ORD, 55, px(cfg, 22)),  # same ref
-        I.pack_replace(2, 3, 1, px(cfg, 11)),                     # onto occupied slot 3 -> DUP/COLLISION? (3 is free now)
+        I.pack_replace(4, 4 + I.N_KEY, 60, px(cfg, 21)),          # same set and key, new ref: allowed, the old one goes
+        I.pack_replace(4 + I.N_KEY, 4 + I.N_KEY, 55, px(cfg, 22)),  # same ref
+        I.pack_replace(2, 3, 1, px(cfg, 11)),                     # 3 has left: fine
         I.pack_exec(3, 1),                                        # fully executes the replacement
         I.pack_replace(4, 9, 5, px(cfg, 5)),                      # old ref no longer present -> UNK_REF
         add(5, S, 10, 2, 50, cfg),
-        I.pack_replace(5, 4 + I.N_ORD, 10, px(cfg, 2)),           # new ref == live order -> DUP_REF; order 5 is gone
+        I.pack_replace(5, 4 + I.N_KEY, 10, px(cfg, 2)),           # new ref == live order -> DUP_REF; order 5 is gone
         add(5, S, 10, 2, 50, cfg),
-        I.pack_replace(5, 6 + I.N_ORD * 2, 10, px(cfg, 2)),       # fine
+        I.pack_replace(5, 6 + I.N_KEY * 2, 10, px(cfg, 2)),       # fine
         add(7, S, 10, 3, 9, cfg),
-        I.pack_replace(7, 7 + I.N_ORD, 10, px(cfg, 9)),           # same slot AND same level
-        I.pack_cancel(7 + I.N_ORD, 4), I.pack_cancel(7 + I.N_ORD, 6),   # drains it
+        I.pack_replace(7, 7 + I.N_KEY, 10, px(cfg, 9)),           # same place AND same level
+        I.pack_cancel(7 + I.N_KEY, 4), I.pack_cancel(7 + I.N_KEY, 6),   # drains it
     ]
     seq = 1
     for m in msgs:
@@ -778,18 +778,20 @@ async def test_directed_edges(dut):
         I.pack_exec(13, 0xFFFFFFFF),
         I.pack_exec(11, 0x80000000), I.pack_exec(12, 1),
         I.pack_cancel(12, 0x10000), I.pack_cancel(12, 0x7FFF0000),
-        # 64-bit references: collisions that differ only in high bits
+        # 64-bit references: the low 24 bits decide whether two orders can both be stored, all 64 whether they are the same
         I.pack_add(big, B, 5, A0, base + 6 * tick),
         I.pack_add(big ^ (1 << 60), B, 5, A0, base + 6 * tick),          # COLLISION
         I.pack_add(big ^ (1 << 33), B, 5, A0, base + 6 * tick),          # COLLISION
-        I.pack_add(big ^ (1 << I.ORD_AW), B, 5, A0, base + 6 * tick),          # COLLISION (lowest tag bit)
-        I.pack_delete(big ^ (1 << 60)),                                  # UNK_REF (slot holds another tag)
+        I.pack_add(big ^ (1 << (I.ORD_AW + I.KEY_W)), B, 5, A0, base + 6 * tick),    # COLLISION (lowest bit above the key)
+        I.pack_add(big ^ (1 << I.ORD_AW), B, 5, A0, base + 6 * tick),    # lowest bit of the key: another place of the set
+        I.pack_delete(big ^ (1 << I.ORD_AW)),
+        I.pack_delete(big ^ (1 << 60)),                                  # UNK_REF (same key, another order)
         I.pack_delete(big ^ (1 << 40)),                                  # UNK_REF
-        I.pack_replace(big, big ^ (1 << 50), 5, base + 7 * tick),        # same slot, new tag: allowed
+        I.pack_replace(big, big ^ (1 << 50), 5, base + 7 * tick),        # same key, new reference: allowed
         I.pack_add(big + 1, S, 5, A0, base + 9 * tick),
-        I.pack_replace(big ^ (1 << 50), (big + 1) ^ (1 << 45), 5, base + 7 * tick),   # onto occupied neighbour slot: only the old order goes
+        I.pack_replace(big ^ (1 << 50), (big + 1) ^ (1 << 45), 5, base + 7 * tick),   # key in use in the next set: only the old order goes
         I.pack_add(big ^ (1 << 50), B, 5, A0, base + 7 * tick),
-        I.pack_replace(big ^ (1 << 50), (big + 1) ^ (1 << 45) ^ 1, 5, base + 7 * tick),  # free slot
+        I.pack_replace(big ^ (1 << 50), (big + 1) ^ (1 << 45) ^ 1, 5, base + 7 * tick),  # free set
         I.pack_delete(big ^ (1 << 50)),                                  # old ref is gone -> UNK_REF
         I.pack_replace(big, big + 5, 5, base + 7 * tick),                # old ref does not match tag -> UNK_REF
     ]
@@ -1351,7 +1353,7 @@ async def test_random_signal(dut):
                     lo, hi = sorted((rng.randint(0, 40), rng.randint(0, 40)))
                     await env.change(clear=[s for s in range(I.N_SYM) if rng.random() < 0.5],
                                      sig_edge=rng.randint(1, 15), qty=rng.randint(1, 500),
-                                     max_qty=rng.choice((400, 10**6)),
+                                     max_qty=rng.choice((250, 10**6)),        # bites in a quarter of the changes, so that every seed sees it
                                      max_exp=rng.choice((1500, 0xFFFFFFFF)), kill=int(rng.random() < 0.25),
                                      col_lo=px(cfg, lo) if rng.random() < 0.3 else 0,
                                      col_hi=px(cfg, hi) if rng.random() < 0.3 else 0xFFFFFFFF)
