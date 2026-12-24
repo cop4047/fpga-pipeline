@@ -1,0 +1,2 @@
+# these files run in WSL and Linux: no CRLF there, whatever core.autocrlf says
+* text=auto eol=lf
