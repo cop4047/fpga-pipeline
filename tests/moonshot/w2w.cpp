@@ -2,14 +2,20 @@
 // w2w_top, and the order frames back out of its 10GBASE-R output.  The 64b/66b coding, scrambler and checksum on this side are
 // written here from IEEE 802.3 clause 49 and share nothing with the MAC, so both have to agree.
 //
-//   Vw2w_top <folder> [--lane4] [--badfcs FRAME] [--samples FILE] [--direct] [--break N] [--enable-at FRAME] [--shadow-wrong N]
+//   Vw2w_top <folder> [--lane4] [--badfcs FRAME] [--damage SEED] [--ignore-fcs] [--samples FILE] [--direct] [--break N] [--enable-at FRAME]
+//            [--shadow-wrong N]
 //     --lane4     every second frame starts in lane 4 (if the gap allows it) instead of lane 0
 //     --badfcs N  frame N goes out with a wrong checksum; a receiver has to discard it
+//     --damage S  0 to 2 damaged frames in front of every frame, random with seed S: a wrong checksum on this, an earlier or a later frame,
+//                 wrong bits, a frame that is cut off or stops without an end, bit errors on the line, an illegal block header.  All
+//                 results have to be the same as without them
+//     --ignore-fcs      the design is not told which frames the MAC found damaged: the bug that s_tuser cures
 //     --direct    m_axis wired straight to the MAC, without the bypass FIFO
 //     --break N   plants fault N in the shadow trigger (fast_trigger.sv)
 //     --enable-at N     the trigger is off until frame N starts
 //     --shadow-wrong N  the shadow trigger has to be wrong exactly N times (default 0) while the design itself is right
-//     --samples   per order: type, wire lane of the message's last byte, start lane, cycles in RX / design / TX, ns
+//     --samples   per order: type, wire lane of the message's last byte, start lane, cycles in RX, beats of the frame behind that byte,
+//                 cycles the book needs for the messages in front of it in the frame, cycles in the design / TX, ns
 //
 // Exit code 0 only if every order frame on the wire is valid 10GBASE-R with a good checksum and equals the golden model's, in order,
 // nothing was lost in front of the MAC, and the shadow trigger (fast_trigger.sv) disagreed with the book as often as expected: never.
@@ -28,6 +34,7 @@
 #include <deque>
 #include <fstream>
 #include <map>
+#include <random>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -40,6 +47,13 @@ constexpr double CYCLE = 6.4, UI = CYCLE / 66;
 constexpr uint64_t QUIET = 16;                            // the next trigger is then 29 cycles away or more; an order is gone after 25
 
 struct Pos { uint32_t frame, byte; };
+struct Wire {                                             // one frame on the line
+    std::vector<uint8_t> b;                               // with its checksum
+    uint64_t gap;                                         // cycles between the last beat of the frame in front and its first one
+    bool good;
+    size_t stop = 0;                                      // not 0: the line goes idle after so many bytes, without a terminate character
+    long flip = -1, hdr = -1;                             // wrong bit on the line, block with an illegal header; counted from the start block
+};
 struct Ch { bool ctl; uint8_t v; };                       // one XGMII lane
 constexpr Ch IDLE{true, 0x07}, START{true, 0xFB}, TERM{true, 0xFD}, ERR{true, 0xFE};
 
@@ -106,6 +120,41 @@ bool decode(Block b, Ch* c) {                             // false: not a legal 
     return false;
 }
 
+void add_fcs(std::vector<uint8_t>& f, uint32_t wrong = 0) {
+    const uint32_t c = crc32(f.data(), f.size()) ^ wrong;
+    for (int k = 0; k < 4; k++) f.push_back(uint8_t(c >> 8 * k));
+}
+
+// A frame that must not have any effect, to be sent in front of frame i.  Most of them would do harm if somebody believed them.
+Wire damaged(const std::vector<std::vector<uint8_t>>& fr, size_t i, std::mt19937_64& rng) {
+    auto below = [&](size_t n) { return size_t(rng() % n); };
+    Wire w{fr[i], 3 + below(4), false};
+    const size_t n = w.b.size();
+    switch (below(8)) {
+    case 0: add_fcs(w.b, 1u << below(32)); break;                                                    // the next frame, only its checksum is wrong
+    case 1: w.b = fr[std::min(i + below(6), fr.size() - 1)]; add_fcs(w.b, 1u << below(32)); break;     // a later one
+    case 2: w.b = fr[i - below(std::min<size_t>(i, 5) + 1)]; add_fcs(w.b, 1u << below(32)); break;     // an earlier one
+    case 3: add_fcs(w.b); w.b[below(n)] ^= uint8_t(1u << below(8)); break;                            // one wrong bit
+    case 4: {                                                                                       // up to 4 wrong bytes in a row
+        add_fcs(w.b);
+        const size_t at = below(n);
+        w.b[at] ^= uint8_t(1 + below(255));
+        for (size_t k = at + 1; k < std::min(at + 4, n); k++) w.b[k] = uint8_t(rng());
+        break;
+    }
+    case 5: w.b.resize(1 + below(n - 1)); if (w.b.size() > 4) w.b.back() ^= 1; break;                 // cut off
+    case 6: add_fcs(w.b); w.stop = 1 + below(n); break;                                             // stops without an end
+    default:                                                                                        // errors on the line, in front of the last two blocks
+        add_fcs(w.b);
+        if (n < 48) w.b.back() ^= 1;
+        else if (below(4)) w.flip = below(8) ? long(128 + below(64 * (n / 8 - 3))) : long(below(8));       // the last eight: type of the start block
+        else w.hdr = below(4) ? long(3 + below(n / 8 - 4)) : 0;
+        // Not in the preamble, and not in the header of the first data block, which this MAC ignores: the bytes of the frame would be intact and
+        // the MAC right to take it for good.  Not in the last blocks either: an error on the line reaches 58 bits further, into the next frame.
+    }
+    return w;
+}
+
 // place of lane `l` inside its 66-bit block: bits in front of the byte / behind it
 double ui_before(int l) { return 2 + 8 * l; }
 double ui_behind(int l) { return 66 - 2 - 8 * (l + 1); }
@@ -121,12 +170,14 @@ void line(const char* what, std::vector<double> v) {
 
 int main(int argc, char** argv) {
     std::string dir, samples;
-    bool lane4 = false, direct = false;
-    long badfcs = -1, brk = 0, enable_at = -1, shadow_wrong = 0;
+    bool lane4 = false, direct = false, ignore_fcs = false;
+    long badfcs = -1, damage = 0, brk = 0, enable_at = -1, shadow_wrong = 0;
     for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];
         if (a == "--lane4") lane4 = true;
         else if (a == "--direct") direct = true;
+        else if (a == "--ignore-fcs") ignore_fcs = true;
+        else if (a == "--damage" && i + 1 < argc) damage = std::atol(argv[++i]);
         else if (a == "--break" && i + 1 < argc) brk = std::atol(argv[++i]);
         else if (a == "--badfcs" && i + 1 < argc) badfcs = std::atol(argv[++i]);
         else if (a == "--enable-at" && i + 1 < argc) enable_at = std::atol(argv[++i]);
@@ -134,7 +185,7 @@ int main(int argc, char** argv) {
         else if (a == "--samples" && i + 1 < argc) samples = argv[++i];
         else dir = a;
     }
-    if (dir.empty()) { std::fprintf(stderr, "usage: %s <replay folder> [--lane4] [--badfcs N] [--samples FILE] [--direct] [--break N] [--enable-at N] [--shadow-wrong N]\n", argv[0]); return 2; }
+    if (dir.empty()) { std::fprintf(stderr, "usage: %s <replay folder> [--lane4] [--badfcs N] [--damage SEED] [--ignore-fcs] [--samples FILE] [--direct] [--break N] [--enable-at N] [--shadow-wrong N]\n", argv[0]); return 2; }
 
     // ---- replay folder
     const auto raw = slurp<uint8_t>(dir + "/frames.bin");
@@ -165,19 +216,26 @@ int main(int argc, char** argv) {
     }
     if (fr.size() != starts.size() || want.size() != ordpos.size()) { std::fprintf(stderr, "%s: files do not belong together\n", dir.c_str()); return 2; }
 
-    // ---- wire: byte position of every start character, gaps longer than QUIET cycles shortened
-    std::vector<uint64_t> sop(fr.size());
-    uint64_t end = 0, prev_real = 0;                      // cycle after the previous frame's last beat, on both time axes
+    // ---- wire: gaps longer than QUIET cycles shortened, damaged frames put in between
+    std::vector<Wire> wire;
+    std::vector<size_t> wi(fr.size());                    // place of every frame of the folder on the wire
+    std::mt19937_64 rng{uint64_t(damage)};
+    uint64_t prev_real = 0;
     for (size_t i = 0; i < fr.size(); i++) {
-        const uint64_t gap = i ? starts[i] - prev_real : QUIET, beats = (fr[i].size() + 7) / 8;
-        const uint64_t next_gap = i + 1 < fr.size() ? starts[i + 1] - (starts[i] + beats) : QUIET;
+        const uint64_t gap = i ? starts[i] - prev_real : QUIET;
         if (gap < 3) { std::fprintf(stderr, "frame %zu starts before the previous one has left the wire\n", i); return 2; }
-        const uint64_t s = end + std::min(gap, QUIET);
+        prev_real = starts[i] + (fr[i].size() + 7) / 8;
+        if (damage) for (size_t n = (rng() % 4 + 1) / 2; n--;) wire.push_back(damaged(fr, i, rng));      // 0, 1, 1 or 2
+        wi[i] = wire.size();
+        wire.push_back({fr[i], std::min(gap, QUIET), long(i) != badfcs});
+        add_fcs(wire.back().b, long(i) == badfcs);
+    }
+    std::vector<uint64_t> sop(wire.size());               // byte position of every start character
+    uint64_t end = 0;                                     // cycle after the previous frame's last beat
+    for (size_t i = 0; i < wire.size(); i++) {
+        const uint64_t next_gap = i + 1 < wire.size() ? wire[i + 1].gap : QUIET, s = end + wire[i].gap;
         sop[i] = 8 * (s - 1) + (lane4 && i % 2 && next_gap > 3 ? 4 : 0);
-        end = s + beats;
-        prev_real = starts[i] + beats;
-        uint32_t c = crc32(fr[i].data(), fr[i].size()) ^ (long(i) == badfcs ? 1u : 0u);
-        for (int k = 0; k < 4; k++) fr[i].push_back(uint8_t(c >> 8 * k));
+        end = s + (std::max<size_t>(wire[i].b.size(), 5) - 4 + 7) / 8;
     }
 
     // ---- design
@@ -186,6 +244,7 @@ int main(int argc, char** argv) {
     Vw2w_top d{&ctx};
     d.tb_txfifo = !direct;
     d.tb_break = uint8_t(brk);
+    d.tb_nofcs = ignore_fcs;
     auto num = [&](const char* k) { return std::stoull(cfg.at(k)); };
     d.cfg_md_dport = num("md_dport"); d.cfg_base_px = num("base_px"); d.cfg_buy_px = num("buy_px"); d.cfg_qty = num("qty");
     d.cfg_en = num("en"); d.cfg_sig_en = num("sig_en"); d.cfg_sig_edge = num("sig_edge"); d.cfg_max_qty = num("max_qty");
@@ -212,8 +271,9 @@ int main(int argc, char** argv) {
     uint64_t edge = 0;                                    // edge n captures receive block n
     long base = -1;                                       // receive block that holds wire byte 0
     size_t cur = 0;                                       // frame on the wire
-    std::vector<uint64_t> rx_first;                       // per frame: edge at which mdp_itch_top captures its first beat
-    std::vector<uint32_t> rx_beats;
+    struct Rx { uint64_t first = 0; uint32_t beats = 0; bool flagged = false; };
+    std::vector<Rx> rx_f(wire.size());                    // per frame on the wire: edge at which mdp_itch_top captures its first beat, ...
+    size_t rx_i = 0;                                      // the frame that the MAC is handing on
     std::vector<uint64_t> ord_launch;                     // per order: edge that launches beat 0 on m_axis
     std::vector<double> hw;
     std::vector<uint8_t> tx;                              // order frame being received
@@ -223,7 +283,6 @@ int main(int argc, char** argv) {
     int st = 0;                                           // 0 between frames, else bytes since the start character
     bool rx_open = false, ord_open = false;
     uint64_t lost = 0, bad_block = 0, bad_ifg = 0, bad_seen = 0, last_term = 0;
-    std::map<uint64_t, uint64_t> rx_bad_at;               // edge that captures the beat flagged by the MAC
     uint64_t n_t = 0, n_d = 0, n_r = 0;
 
     auto pass = [&](bool traffic) {
@@ -233,25 +292,36 @@ int main(int argc, char** argv) {
             if (base < 0) base = long(edge);
             const uint64_t p = 8 * (edge - uint64_t(base));
             for (int i = 0; i < 8; i++) {
-                while (cur < fr.size() && p + i > sop[cur] + 8 + fr[cur].size()) cur++;     // behind the terminate character
-                if (cur >= fr.size() || p + i < sop[cur]) continue;
+                while (cur < wire.size() && p + i > sop[cur] + 8 + wire[cur].b.size()) cur++;     // behind the terminate character
+                if (cur >= wire.size() || p + i < sop[cur]) continue;
+                const Wire& w = wire[cur];
                 const uint64_t k = p + i - sop[cur];
-                c[i] = k == 0 ? START : k < 7 ? Ch{false, 0x55} : k == 7 ? Ch{false, 0xD5} : k < 8 + fr[cur].size() ? Ch{false, fr[cur][k - 8]} : TERM;
+                if (w.stop && k >= 8 + w.stop) continue;
+                c[i] = k == 0 ? START : k < 7 ? Ch{false, 0x55} : k == 7 ? Ch{false, 0xD5} : k < 8 + w.b.size() ? Ch{false, w.b[k - 8]} : TERM;
             }
         }
-        if (enable_at >= 0) d.cfg_en = base >= 0 && 8 * (edge - uint64_t(base)) >= sop.at(size_t(enable_at));     // the pipeline is empty then
+        if (enable_at >= 0) d.cfg_en = base >= 0 && 8 * (edge - uint64_t(base)) >= sop.at(wi.at(size_t(enable_at)));     // the pipeline is empty then
         const Block b = encode(c);
         d.serdes_rx_hdr = b.hdr;
         d.serdes_rx_data = stx.run(b.d, false);
+        if (traffic && cur < wire.size() && edge - uint64_t(base) >= sop[cur] / 8) {
+            const long blk = long(edge - uint64_t(base) - sop[cur] / 8);
+            if (wire[cur].flip >= 0 && wire[cur].flip / 64 == blk) d.serdes_rx_data ^= 1ull << wire[cur].flip % 64;
+            if (wire[cur].hdr == blk) d.serdes_rx_hdr ^= 1u << blk % 2;
+        }
         d.clk = 0; d.eval();
         // outputs before edge `edge`: launched at edge - 1
         if (!d.rst) {
             if (d.rx_v) {
-                if (!rx_open) { rx_first.push_back(edge); rx_beats.push_back(0); }
-                rx_beats.back()++;
-                if (edge != rx_first.back() + rx_beats.back() - 1) { if (!fail++) std::printf("FAIL the MAC delivered a frame with a gap\n"); }
+                if (!rx_open) {                           // which frame is it?  The last one whose start block came in 5 cycles ago or earlier
+                    while (rx_i + 1 < wire.size() && uint64_t(base) + sop[rx_i + 1] / 8 + 5 <= edge) rx_i++;
+                    if (rx_f[rx_i].beats && !fail++) std::printf("FAIL the MAC delivered frame %zu twice\n", rx_i);
+                    rx_f[rx_i].first = edge;
+                }
+                rx_f[rx_i].beats++;
+                if (edge != rx_f[rx_i].first + rx_f[rx_i].beats - 1) { if (!fail++) std::printf("FAIL the MAC delivered a frame with a gap\n"); }
                 rx_open = !d.rx_last;
-                if (d.rx_last && d.rx_bad) { bad_seen++; rx_bad_at[rx_first.size() - 1] = edge; }
+                if (d.rx_last && d.rx_bad) { bad_seen++; rx_f[rx_i].flagged = true; }
             }
             if (d.ord_v) { if (!ord_open) ord_launch.push_back(edge - 1); ord_open = !d.ord_last; }
             if (d.lat_valid) hw.push_back(double(d.lat_value) / 256);
@@ -308,7 +378,7 @@ int main(int argc, char** argv) {
     for (const Out& x : out) good += x.ok;
     for (size_t i = 0; i < std::min(out.size(), want.size()); i++) equal += out[i].ok && out[i].hexs == want[i];
     std::printf("%s: %zu frames in, %zu order frames out (%zu valid, %zu equal to the model's %zu), %llu m_axis beats lost, FIFO fill %u, "
-                "%llu frames rejected by the MAC\n", dir.c_str(), fr.size(), out.size(), good, equal, want.size(), (unsigned long long)lost, d.tx_depth, (unsigned long long)bad_seen);
+                "%llu frames flagged by the MAC\n", dir.c_str(), wire.size(), out.size(), good, equal, want.size(), (unsigned long long)lost, d.tx_depth, (unsigned long long)bad_seen);
     std::printf("shadow trigger against the book: %u same, %u missed, %u false, %u other price or symbol; %u A/F/U met an older message in DX or RD\n",
                 d.ft_same, d.ft_missed, d.ft_false, d.ft_other, d.ft_older);
     size_t first = out.size(), shorter = 0;
@@ -317,14 +387,26 @@ int main(int argc, char** argv) {
         std::printf("  %zu frames are shorter than the model's.  The first wrong one, order %zu, has %zu bytes instead of %zu and a %s checksum\n    sent %.48s...\n    want %.48s...\n",
                     shorter, first, out[first].hexs.size() / 2, want[first].size() / 2, out[first].ok ? "good" : "bad", out[first].hexs.c_str(), want[first].c_str());
     if (badfcs >= 0) {
-        for (size_t i = 0; i < ord_launch.size(); i++) if (rx_bad_at.count(uint64_t(badfcs))) {
-            const uint64_t f = rx_bad_at[uint64_t(badfcs)];
+        const Rx& x = rx_f[wi.at(size_t(badfcs))];
+        for (size_t i = 0; i < ord_launch.size(); i++) if (x.flagged) {
+            const uint64_t f = x.first + x.beats - 1;
             std::printf("  order %zu: launched at edge %llu, the MAC flags frame %ld at edge %llu (%+lld cycles)\n", i, (unsigned long long)ord_launch[i], badfcs,
                         (unsigned long long)f, (long long)ord_launch[i] - (long long)f);
         }
     }
-    check(rx_first.size() == fr.size(), "frames seen by the design", rx_first.size(), fr.size());
-    check(d.cnt_frm_good + d.cnt_frm_bad == fr.size(), "frames counted by the design", d.cnt_frm_good + d.cnt_frm_bad, fr.size());
+    size_t n_good = 0, good_ok = 0, let_in = 0, unseen = 0;
+    for (size_t i = 0; i < wire.size(); i++) {
+        const Rx& x = rx_f[i];
+        if (wire[i].good) { n_good++; good_ok += x.beats && !x.flagged; }
+        else { let_in += x.beats && !x.flagged; unseen += !x.beats; }
+    }
+    if (n_good < wire.size())
+        std::printf("damaged frames: %zu put in between %zu good ones; %llu flagged by the MAC and %u counted by the design, %zu not recognised as a frame\n",
+                    wire.size() - n_good, n_good, (unsigned long long)bad_seen, d.cnt_fcs, unseen);
+    check(good_ok == n_good, "good frames that the MAC hands on as good", good_ok, n_good);
+    check(let_in == 0, "damaged frames that the MAC takes for good", let_in, 0);
+    check(d.cnt_fcs == bad_seen, "damaged frames counted by the design", d.cnt_fcs, bad_seen);
+    check(d.cnt_frm_good + d.cnt_frm_bad == n_good, "other frames counted by the design", d.cnt_frm_good + d.cnt_frm_bad, n_good);
     check(n_t == n_tob, "book updates", n_t, n_tob);
     check(n_d == n_drop, "dropped messages", n_d, n_drop);
     check(n_r == n_rej, "orders refused by the risk gate", n_r, n_rej);
@@ -346,18 +428,21 @@ int main(int argc, char** argv) {
     std::vector<double> w2w, rx, de, txl;
     for (size_t i = 0; i < want.size(); i++) {
         const Pos p = ordpos[i];
-        const uint64_t at = sop[p.frame] + 8 + p.byte;                          // wire byte of the message's last byte
+        const size_t wf = wi[p.frame];
+        const uint64_t at = sop[wf] + 8 + p.byte;                               // wire byte of the message's last byte
         const uint64_t in = uint64_t(base) + at / 8;                            // edge that captures its block
         const int lane = int(at % 8);
-        const uint64_t cap = rx_first[p.frame] + p.byte / 8;                    // edge at which mdp_itch_top captures it
+        const uint64_t cap = rx_f[wf].first + p.byte / 8;                       // edge at which mdp_itch_top captures it
         const double ns = double(out[i].launch - in) * CYCLE + (ui_behind(lane) + ui_before(out[i].lane)) * UI;
         if (hw.size() != want.size() || std::fabs(double(ord_launch[i] - cap) * CYCLE - hw[i]) > 0.01) { std::printf("FAIL order %zu: the design measured another latency\n", i); return 1; }
         w2w.push_back(ns); rx.push_back(double(cap - in)); de.push_back(double(ord_launch[i] - cap)); txl.push_back(double(out[i].launch - ord_launch[i]));
         if (sf) {
             // the message starts behind its 2-byte length: walk the packet to it
-            size_t q = 62; const auto& f = fr[p.frame];
-            while (q + 1 + (size_t(f[q]) << 8 | f[q + 1]) < p.byte) q += 2 + (size_t(f[q]) << 8 | f[q + 1]);
-            sf << char(f[q + 2]) << ' ' << lane << ' ' << sop[p.frame] % 8 << ' ' << cap - in << ' ' << ord_launch[i] - cap << ' ' << out[i].launch - ord_launch[i] << ' ' << ns << '\n';
+            size_t q = 62, front = 0; const auto& f = fr[p.frame];
+            auto len = [&] { return size_t(f[q]) << 8 | f[q + 1]; };
+            for (; q + 1 + len() < p.byte; q += 2 + len()) front += f[q + 2] == 'U' && len() == 35 ? 2 : 1;
+            sf << char(f[q + 2]) << ' ' << lane << ' ' << sop[wf] % 8 << ' ' << cap - in << ' ' << rx_f[wf].beats - 1 - p.byte / 8 << ' ' << front << ' '
+               << ord_launch[i] - cap << ' ' << out[i].launch - ord_launch[i] << ' ' << ns << '\n';
         }
     }
     std::printf("W2W PASSED\n");

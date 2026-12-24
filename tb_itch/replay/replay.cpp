@@ -186,6 +186,7 @@ int main(int argc, char** argv) {
             uint64_t x = 0;
             std::memcpy(&x, p + k, n);
             d.s_tdata = x; d.s_tkeep = (1u << n) - 1; d.s_tvalid = 1; d.s_tlast = k + 8 >= fr[i].len;
+            d.s_tuser = !d.s_tlast;                  // only the last beat's value means anything: 0 = intact
             cycle();
         }
         d.s_tvalid = 0; d.s_tlast = 0;
@@ -197,6 +198,7 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 11; i++)
         if (got[i] != counts[i]) { std::printf("FAIL counter %d: rtl=%u model=%u\n", i, got[i], counts[i]); fail++; }
     if (d.cnt_ovf) { std::printf("FAIL %u FIFO overflows\n", d.cnt_ovf); fail++; }
+    if (d.cnt_fcs) { std::printf("FAIL %u frames counted as damaged\n", d.cnt_fcs); fail++; }
     if (fail) { std::printf("REPLAY FAILED\n"); return 1; }
 
     // latency: edge that captured the last byte of the message -> edge that produced the result

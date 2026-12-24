@@ -27,221 +27,391 @@
   },
   "cdc_sweep": {
     "3333ps+777": {
-      "max_ns": 76.8,
-      "mean_ns": 55.62,
+      "max_ns": 832.0,
+      "mean_ns": 175.54,
       "min_ns": 51.2,
       "orders": 42
     },
     "4000ps+0": {
-      "max_ns": 108.8,
-      "mean_ns": 63.37,
+      "max_ns": 1120.0,
+      "mean_ns": 194.88,
       "min_ns": 57.6,
       "orders": 71
     },
     "4000ps+1370": {
-      "max_ns": 102.4,
-      "mean_ns": 63.0,
-      "min_ns": 57.6,
+      "max_ns": 1126.4,
+      "mean_ns": 245.2,
+      "min_ns": 64.0,
       "orders": 64
     },
     "5000ps+2900": {
-      "max_ns": 108.8,
-      "mean_ns": 70.18,
-      "min_ns": 64.0,
+      "max_ns": 684.8,
+      "mean_ns": 211.2,
+      "min_ns": 70.4,
       "orders": 57
     },
     "6400ps+0": {
-      "max_ns": 115.2,
-      "mean_ns": 83.8,
+      "max_ns": 736.0,
+      "mean_ns": 211.3,
       "min_ns": 83.2,
       "orders": 64
     },
     "6400ps+3200": {
-      "max_ns": 121.6,
-      "mean_ns": 78.77,
-      "min_ns": 76.8,
+      "max_ns": 979.2,
+      "mean_ns": 266.46,
+      "min_ns": 96.0,
       "orders": 52
     },
     "6401ps+1111": {
-      "max_ns": 172.8,
-      "mean_ns": 83.3,
+      "max_ns": 1024.0,
+      "mean_ns": 278.35,
       "min_ns": 76.8,
       "orders": 65
     },
     "7000ps+500": {
-      "max_ns": 128.0,
-      "mean_ns": 85.18,
-      "min_ns": 76.8,
+      "max_ns": 1139.2,
+      "mean_ns": 247.34,
+      "min_ns": 96.0,
       "orders": 68
     },
     "9000ps+4321": {
-      "max_ns": 185.6,
-      "mean_ns": 100.91,
-      "min_ns": 96.0,
+      "max_ns": 704.0,
+      "mean_ns": 256.18,
+      "min_ns": 108.8,
       "orders": 73
     }
   },
   "latency": {
-    "best_cycles": 4,
-    "best_ns_at_156p25MHz": 25.6,
-    "cycles_by_start_lane": {
-      "0": 4,
-      "1": 4,
-      "2": 4,
-      "3": 4,
-      "4": 4,
-      "5": 4,
-      "6": 4,
-      "7": 4
+    "alone": {
+      "A": 4,
+      "F": 4,
+      "U": 5
     },
-    "stages_best": {
-      "book_accept": 0,
-      "frame_m_valid": 0,
-      "order_req": 4,
-      "tob_tap": 4,
-      "tx_first_beat": 15
+    "behind_one": {
+      "0": 5,
+      "1": 5,
+      "2": 5,
+      "3": 5,
+      "4": 5,
+      "5": 5,
+      "6": 5,
+      "7": 5
     },
-    "stages_worst": {
-      "book_accept": 0,
-      "frame_m_valid": 0,
-      "order_req": 4,
-      "tob_tap": 4,
-      "tx_first_beat": 15
-    },
-    "worst_cycles": 4,
-    "worst_ns_at_156p25MHz": 25.6
+    "stages": {
+      "alone A": {
+        "book_accept": 0,
+        "frame_m_valid": 0,
+        "order_req": 4,
+        "tob_tap": 4,
+        "tx_first_beat": 15
+      },
+      "alone F": {
+        "book_accept": 0,
+        "frame_m_valid": 0,
+        "order_req": 4,
+        "tob_tap": 4,
+        "tx_first_beat": 15
+      },
+      "alone U": {
+        "book_accept": 0,
+        "frame_m_valid": 0,
+        "order_req": 5,
+        "tob_tap": 5,
+        "tx_first_beat": 16
+      },
+      "behind_one 0": {
+        "book_accept": 1,
+        "frame_m_valid": 0,
+        "order_req": 5,
+        "tob_tap": 5,
+        "tx_first_beat": 16
+      },
+      "behind_one 1": {
+        "book_accept": 1,
+        "frame_m_valid": 0,
+        "order_req": 5,
+        "tob_tap": 5,
+        "tx_first_beat": 16
+      },
+      "behind_one 2": {
+        "book_accept": 1,
+        "frame_m_valid": 0,
+        "order_req": 5,
+        "tob_tap": 5,
+        "tx_first_beat": 16
+      },
+      "behind_one 3": {
+        "book_accept": 1,
+        "frame_m_valid": 0,
+        "order_req": 5,
+        "tob_tap": 5,
+        "tx_first_beat": 16
+      },
+      "behind_one 4": {
+        "book_accept": 1,
+        "frame_m_valid": 0,
+        "order_req": 5,
+        "tob_tap": 5,
+        "tx_first_beat": 16
+      },
+      "behind_one 5": {
+        "book_accept": 1,
+        "frame_m_valid": 0,
+        "order_req": 5,
+        "tob_tap": 5,
+        "tx_first_beat": 16
+      },
+      "behind_one 6": {
+        "book_accept": 1,
+        "frame_m_valid": 0,
+        "order_req": 5,
+        "tob_tap": 5,
+        "tx_first_beat": 16
+      },
+      "behind_one 7": {
+        "book_accept": 1,
+        "frame_m_valid": 0,
+        "order_req": 5,
+        "tob_tap": 5,
+        "tx_first_beat": 16
+      }
+    }
   },
   "latency_async_cycles_of_net_clock": {
-    "best_cycles": 9,
-    "best_ns_at_156p25MHz": 57.6,
-    "cycles_by_start_lane": {
-      "0": 9,
-      "1": 9,
-      "2": 9,
-      "3": 9,
-      "4": 9,
-      "5": 9,
-      "6": 9,
-      "7": 9
+    "alone": {
+      "A": 9,
+      "F": 9,
+      "U": 10
     },
-    "stages_best": {
-      "book_accept": 2,
-      "frame_m_valid": 0,
-      "order_req": 5,
-      "tob_tap": 5,
-      "tx_first_beat": 20
+    "behind_one": {
+      "0": 10,
+      "1": 10,
+      "2": 11,
+      "3": 10,
+      "4": 10,
+      "5": 11,
+      "6": 10,
+      "7": 10
     },
-    "stages_worst": {
-      "book_accept": 2,
-      "frame_m_valid": 0,
-      "order_req": 5,
-      "tob_tap": 5,
-      "tx_first_beat": 20
-    },
-    "worst_cycles": 9,
-    "worst_ns_at_156p25MHz": 57.6
+    "stages": {
+      "alone A": {
+        "book_accept": 2,
+        "frame_m_valid": 0,
+        "order_req": 5,
+        "tob_tap": 5,
+        "tx_first_beat": 20
+      },
+      "alone F": {
+        "book_accept": 2,
+        "frame_m_valid": -1,
+        "order_req": 4,
+        "tob_tap": 4,
+        "tx_first_beat": 19
+      },
+      "alone U": {
+        "book_accept": 3,
+        "frame_m_valid": -1,
+        "order_req": 6,
+        "tob_tap": 6,
+        "tx_first_beat": 21
+      },
+      "behind_one 0": {
+        "book_accept": 3,
+        "frame_m_valid": 0,
+        "order_req": 5,
+        "tob_tap": 5,
+        "tx_first_beat": 20
+      },
+      "behind_one 1": {
+        "book_accept": 3,
+        "frame_m_valid": 0,
+        "order_req": 5,
+        "tob_tap": 5,
+        "tx_first_beat": 20
+      },
+      "behind_one 2": {
+        "book_accept": 4,
+        "frame_m_valid": 0,
+        "order_req": 6,
+        "tob_tap": 6,
+        "tx_first_beat": 22
+      },
+      "behind_one 3": {
+        "book_accept": 3,
+        "frame_m_valid": -1,
+        "order_req": 6,
+        "tob_tap": 6,
+        "tx_first_beat": 21
+      },
+      "behind_one 4": {
+        "book_accept": 3,
+        "frame_m_valid": 0,
+        "order_req": 5,
+        "tob_tap": 5,
+        "tx_first_beat": 20
+      },
+      "behind_one 5": {
+        "book_accept": 4,
+        "frame_m_valid": 0,
+        "order_req": 6,
+        "tob_tap": 6,
+        "tx_first_beat": 22
+      },
+      "behind_one 6": {
+        "book_accept": 3,
+        "frame_m_valid": 0,
+        "order_req": 5,
+        "tob_tap": 5,
+        "tx_first_beat": 20
+      },
+      "behind_one 7": {
+        "book_accept": 3,
+        "frame_m_valid": 0,
+        "order_req": 5,
+        "tob_tap": 5,
+        "tx_first_beat": 20
+      }
+    }
   },
   "latency_histogram": {
     "bins_from_ns": {
-      "120": 40,
-      "160": 28,
-      "208": 28,
-      "24": 120,
-      "256": 28,
-      "288": 28,
+      "128": 31,
+      "176": 12,
+      "224": 12,
       "352": 28,
-      "64": 59
+      "416": 28,
+      "44": 61,
+      "448": 28,
+      "512": 56,
+      "576": 28,
+      "640": 56,
+      "88": 19
     },
     "orders": 359,
     "percentiles": {
       "p100": {
         "bin_ns": [
-          352.0,
-          384.0
+          640.0,
+          704.0
         ],
-        "exact_ns": 352.0
+        "exact_ns": 697.6
       },
       "p50": {
         "bin_ns": [
-          120.0,
-          128.0
+          416.0,
+          448.0
         ],
-        "exact_ns": 121.6
+        "exact_ns": 416.0
       },
       "p90": {
         "bin_ns": [
-          288.0,
-          320.0
+          640.0,
+          704.0
         ],
-        "exact_ns": 307.2
+        "exact_ns": 652.8
       },
       "p99": {
         "bin_ns": [
-          352.0,
-          384.0
+          640.0,
+          704.0
         ],
-        "exact_ns": 352.0
+        "exact_ns": 697.6
       }
     }
   },
   "latency_hw": {
-    "best_ns": 25.598,
-    "ns_by_start_lane": {
-      "0": 25.602,
-      "1": 25.602,
-      "2": 25.602,
-      "3": 25.598,
-      "4": 25.602,
-      "5": 25.598,
-      "6": 25.598,
-      "7": 25.598
+    "alone": {
+      "best_ns": 25.598,
+      "ns": [
+        25.602,
+        25.598,
+        25.602,
+        25.602,
+        25.598,
+        25.602,
+        25.602,
+        25.598
+      ],
+      "worst_ns": 25.602
     },
-    "worst_ns": 25.602
+    "behind_one": {
+      "best_ns": 32.0,
+      "ns": [
+        32.0,
+        32.0,
+        32.0,
+        32.0,
+        32.0,
+        32.0,
+        32.0,
+        32.0
+      ],
+      "worst_ns": 32.0
+    }
   },
   "latency_hw_async_core4000ps": {
-    "best_ns": 57.598,
-    "ns_by_start_lane": {
-      "0": 64.0,
-      "1": 57.602,
-      "2": 64.0,
-      "3": 64.0,
-      "4": 57.598,
-      "5": 64.0,
-      "6": 57.602,
-      "7": 64.0
+    "alone": {
+      "best_ns": 57.598,
+      "ns": [
+        57.598,
+        57.602,
+        57.602,
+        57.602,
+        57.598,
+        57.602,
+        57.602,
+        64.0
+      ],
+      "worst_ns": 64.0
     },
-    "worst_ns": 64.0
+    "behind_one": {
+      "best_ns": 64.0,
+      "ns": [
+        64.0,
+        64.0,
+        64.0,
+        64.0,
+        64.0,
+        64.0,
+        64.0,
+        64.0
+      ],
+      "worst_ns": 64.0
+    }
   },
   "latency_signal": {
     "ask add": {
-      "0": 4,
-      "1": 4,
-      "2": 4,
-      "3": 4,
-      "4": 4,
-      "5": 4,
-      "6": 4,
-      "7": 4
+      "0": 5,
+      "1": 5,
+      "2": 5,
+      "3": 5,
+      "4": 5,
+      "5": 5,
+      "6": 5,
+      "7": 5,
+      "alone": 4
     },
     "ask execute": {
-      "0": 4,
-      "1": 4,
-      "2": 4,
-      "3": 4,
-      "4": 4,
-      "5": 4,
-      "6": 4,
-      "7": 4
+      "0": 5,
+      "1": 5,
+      "2": 5,
+      "3": 5,
+      "4": 5,
+      "5": 5,
+      "6": 5,
+      "7": 5,
+      "alone": 4
     },
     "bid add": {
-      "0": 4,
-      "1": 4,
-      "2": 4,
-      "3": 4,
-      "4": 4,
-      "5": 4,
-      "6": 4,
-      "7": 4
+      "0": 5,
+      "1": 5,
+      "2": 5,
+      "3": 5,
+      "4": 5,
+      "5": 5,
+      "6": 5,
+      "7": 5,
+      "alone": 4
     }
   },
   "line_rate_burst": {
@@ -251,24 +421,29 @@
       "frames": 36,
       "messages": 1500,
       "orders": 0,
-      "peak_fifo": 1,
+      "peak_fifo": 43,
       "tick_to_trade": null,
       "wait": {
-        "max": 1,
+        "max": 177,
+        "min": 37,
+        "p50": 112,
+        "p99": 174
+      },
+      "wait_after_verdict": {
+        "max": 61,
         "min": 0,
-        "p50": 0,
-        "p99": 0
+        "p50": 26,
+        "p99": 55
       },
       "wait_first_last_quarter": [
-        1,
-        0
+        174,
+        176
       ],
-      "waited": 2,
       "wire_to_book": {
-        "max": 5,
-        "min": 4,
-        "p50": 4,
-        "p99": 5
+        "max": 181,
+        "min": 48,
+        "p50": 116,
+        "p99": 178
       }
     },
     "malformed replaces (12 bytes)": {
@@ -277,19 +452,24 @@
       "frames": 20,
       "messages": 2000,
       "orders": 0,
-      "peak_fifo": 0,
+      "peak_fifo": 101,
       "tick_to_trade": null,
       "wait": {
-        "max": 0,
+        "max": 177,
+        "min": 61,
+        "p50": 138,
+        "p99": 176
+      },
+      "wait_after_verdict": {
+        "max": 101,
         "min": 0,
-        "p50": 0,
-        "p99": 0
+        "p50": 49,
+        "p99": 100
       },
       "wait_first_last_quarter": [
-        0,
-        0
+        177,
+        177
       ],
-      "waited": 0,
       "wire_to_book": null
     },
     "market mix": {
@@ -298,29 +478,34 @@
       "frames": 29,
       "messages": 1200,
       "orders": 50,
-      "peak_fifo": 0,
+      "peak_fifo": 42,
       "tick_to_trade": {
-        "max": 5,
-        "min": 4,
-        "p50": 4,
-        "p99": 5
+        "max": 179,
+        "min": 40,
+        "p50": 109,
+        "p99": 179
       },
       "wait": {
-        "max": 0,
+        "max": 176,
+        "min": 35,
+        "p50": 107,
+        "p99": 173
+      },
+      "wait_after_verdict": {
+        "max": 50,
         "min": 0,
-        "p50": 0,
-        "p99": 0
+        "p50": 22,
+        "p99": 46
       },
       "wait_first_last_quarter": [
-        0,
-        0
+        176,
+        175
       ],
-      "waited": 0,
       "wire_to_book": {
-        "max": 5,
-        "min": 4,
-        "p50": 4,
-        "p99": 5
+        "max": 180,
+        "min": 39,
+        "p50": 112,
+        "p99": 177
       }
     },
     "replace, then shortest block": {
@@ -329,24 +514,29 @@
       "frames": 22,
       "messages": 1201,
       "orders": 0,
-      "peak_fifo": 1,
+      "peak_fifo": 55,
       "tick_to_trade": null,
       "wait": {
-        "max": 1,
+        "max": 174,
+        "min": 38,
+        "p50": 127,
+        "p99": 174
+      },
+      "wait_after_verdict": {
+        "max": 83,
         "min": 0,
-        "p50": 0,
-        "p99": 1
+        "p50": 41,
+        "p99": 83
       },
       "wait_first_last_quarter": [
-        1,
-        1
+        174,
+        174
       ],
-      "waited": 150,
       "wire_to_book": {
-        "max": 5,
-        "min": 4,
-        "p50": 5,
-        "p99": 5
+        "max": 179,
+        "min": 43,
+        "p50": 132,
+        "p99": 179
       }
     },
     "replaces only, same order": {
@@ -355,24 +545,29 @@
       "frames": 27,
       "messages": 1001,
       "orders": 0,
-      "peak_fifo": 0,
+      "peak_fifo": 37,
       "tick_to_trade": null,
       "wait": {
-        "max": 0,
+        "max": 171,
+        "min": 32,
+        "p50": 121,
+        "p99": 171
+      },
+      "wait_after_verdict": {
+        "max": 74,
         "min": 0,
-        "p50": 0,
-        "p99": 0
+        "p50": 36,
+        "p99": 74
       },
       "wait_first_last_quarter": [
-        0,
-        0
+        171,
+        171
       ],
-      "waited": 0,
       "wire_to_book": {
-        "max": 5,
-        "min": 4,
-        "p50": 5,
-        "p99": 5
+        "max": 176,
+        "min": 37,
+        "p50": 126,
+        "p99": 176
       }
     },
     "same order: add, 3 executes, delete": {
@@ -381,24 +576,29 @@
       "frames": 23,
       "messages": 1000,
       "orders": 0,
-      "peak_fifo": 0,
+      "peak_fifo": 44,
       "tick_to_trade": null,
       "wait": {
-        "max": 0,
+        "max": 173,
+        "min": 9,
+        "p50": 108,
+        "p99": 173
+      },
+      "wait_after_verdict": {
+        "max": 44,
         "min": 0,
-        "p50": 0,
-        "p99": 0
+        "p50": 22,
+        "p99": 44
       },
       "wait_first_last_quarter": [
-        0,
-        0
+        173,
+        173
       ],
-      "waited": 0,
       "wire_to_book": {
-        "max": 4,
-        "min": 4,
-        "p50": 4,
-        "p99": 4
+        "max": 177,
+        "min": 13,
+        "p50": 112,
+        "p99": 177
       }
     },
     "same order: cancels only": {
@@ -407,24 +607,29 @@
       "frames": 22,
       "messages": 1201,
       "orders": 0,
-      "peak_fifo": 0,
+      "peak_fifo": 56,
       "tick_to_trade": null,
       "wait": {
-        "max": 0,
+        "max": 175,
+        "min": 39,
+        "p50": 115,
+        "p99": 175
+      },
+      "wait_after_verdict": {
+        "max": 56,
         "min": 0,
-        "p50": 0,
-        "p99": 0
+        "p50": 28,
+        "p99": 56
       },
       "wait_first_last_quarter": [
-        0,
-        0
+        175,
+        175
       ],
-      "waited": 0,
       "wire_to_book": {
-        "max": 4,
-        "min": 4,
-        "p50": 4,
-        "p99": 4
+        "max": 179,
+        "min": 43,
+        "p50": 119,
+        "p99": 179
       }
     },
     "shortest blocks (12 bytes)": {
@@ -433,19 +638,24 @@
       "frames": 20,
       "messages": 2000,
       "orders": 0,
-      "peak_fifo": 0,
+      "peak_fifo": 101,
       "tick_to_trade": null,
       "wait": {
-        "max": 0,
+        "max": 177,
+        "min": 61,
+        "p50": 138,
+        "p99": 176
+      },
+      "wait_after_verdict": {
+        "max": 101,
         "min": 0,
-        "p50": 0,
-        "p99": 0
+        "p50": 49,
+        "p99": 100
       },
       "wait_first_last_quarter": [
-        0,
-        0
+        177,
+        177
       ],
-      "waited": 0,
       "wire_to_book": null
     }
   }

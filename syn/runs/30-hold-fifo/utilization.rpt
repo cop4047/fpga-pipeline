@@ -1,0 +1,41 @@
+Copyright 1986-2022 Xilinx, Inc. All Rights Reserved. Copyright 2022-2026 Advanced Micro Devices, Inc. All Rights Reserved.
+-----------------------------------------------------------------------------------------------------------------------------------------------------------
+| Tool Version : Vivado v.2026.1 (win64) Build 6511674 Tue Jun 16 11:02:23 MDT 2026
+| Date         : Thu Dec 24 06:01:01 2026
+| Host         : A-Laptop running 64-bit major release  (build 9200)
+| Command      : report_utilization -hierarchical -file C:/Users/alros/Documents/Projects/FPGA-Project/fpga-pipeline/syn/runs/30-hold-fifo/utilization.rpt
+| Design       : mdp_itch_top
+| Device       : xc7k70tfbg676-2
+| Speed File   : -2
+| Design State : Routed
+-----------------------------------------------------------------------------------------------------------------------------------------------------------
+
+Utilization Design Information
+
+Table of Contents
+-----------------
+1. Utilization by Hierarchy
+
+1. Utilization by Hierarchy
+---------------------------
+
++-------------------+-----------------+------------+------------+---------+------+-------+--------+--------+------------+
+|      Instance     |      Module     | Total LUTs | Logic LUTs | LUTRAMs | SRLs |  FFs  | RAMB36 | RAMB18 | DSP Blocks |
++-------------------+-----------------+------------+------------+---------+------+-------+--------+--------+------------+
+| mdp_itch_top      |           (top) |      15110 |      11658 |    3432 |   20 | 10828 |     11 |      1 |          0 |
+|   (mdp_itch_top)  |           (top) |         59 |         59 |       0 |    0 |   643 |      0 |      0 |          0 |
+|   g_oq.u_ord_fifo |        mdp_fifo |        508 |        220 |     288 |    0 |   132 |      0 |      0 |          0 |
+|   u_book          |   mdp_itch_book |      11264 |       8812 |    2432 |   20 |  7853 |     11 |      0 |          0 |
+|   u_frame         |  mdp_itch_frame |       1429 |       1429 |       0 |    0 |  1049 |      0 |      0 |          0 |
+|     (u_frame)     |  mdp_itch_frame |        456 |        456 |       0 |    0 |   461 |      0 |      0 |          0 |
+|     u0            |   mdp_itch_unit |        208 |        208 |       0 |    0 |   292 |      0 |      0 |          0 |
+|     u1            | mdp_itch_unit_0 |        769 |        769 |       0 |    0 |   296 |      0 |      0 |          0 |
+|   u_hist          |    mdp_lat_hist |        178 |        178 |       0 |    0 |   203 |      0 |      1 |          0 |
+|   u_hold          |    mdp_pkt_fifo |       1089 |        377 |     712 |    0 |   301 |      0 |      0 |          0 |
+|   u_lat           |   mdp_lat_stats |        100 |        100 |       0 |    0 |   257 |      0 |      0 |          0 |
+|   u_rtc           |     mdp_ptp_rtc |        104 |        104 |       0 |    0 |   104 |      0 |      0 |          0 |
+|   u_tx            |     mdp_ouch_tx |        380 |        380 |       0 |    0 |   286 |      0 |      0 |          0 |
++-------------------+-----------------+------------+------------+---------+------+-------+--------+--------+------------+
+* Note: The sum of lower-level cells may be larger than their parent cells total, due to cross-hierarchy LUT combining
+
+

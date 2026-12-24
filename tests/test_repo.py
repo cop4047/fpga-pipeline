@@ -45,7 +45,6 @@ def git_index():
     return open(os.path.join(g, "index"), "rb").read()
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG: `make ptp-sim` runs an old design in a fresh checkout")
 def test_no_compiled_simulation_in_git():
     index = git_index()
     if b"rtl/mdp_itch_top.sv" not in index:

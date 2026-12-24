@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Traffic for the wire-to-wire simulation (w2w.cpp), as replay folders that hold the golden model's answers.
 
-  lanes   one trigger at a time in an idle pipeline: Add, Add with attribution and Replace, last byte in each of the 8 lanes
+  lanes   one trigger at a time in an idle pipeline: Add, Add with attribution and Replace; alone in the packet, and behind another message
+          with the last byte in each of the 8 lanes
   pairs   packets with 2 to 8 triggers of different symbols back to back: orders are decided faster than a frame can leave
   stress  gen_traffic (wrong lengths, collisions, unknown references, damaged headers, ...) without a pause between frames
   hot     messages that nearly all depend on the ones just in front of them, in full packets without a pause
   enable  the trigger is switched on while two stocks already have a sell order below the threshold (w2w.cpp --enable-at 2)
-  badfcs  a sell Add at $151.00 that arrives as $150.00, to be sent with a wrong checksum.  A receiver must discard that frame,
-          so the expected answer is: no order, no book update
+  badfcs  a sell Add at $151.00 that arrives as $150.00, to be sent with a wrong checksum.  The design must discard that frame: no
+          order, no book update.  Then the same frame comes intact.  $151.00 is far above the threshold (and the price window of the book)
 
   gen_cases.py CASE -o FOLDER [--seed N] [--frames N] [--sig-edge E]
 """
@@ -59,18 +60,18 @@ def lanes(cfg, a):
     fd, ref, lo, hi = Feed(cfg), 1000, cfg.buy_px - 300, cfg.buy_px + 300
     for _ in range(2):                          # twice, so that with --lane4 every case starts in both lanes
         for kind in "AFU":
-            for pad in range(8):
+            for pad in (None, *range(8)):
                 ref += 2
-                other = I.pack_other(ord("S"), 12 + pad)            # a message the book ignores, only to move the next one
-                sym = cfg.watch[pad % len(cfg.watch)]
+                front = [] if pad is None else [I.pack_other(ord("S"), 12 + pad)]    # a message the book ignores, only to move the next one
+                sym = cfg.watch[(pad or 0) % len(cfg.watch)]
                 if kind == "U":
                     fd.send([I.pack_add(ref, I.SIDE_S, 100, sym, hi)])
-                    fd.send([other, I.pack_replace(ref, ref + 1, 100, lo)])
+                    fd.send(front + [I.pack_replace(ref, ref + 1, 100, lo)])
                     fd.send([I.pack_delete(ref + 1)])
                 else:
-                    fd.send([other, I.pack_add(ref, I.SIDE_S, 100, sym, lo, mpid=kind == "F")])
+                    fd.send(front + [I.pack_add(ref, I.SIDE_S, 100, sym, lo, mpid=kind == "F")])
                     fd.send([I.pack_delete(ref)])
-        fd.send([I.pack_other(ord("S"))])       # odd number of frames per round: the start lanes swap
+        assert len(fd.frames) % 2 or _          # odd number of frames per round: the start lanes swap
     return fd
 
 
@@ -122,6 +123,8 @@ def badfcs(cfg, a):
     fd = Feed(cfg)
     fd.send([I.pack_other(ord("S"))])
     fd.send([I.pack_add(77, I.SIDE_S, 100, cfg.watch[0], 1_500_000)])      # 0x16E360; $151.00 is 0x16E360 + 10,000
+    fd.seq -= 1
+    fd.send([I.pack_add(77, I.SIDE_S, 100, cfg.watch[0], 1_510_000)])
     return fd
 
 

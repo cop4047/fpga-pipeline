@@ -1,4 +1,4 @@
-// Wire-to-wire test top (simulation only): the unchanged mdp_itch_top on one clock, between the receive and the transmit side of
+// Wire-to-wire test top (simulation only): the unmodified mdp_itch_top on one clock, between the receive and the transmit side of
 // the open-source 10GBASE-R MAC/PCS eth_mac_phy_10g (verilog-ethernet, 64 bits at 156.25 MHz, see fetch_mac.sh).
 //
 //   serdes_rx (66 bits per cycle) -> PCS + MAC -> mdp_itch_top -> [bypass FIFO] -> MAC + PCS -> serdes_tx
@@ -10,6 +10,7 @@ module w2w_top (
     input  logic         clk, rst,
     input  logic         tb_txfifo,                      // constant during a run
     input  logic [2:0]   tb_break,                       // fault planted in the shadow trigger, see fast_trigger.sv
+    input  logic         tb_nofcs,                       // 1: the design is not told what the MAC found wrong (finding 3 of docs/AUDIT.md)
     input  logic [63:0]  serdes_rx_data,
     input  logic [1:0]   serdes_rx_hdr,
     output logic [63:0]  serdes_tx_data,
@@ -40,7 +41,7 @@ module w2w_top (
     output logic         lat_valid,
     output logic [39:0]  lat_value,
     output logic         tap_tob_valid, tap_drop_valid, tap_rej_valid,
-    output logic [31:0]  cnt_frm_good, cnt_frm_bad, cnt_msg, cnt_ord, cnt_drop, cnt_rej, cnt_ovf, cnt_trunc,
+    output logic [31:0]  cnt_frm_good, cnt_frm_bad, cnt_fcs, cnt_msg, cnt_ord, cnt_drop, cnt_rej, cnt_ovf, cnt_trunc,
     output logic [31:0]  ft_same, ft_missed, ft_false, ft_other, ft_older
 );
     // ---- MAC and PCS
@@ -74,13 +75,13 @@ module w2w_top (
         .cfg_dst_mac, .cfg_src_mac, .cfg_src_ip, .cfg_dst_ip, .cfg_sport, .cfg_odport, .cfg_ip_csum, .cfg_tok_prefix, .cfg_tif, .cfg_firm,
         .cfg_display, .cfg_capacity, .cfg_iso, .cfg_min_qty, .cfg_cross, .cfg_customer,
         .cfg_ptp_inc(40'h666666666), .cfg_ptp_trim('0), .ptp_set_en(1'b0), .ptp_set_time('0), .stat_clear(1'b0), .ptp_time(),
-        .s_tdata(rx_d), .s_tkeep(rx_k), .s_tvalid(rx_v), .s_tlast(rx_last),
+        .s_tdata(rx_d), .s_tkeep(rx_k), .s_tvalid(rx_v), .s_tlast(rx_last), .s_tuser(rx_bad && !tb_nofcs),
         .m_tdata(m_d), .m_tkeep(m_k), .m_tvalid(m_v), .m_tlast(m_l),
         .tap_tob_valid, .tap_tob_sym(), .tap_tob_bid_vld(), .tap_tob_bid_px(), .tap_tob_ask_vld(), .tap_tob_ask_px(),
         .tap_drop_valid, .tap_drop_reason(), .tap_rej_valid, .tap_rej_sym(), .tap_rej_reason(),
         .lat_valid, .lat_value, .lat_last(), .lat_min(), .lat_max(), .lat_sum(), .lat_cnt(),
         .hist_rd_en(1'b0), .hist_rd_bin('0), .hist_rd_valid(), .hist_rd_cnt(),
-        .cnt_frm_good, .cnt_frm_bad, .cnt_hb(), .cnt_eos(), .cnt_gap(), .cnt_dup(), .cnt_trunc, .cnt_msg, .cnt_ign(), .cnt_drop, .cnt_ord,
+        .cnt_frm_good, .cnt_frm_bad, .cnt_fcs, .cnt_hb(), .cnt_eos(), .cnt_gap(), .cnt_dup(), .cnt_trunc, .cnt_msg, .cnt_ign(), .cnt_drop, .cnt_ord,
         .cnt_ovf, .cnt_rej, .cnt_kill(), .o_ready, .dbg_msgq_count(), .dbg_ordq_count());
     /* verilator lint_on PINCONNECTEMPTY */
     assign ord_v    = m_v;
@@ -115,10 +116,15 @@ module w2w_top (
     always_ff @(posedge clk)                             // the slices below still mean what they say
         if (dut.u_book.w_v && {dut.u_book.w_ent.vld, dut.u_book.w_ent.tag, dut.u_book.w_ent.sym, dut.u_book.w_ent.side, dut.u_book.w_ent.lvl, dut.u_book.w_ent.rem} != 95'(dut.u_book.w_ent))
             $fatal(1, "w2w_top: order-table entry changed");
+    logic [7:0]  exp_ok_n;                               // the book's exp_ok of the next cycle: the order that is just being sent counts
+    always_comb for (int i = 0; i < 8; i++)
+        exp_ok_n[i] = $signed({2'b00, dut.u_book.exposure[i]}) + $signed({2'b00, (dut.u_book.ord_valid && dut.u_book.ord_sym == 16'(i)) ? cfg_qty : 32'd0})
+                      <= dut.u_book.exp_room;
     fast_trigger u_fast (
-        .clk, .rst, .BREAK(tb_break), .v(dut.f_valid), .len(dut.f_len), .m(dut.f_data[319:32]), .en(dut.u_book.en_q),
+        .clk, .rst, .BREAK(tb_break), .v_in(dut.book_in_valid && dut.book_in_ready), .len_in(dut.book_word[303:288]), .m_in(dut.book_word[287:0]),
+        .en(dut.u_book.en_q),
         .base_px(cfg_base_px), .watch(cfg_watch), .thr_mask(dut.u_book.thr_mask), .col_mask(dut.u_book.col_mask),
-        .fired(dut.u_book.fired), .exp_ok(dut.u_book.exp_ok), .kill(dut.u_book.kill), .qty_bad(dut.u_book.qty_bad_q),
+        .fired(dut.u_book.fired), .exp_ok(exp_ok_n), .kill(dut.u_book.kill), .qty_bad(dut.u_book.qty_bad_q),
         .idx1(i1), .idx2(i2), .e1_vld(e1[94]), .e1_side(e1[38]), .e2_vld(e2[94]), .e1_tag(e1[93:42]), .e1_sym(e1[41:39]),
         .w_v(dut.u_book.w_v), .w_fin(dut.u_book.fin), .w_cond(dut.u_book.cond_px), .w_vld(dut.u_book.w_ent.vld),
         .w_eside(dut.u_book.w_ent.side), .w_idx(dut.u_book.w_idx), .w_tag(dut.u_book.w_ent.tag), .w_sym(dut.u_book.w_sym),

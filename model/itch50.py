@@ -570,6 +570,40 @@ def gen_traffic(rng: random.Random, cfg: Cfg, nframes: int, max_msgs: int = 10) 
     return frames
 
 
+def damaged(rng: random.Random, frames: List[bytes], i: int) -> bytes:
+    """A frame that a bad link may deliver in front of frames[i], and that the MAC flags.
+
+    The rule is that such a frame counts as never received, so the model does not get to see it.  Every kind would do harm if somebody
+    believed it: the next frame with nothing but its checksum wrong (the good copy behind it must not look like a duplicate), wrong
+    bits, a cut, a later frame or a number far ahead (gap), an earlier frame, a heartbeat.
+    """
+    f = frames[i]
+    kind = rng.randrange(8)
+    if kind == 0:
+        return f
+    if kind == 1:                                                 # one wrong bit, anywhere
+        b = bytearray(f)
+        b[rng.randrange(len(b))] ^= 1 << rng.randrange(8)
+        return bytes(b)
+    if kind == 2:                                                 # a burst of errors behind the headers
+        b = bytearray(f)
+        at = rng.randrange(min(BLOCKS_OFF, len(b) - 1), len(b))
+        for k in range(at, min(at + rng.randint(1, 12), len(b))):
+            b[k] = rng.randrange(256)
+        return bytes(b)
+    if kind == 3:                                                 # cut off
+        return f[:rng.randint(1, len(f))]
+    if kind == 4:
+        return frames[min(i + rng.randint(1, 5), len(frames) - 1)]
+    if kind == 5:
+        return frames[max(i - rng.randint(1, 5), 0)]
+    b = bytearray(f + bytes(max(0, BLOCKS_OFF - len(f))))
+    b[52:60] = ((be(bytes(b[52:60])) + rng.randint(1, 1 << 40)) & (2**64 - 1)).to_bytes(8, "big")
+    if kind == 7:
+        b[60:62] = rng.choice((b"\x00\x00", b"\xff\xff"))
+    return bytes(b)
+
+
 def gen_quotes(rng: random.Random, cfg: Cfg, nframes: int, max_msgs: int = 10) -> List[bytes]:
     """Valid traffic around an uncrossed, moving inside market, for the microprice signal.
 

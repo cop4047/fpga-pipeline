@@ -1,5 +1,10 @@
-// Shadow trigger (experiment, simulation only, not synthesised).  It decides in the FIRST cycle after the beat with the
-// message's last byte and is compared with what mdp_itch_book decides 3 (A, F) or 4 (U) cycles later.  It drives nothing.
+// Shadow trigger (experiment, simulation only, not synthesised).  It decides in the cycle in which the book takes the message, for a
+// message alone in its packet the FIRST cycle after the beat with its last byte, and is compared with what mdp_itch_book decides
+// 3 (A, F) or 4 (U) cycles later.  It drives nothing.
+//
+// The messages of one packet reach the book one per cycle, because all of them wait for the packet's checksum.  What the one or two in
+// front change can only be seen when they are in WR.  So while one of them is still in DX or RD, the decision comes two cycles later, one
+// (A, F) or two (U) before the book's.  It then has to count an order that is only just being sent, too (exp_ok).
 //
 // Claim under test, for the price-only trigger (cfg_sig_en = 0):
 //   fired[s] always equals "the best ask of s is at or below the threshold".  So an order needs a message that puts a sell
@@ -20,9 +25,9 @@ module fast_trigger #(
 ) (
     input  logic               clk, rst,
     input  logic [2:0]         BREAK,
-    input  logic               v,            // message complete (framer output)
-    input  logic [15:0]        len,
-    input  logic [287:0]       m,            // first 36 bytes, byte 0 on top
+    input  logic               v_in,         // the book takes a message
+    input  logic [15:0]        len_in,
+    input  logic [287:0]       m_in,         // first 36 bytes, byte 0 on top
     input  logic               en,
     input  logic [31:0]        base_px,
     input  logic [N_SYM*64-1:0] watch,
@@ -46,6 +51,20 @@ module fast_trigger #(
     input  logic [LVL_W-1:0]   b_lvl,
     output logic [31:0]        n_same, n_missed, n_false, n_other, n_older
 );
+    // the message that is decided in this cycle: a new one, or the one of two cycles ago (then `older` is high, so never both)
+    logic         wait_q, late;
+    logic [303:0] msg_q, msg_q2;
+    always_ff @(posedge clk) begin
+        wait_q <= !rst && v_in && older;
+        late   <= !rst && wait_q;
+        msg_q  <= {len_in, m_in};
+        msg_q2 <= msg_q;
+    end
+    wire         v = late || (v_in && !older);
+    logic [15:0]  len;
+    logic [287:0] m;
+    assign {len, m} = late ? msg_q2 : {len_in, m_in};
+
     wire [7:0]  t    = m[287:280];
     wire        af   = (t == 8'h41 && len == 16'd36) || (t == 8'h46 && len == 16'd40);
     wire        u    = (t == 8'h55 && len == 16'd35);
@@ -97,12 +116,12 @@ module fast_trigger #(
     assign x   = (u4.fire || u4.rej) ? u4 : af3;
     wire   sx = x.fire || x.rej, sb = b_fire || b_rej;
     always_ff @(posedge clk) begin
-        af1 <= u ? W'(0) : now;
+        af1 <= (u || late) ? W'(0) : now;
         af2 <= af1;
-        af3 <= af2;
-        u1  <= u ? now : W'(0);
+        af3 <= (!u && late) ? now : af2;
+        u1  <= (u && !late) ? now : W'(0);
         u2  <= u1;
-        u3  <= u2;
+        u3  <= (u && late) ? now : u2;
         u4  <= u3;
         if (rst) begin
             {af1, af2, af3, u1, u2, u3, u4} <= '0;
@@ -112,7 +131,7 @@ module fast_trigger #(
             n_other  <= n_other  + 32'(sx && sb && x != {b_fire, b_rej, b_sym, b_lvl});
             n_missed <= n_missed + 32'(sb && !sx);
             n_false  <= n_false  + 32'(sx && !sb);
-            n_older  <= n_older  + 32'(v && (af || u) && older);
+            n_older  <= n_older  + 32'(late && (af || u));
         end
     end
 endmodule

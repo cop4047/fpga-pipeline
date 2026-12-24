@@ -8,11 +8,15 @@ frame stream the testbench checks, in order:
   * the hardware timestamp that accompanies each message: it must equal the clock value in the
     cycle in which the beat holding the message's last byte was presented (the testbench drives
     `ts_now` with a free-running cycle count, so the expected value is known exactly)
+  * the verdict: exactly one of m_commit and m_abort per frame, one cycle after its last beat, m_abort
+    for the frames sent with s_tuser.  Messages count only from m_commit on.  The model never gets to see a
+    damaged frame, so anything the RTL lets one of them change is a difference
   * fixed latency: every message, in every test, is on m_* in the cycle right after the one in which
     the beat holding its last byte was presented
 Frames are driven with random idle cycles between beats and between frames, and
-back to back, with partial tkeep on the last beat.
+back to back, with partial tkeep on the last beat.  s_tuser carries random values except on a last beat.
 """
+import itertools
 import os
 import random
 import sys
@@ -40,7 +44,10 @@ class Env:
         self.dut = dut
         self.cfg = I.Cfg()
         self.msgs = []                       # (len, bytes) as seen on m_*
-        self.ev = dict.fromkeys(("good", "bad", "hb", "eos", "gap", "trunc", "dup"), 0)
+        self.open = []                       # messages of the frame that has not been judged yet
+        self.verdicts, self.want_verdicts = [], []       # (cycle, intact?) per frame, as seen and as sent
+        self.noise = random.Random(99)       # for s_tuser where nobody may look at it
+        self.ev = dict.fromkeys(("good", "bad", "hb", "eos", "gap", "trunc", "msg", "dup"), 0)
         self._clk = False
         self._mon = None
         self._ts_task = None
@@ -64,6 +71,9 @@ class Env:
         self.tss.clear()
         self.seen.clear()
         self.beat_ts.clear()
+        self.open.clear()
+        self.verdicts.clear()
+        self.want_verdicts.clear()
         for k in self.ev:
             self.ev[k] = 0
         if self._mon is not None:
@@ -76,6 +86,7 @@ class Env:
         d.s_tkeep.value = 0
         d.s_tvalid.value = 0
         d.s_tlast.value = 0
+        d.s_tuser.value = 0
         d.cfg_dport.value = self.cfg.md_dport
         d.cfg_session.value = int.from_bytes(self.cfg.session, "big")
         for _ in range(4):
@@ -93,24 +104,33 @@ class Env:
         d = self.dut
         while True:
             await RisingEdge(d.clk)
+            # sampled at the edge that ENDS the cycle in which the outputs were high
+            now = ((now_ps() - self.t0) // PERIOD_PS - 1) & TS_MASK
             if int(d.m_valid.value):
                 ln = int(d.m_len.value)
                 data = int(d.m_data.value).to_bytes(40, "big")
-                self.msgs.append((ln, data[:min(ln, MAXB)]))
-                self.tss.append(int(d.m_ts.value))
-                # sampled at the edge that ENDS the cycle in which m_valid was high
-                self.seen.append(((now_ps() - self.t0) // PERIOD_PS - 1) & TS_MASK)
-            for k in self.ev:
-                if int(getattr(d, "ev_" + k).value):
-                    self.ev[k] += 1
+                self.open.append(((ln, data[:min(ln, MAXB)]), int(d.m_ts.value), now))
+            commit, abort = int(d.m_commit.value), int(d.m_abort.value)
+            if commit or abort:
+                assert commit != abort, "a frame cannot be good and damaged"
+                for m, ts, seen in self.open if commit else ():
+                    self.msgs.append(m)
+                    self.tss.append(ts)
+                    self.seen.append(seen)
+                self.open.clear()
+                self.verdicts.append((now, bool(commit)))
+            for k in self.ev:                                       # pulses count 1, the message counts what they say
+                self.ev[k] += int(getattr(d, "ev_" + k).value)
 
-    async def send_frame(self, f, rng, gap_choices=(0, 0, 0, 1, 3), idle_in_frame=0.0):
+    async def send_frame(self, f, rng, gap_choices=(0, 0, 0, 1, 3), idle_in_frame=0.0, bad=False):
+        """bad: the MAC flags the frame.  The model must not be told about it."""
         d = self.dut
         beats = [f[i:i + 8] for i in range(0, len(f), 8)]
         bts = []
         for i, b in enumerate(beats):
             while idle_in_frame and rng.random() < idle_in_frame:
                 d.s_tvalid.value = 0
+                d.s_tuser.value = self.noise.getrandbits(1)
                 await RisingEdge(d.clk)
             n = len(b)
             bts.append(((now_ps() - self.t0) // PERIOD_PS) & TS_MASK)
@@ -118,10 +138,14 @@ class Env:
             d.s_tkeep.value = (1 << n) - 1
             d.s_tvalid.value = 1
             d.s_tlast.value = int(i == len(beats) - 1)
+            d.s_tuser.value = int(bad) if i == len(beats) - 1 else self.noise.getrandbits(1)
             await RisingEdge(d.clk)
-        self.beat_ts.append(bts)
+        if not bad:
+            self.beat_ts.append(bts)
+        self.want_verdicts.append((bts[-1] + 1, not bad))
         d.s_tvalid.value = 0
-        d.s_tlast.value = 0
+        d.s_tlast.value = self.noise.getrandbits(1)
+        d.s_tuser.value = self.noise.getrandbits(1)
         for _ in range(rng.choice(gap_choices)):
             await RisingEdge(d.clk)
 
@@ -147,9 +171,11 @@ class Env:
         assert len(self.msgs) == len(exp), f"message count: rtl={len(self.msgs)} model={len(exp)}"
         st = m.st
         want = dict(good=st["frm_good"], bad=st["frm_bad"], hb=st["heartbeats"], eos=st["eos"],
-                    gap=st["gaps"], trunc=st["trunc"], dup=st["dups"])
+                    gap=st["gaps"], trunc=st["trunc"], msg=st["msgs"], dup=st["dups"])
         assert self.ev == want, f"counters rtl={self.ev} model={want}"
-        assert len(self.msgs) == st["msgs"]
+        assert len(self.msgs) == st["msgs"] and not self.open
+        if self.want_verdicts:                                      # (two tests drive the beats themselves)
+            assert self.verdicts == self.want_verdicts, "verdicts differ in time, order or number"
         # hardware timestamps: the cycle in which the beat with the message's last byte was presented
         assert len(self.beat_ts) == m.nframes, "testbench sent a different number of frames than the model saw"
         assert len(self.tss) == len(m.emit_pos)
@@ -247,6 +273,59 @@ async def test_random(dut):
         await env.drain()
         env.check(model, counts)
         dut._log.info(f"seed {seed}: {len(frames)} frames, {len(env.msgs)} messages, {env.ev}")
+
+
+@cocotb.test()
+async def test_damaged_frames(dut):
+    """Random traffic with 0 to 2 damaged frames in front of every good one, most of them without an idle cycle between.  Everything has
+    to come out as if they had never been there, the sequence numbers included."""
+    env = Env(dut)
+    for seed in (1, 2):
+        rng, cfg = random.Random(seed), I.Cfg()
+        await env.start(cfg)
+        frames = I.gen_traffic(random.Random(100 + seed), cfg, int(os.environ.get("ITCH_FRAMES", "1500")) // 2)
+        model, n_bad, longest = I.Model(cfg), 0, 0
+        for i, f in enumerate(frames):
+            for _ in range(rng.choice((0, 1, 1, 2))):
+                b = I.damaged(rng, frames, i)
+                await env.send_frame(b, rng, bad=True, gap_choices=(0, 0, 0, 1), idle_in_frame=0.02)
+                n_bad, longest = n_bad + 1, max(longest, len(b))
+            model.process_frame(f)
+            await env.send_frame(f, rng, gap_choices=(0, 0, 0, 1), idle_in_frame=0.02)
+        await env.drain()
+        env.check(model)
+        dut._log.info(f"seed {seed}: {n_bad} damaged frames (longest {longest} bytes) among {len(frames)} good ones, {len(env.msgs)} messages")
+        assert n_bad > 0.8 * len(frames) and longest > 700
+
+
+@cocotb.test()
+async def test_short_frame_sequences(dut):
+    """Every sequence of three short frames without an idle cycle, each good or damaged.  Such a frame is over while its sequence number is
+    still being compared, and the next one is right behind it: a runt of one beat, 61 bytes, heartbeat and end of session (62 bytes, over in
+    beat 7), a cut-off packet, one and two shortest messages (over in beats 9 and 11).  Numbers in order, ahead and behind."""
+    env = Env(dut)
+    cfg = env.cfg
+    rng = random.Random(5)
+    msg = I.pack_other(ord("S"))
+    make = [lambda s: I.build_frame([], cfg, s)[:8], lambda s: I.build_frame([], cfg, s)[:61], lambda s: I.build_frame([], cfg, s),
+            lambda s: I.build_frame([], cfg, s, count=I.EOS_COUNT), lambda s: I.build_frame([msg], cfg, s)[:70],
+            lambda s: I.build_frame([msg], cfg, s), lambda s: I.build_frame([msg, msg], cfg, s)]
+    kinds = list(itertools.product(range(len(make)), (False, True)))
+    seqs = list(itertools.product(kinds, repeat=3))
+    rng.shuffle(seqs)
+    for part in range(0, len(seqs), 343):                           # a new start now and then: the first frame may be a damaged one
+        await env.start(cfg)
+        model = I.Model(cfg)
+        for three in seqs[part:part + 343]:
+            for k, bad in three:
+                f = make[k](max(1, (model.expected or 1000) + rng.choice((0, 0, 0, 2, -1, -2))))
+                if not bad:
+                    model.process_frame(f)
+                await env.send_frame(f, rng, gap_choices=(0,), bad=bad)
+        await env.drain()
+        env.check(model)
+        st = model.st
+        assert min(st["gaps"], st["dups"], st["heartbeats"], st["eos"], st["trunc"], st["frm_bad"]) > 10, st
 
 
 @cocotb.test()

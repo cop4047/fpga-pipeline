@@ -1,6 +1,6 @@
 #!/bin/bash
 # Every test suite, lint and (with -m) every mutation suite, on a clean export of the git index, in parallel.
-#   scripts/regress.sh       tests only; the two pipeline runs take 15 to 35 minutes, the rest 3
+#   scripts/regress.sh       tests only; the three pipeline runs take half an hour to an hour, depending on the load, the rest much less
 #   scripts/regress.sh -m    and the mutation suites, 28 simulations at a time (needs 32 threads; hours, not minutes)
 # Each suite gets its own export, so nothing from the working copy (old simulation builds, for example) can leak in.
 # Run `git add` first: files that git does not know are not tested.  Output: one line per suite, logs in $W/log.
@@ -19,6 +19,7 @@ go lint   make itch-lint lint
 go units  make -C tb_itch TOP=rtc
 go fifo   make -C tb_itch TOP=fifo
 go sfifo  make -C tb_itch TOP=sfifo
+go pfifo  make -C tb_itch TOP=pfifo
 go hist   make itch-hist
 go framer make itch-sim
 go book   make itch-book
@@ -39,5 +40,5 @@ export MUTATION_TIMEOUT=${MUTATION_TIMEOUT:-6000}
 m() { j=$1; shift; for s in "$@"; do t=$SECONDS
     python3 tb_itch/mutation_test.py --suite "$s" -j "$j" > "$W/log/mut_$s.txt" 2>&1
     echo "mut_$s exit=$? $((SECONDS-t))s $(tail -1 "$W/log/mut_$s.txt")"; done; }
-m 10 hazard & m 10 book & m 8 framer rtc fifo ts-framer hist inv-sfifo inv-fifo inv-book size inv-pipe inv-cdc ts-pipe cdc-pipe ouch &
+m 10 hazard & m 10 book & m 8 framer rtc fifo pfifo ts-framer hist inv-sfifo inv-fifo inv-pfifo inv-book size inv-pipe inv-cdc ts-pipe cdc-pipe hold ouch &
 wait

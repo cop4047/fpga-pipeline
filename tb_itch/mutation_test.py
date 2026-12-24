@@ -11,10 +11,12 @@ mutation -- inspect it).
     python3 tb_itch/mutation_test.py --suite hist     latency histogram        (tb_itch/test_hist.py)
     python3 tb_itch/mutation_test.py --suite rtc      hardware clock           (tb_itch/test_rtc.py)
     python3 tb_itch/mutation_test.py --suite fifo     async FIFO / CDC         (tb_itch/test_async_fifo.py)
+    python3 tb_itch/mutation_test.py --suite pfifo    hold FIFO: words hidden until their packet is good   (tb_itch/test_pkt_fifo.py)
+    python3 tb_itch/mutation_test.py --suite hold     damaged frames in the whole pipeline, the original bug included
     python3 tb_itch/mutation_test.py --suite ts-framer  timestamp capture in the framer
     python3 tb_itch/mutation_test.py --suite ts-pipe    timestamp path + latency statistics, one clock
     python3 tb_itch/mutation_test.py --suite cdc-pipe   clock-crossing wiring of the whole pipeline (ASYNC=1)
-    python3 tb_itch/mutation_test.py --suite inv-sfifo | inv-fifo | inv-book | inv-pipe | inv-cdc    the assertions in the RTL (see INV_*)
+    python3 tb_itch/mutation_test.py --suite inv-sfifo | inv-fifo | inv-pfifo | inv-book | inv-pipe | inv-cdc    the assertions in the RTL (see INV_*)
     python3 tb_itch/mutation_test.py -k label-substring
     -k '=label' selects one mutant by its exact label
     -j N runs N mutants at the same time (each works in its own temporary copy)
@@ -45,8 +47,8 @@ FRAMER_MUTANTS = [
     ("mdp_itch_frame.sv", "left_nz_n = !dead && (", "left_nz_n = (", "blocks still expected after a dead one"),
     ("mdp_itch_frame.sv", "infl_n = learn_ok || (", "infl_n = learn || (", "dead block still in flight"),
     ("mdp_itch_frame.sv", "(left_nz_n || pend_set || infl_n)", "(left_nz_n || pend_set)", "unfinished last block not counted"),
-    ("mdp_itch_frame.sv", "end else if (lt_q) begin", "end else if (1'b0) begin", "duplicates not skipped"),
-    ("mdp_itch_frame.sv", "ev_gap <= 1'b1; exp_q <= seq_q;", "ev_gap <= 1'b1;", "gap does not resync"),
+    ("mdp_itch_frame.sv", "skip_q <= !skip_any ? 17'd0", "skip_q <= 1'b1 ? 17'd0", "duplicates not skipped"),
+    ("mdp_itch_frame.sv", "((!has_exp_q || gt_q) ? seq_q : exp_q)", "(!has_exp_q ? seq_q : exp_q)", "gap does not resync"),
     ("mdp_itch_frame.sv", "ok_q && ({s_tdata[39:32], s_tdata[47:40]} == cfg_dport)", "ok_q", "UDP port check removed"),
     ("mdp_itch_frame.sv", "== cfg_session[31:0]);", "== cfg_session[31:0] || 1'b1);", "session low check removed"),
     ("mdp_itch_frame.sv", "(!s_tlast || s_tkeep[5])", "(!s_tlast || s_tkeep[6])", "62-byte minimum off by one"),
@@ -65,6 +67,22 @@ FRAMER_MUTANTS = [
     ("mdp_itch_unit.sv", "if (clear) active <= 1'b0;", "if (1'b0) active <= 1'b0;", "unit not cleared at frame end (equivalent)"),
     ("mdp_itch_frame.sv", "wire         tick = s_tvalid;", "wire         tick = 1'b1;", "idle cycles taken as beats"),
     ("mdp_itch_frame.sv", "assign m_valid = d0_msg | d1_msg;", "logic mv0; always_ff @(posedge clk) mv0 <= d0_msg; assign m_valid = mv0 | d1_msg;", "one unit presents a cycle late"),
+    # --- damaged frames: nothing but m_abort may tell that there was one
+    ("mdp_itch_frame.sv", [("m_commit <= !s_tuser;", "m_commit <= 1'b1;"), ("m_abort  <= s_tuser;", "m_abort  <= 1'b0;")], None, "damaged frame handed on as good"),
+    ("mdp_itch_frame.sv", [("m_commit <= !s_tuser;", "m_commit <= s_tuser;"), ("m_abort  <= s_tuser;", "m_abort  <= !s_tuser;")], None, "error flag active low"),
+    ("mdp_itch_frame.sv", [("logic        fin_q, fin_ok_q;", "logic        fin_q, fin_ok_q, tu_q;\n    always_ff @(posedge clk) tu_q <= s_tvalid && !s_tlast && (s_tuser || tu_q);"),
+                           ("m_commit <= !s_tuser;", "m_commit <= !(s_tuser || tu_q);"), ("m_abort  <= s_tuser;", "m_abort  <= s_tuser || tu_q;")], None, "error flag taken from any beat"),
+    ("mdp_itch_frame.sv", [("logic        fin_q, fin_ok_q;", "logic        fin_q, fin_ok_q, mc_q;\n    always_ff @(posedge clk) mc_q <= !rst && s_tvalid && s_tlast && !s_tuser;"),
+                           ("m_commit <= 1'b0;", "m_commit <= mc_q;"), ("m_commit <= !s_tuser;", "")], None, "good verdict a cycle late"),
+    ("mdp_itch_frame.sv", "fin_ok_q <= ev_good;", "fin_ok_q <= ev_good || (m_abort && bidx < 4'd7);", "damaged frame moves the sequence number"),
+    ("mdp_itch_frame.sv", "ev_good  <= !s_tuser && (bidx", "ev_good  <= (bidx", "damaged frame counted as good"),
+    ("mdp_itch_frame.sv", "ev_bad   <= !s_tuser && !(", "ev_bad   <= !(", "damaged frame also counted as one with a bad header"),
+    ("mdp_itch_frame.sv", "ev_trunc <= !s_tuser && (", "ev_trunc <= (", "cut-off damaged frame counted as truncated"),
+    ("mdp_itch_frame.sv", "n_msg_q <= fin_q ? 16'd0", "n_msg_q <= fin_ok_q ? 16'd0", "messages of a damaged frame counted with the next one"),
+    ("mdp_itch_frame.sv", "n_dup_q <= fin_q ? 16'd0", "n_dup_q <= fin_ok_q ? 16'd0", "duplicates of a damaged frame counted with the next one"),
+    ("mdp_itch_frame.sv", "exp_q) + 64'(n_msg_q);", "exp_q) + 64'(n_msg_q != 16'd0);", "sequence number advances by one per frame"),
+    ("mdp_itch_frame.sv", "ev_gap    <= has_exp_q && gt_q;", "ev_gap    <= gt_q;", "gap reported in front of the first frame"),
+    ("mdp_itch_frame.sv", "ev_hb     <= hb_q;", "ev_hb     <= hb_q && !gt_q;", "heartbeat that shows a gap not counted"),
 ]
 
 
@@ -507,8 +525,53 @@ CDC_PIPE_MUTANTS = [
     (TOP, ".rclk(clk_core), .rrst(rst_c), .rd_en(mq_rd)", ".rclk(clk), .rrst(rst_c), .rd_en(mq_rd)", "message FIFO read side on the wrong clock"),
     (TOP, ".wclk(clk_core), .wrst(rst_c), .wr_en(ord_valid)", ".wclk(clk), .wrst(rst_c), .wr_en(ord_valid)", "order FIFO write side on the wrong clock"),
     (TOP, "wire  clk_c = (ASYNC_CORE != 0) ? clk_core : clk;", "wire  clk_c = clk;", "book left on the network clock"),
-    (TOP, ".wclk(clk), .wrst(rst_n), .wr_en(f_valid), .wr_data(f_word)", ".wclk(clk_core), .wrst(rst_n), .wr_en(f_valid), .wr_data(f_word)", "message FIFO write side on the core clock"),
+    (TOP, ".wclk(clk), .wrst(rst_n), .wr_en(hold_valid && !x_full)", ".wclk(clk_core), .wrst(rst_n), .wr_en(hold_valid && !x_full)", "message FIFO write side on the core clock"),
+    (TOP, "assign hold_rd        = !x_full;", "assign hold_rd        = 1'b1;", "messages lost while the crossing is full"),
     (TOP, ".rclk(clk), .rrst(rst_n), .rd_en(oq_rd)", ".rclk(clk_core), .rrst(rst_n), .rd_en(oq_rd)", "order FIFO read side on the core clock"),
+]
+
+# A damaged frame counts as never received: the way from the MAC's verdict to the book, one clock.
+HOLD_MUTANTS = [
+    (TOP, ".s_tuser(s_tuser),", ".s_tuser(1'b0),", "the MAC's verdict ignored: finding 3 of docs/AUDIT.md"),
+    (TOP, ".wr_commit(f_commit), .wr_abort(f_abort),", ".wr_commit(f_commit || (f_valid && !f_abort)), .wr_abort(f_abort),", "messages reach the book before the verdict"),
+    (TOP, ".wr_commit(f_commit), .wr_abort(f_abort),", ".wr_commit(f_commit || f_abort), .wr_abort(1'b0),", "messages of a damaged frame released at its end"),
+    (TOP, ".wr_commit(f_commit), .wr_abort(f_abort),", ".wr_commit(f_commit), .wr_abort(1'b0),", "messages of a damaged frame released with the next frame"),
+    (TOP, "MSGQ_AW    = 7,", "MSGQ_AW    = 6,", "hold FIFO too small for a full frame"),
+    (TOP, "if (f_abort)        cnt_fcs", "if (ev_bad)         cnt_fcs", "frames with a bad header counted as damaged"),
+    (TOP, "if (good_q)         cnt_ovf_n", "if (over_q)         cnt_ovf_n", "losses of a damaged frame counted"),
+    (TOP, "over_q <= f_commit || f_abort;", "over_q <= f_commit;", "losses of a damaged frame counted with the next one"),
+    (TOP, "+ 32'(lost_q) + 32'(mq_ovf);", "+ 32'(lost_q);", "loss of a frame's last message not counted"),
+    (TOP, "assign hold_rd        = book_in_ready;", "assign hold_rd        = 1'b1;", "message lost while the book is busy with a replace"),
+]
+
+PFIFO = "mdp_pkt_fifo.sv"
+PF_VALID = "assign rd_valid = vis_q || (wr_commit && (any_q || wr_en));"
+PFIFO_MUTANTS = [
+    (PFIFO, PF_VALID, "assign rd_valid = any_q || wr_en;", "words readable before the verdict"),
+    (PFIFO, PF_VALID, "assign rd_valid = vis_q;", "commit seen a cycle late"),
+    (PFIFO, PF_VALID, "assign rd_valid = vis_q || (wr_commit && wr_en);", "commit without a word of its own not seen at once"),
+    (PFIFO, PF_VALID, "assign rd_valid = vis_q || (wr_commit && any_q);", "lone word not handed on in the cycle of its commit"),
+    (PFIFO, PF_VALID, "assign rd_valid = vis_q || wr_commit;", "empty packet offers a word"),
+    (PFIFO, "assign rd_data  = any_q ? head : wr_data;", "assign rd_data  = vis_q ? head : wr_data;", "newest word offered in front of the waiting ones"),
+    (PFIFO, "wire full = (count == (AW+1)'(1 << AW));", "wire full = (count == (AW+1)'((1 << AW) - 1));", "last place never used"),
+    (PFIFO, "wire full = (count == (AW+1)'(1 << AW));", "wire full = ((cp - rp) == (AW+1)'(1 << AW));", "places of hidden words not counted"),
+    (PFIFO, "wire pop  = take && any_q;", "wire pop  = take;", "word that goes straight through moves the read pointer"),
+    (PFIFO, "wire put  = wr_en && !full;", "wire put  = wr_en;", "write while full overwrites a word"),
+    (PFIFO, "wire push = put && !(take && !any_q);", "wire push = put;", "word that goes straight through is stored as well"),
+    (PFIFO, "any_n = push || (any_q && !(pop && rp_p1 == wp));", "any_n = push || (any_q && !pop);", "one read makes the FIFO look empty"),
+    (PFIFO, "any_n = push || (any_q && !(pop && rp_p1 == wp));", "any_n = push || any_q;", "FIFO never looks empty again"),
+    (PFIFO, "vis_n = vis_q && !(pop && rp_p1 == cp);", "vis_n = vis_q && !(pop && rp_p1 == wp);", "reader runs on into the hidden words"),
+    (PFIFO, "vis_n = vis_q && !(pop && rp_p1 == cp);", "vis_n = vis_q && !pop;", "one read hides the rest of a good packet"),
+    (PFIFO, "if (put && (wp[AW-1:0] == rp_n)) head <= wr_data;", "if (1'b0) head <= wr_data;", "no forward into the head register"),
+    (PFIFO, "wp    <= wr_abort ? cp : wp_n;", "wp    <= wp_n;", "damaged words keep their places"),
+    (PFIFO, "wp    <= wr_abort ? cp : wp_n;", "wp    <= wr_abort ? rp : wp_n;", "abort throws away good words, too"),
+    (PFIFO, "if (wr_commit) cp <= wp_n;", "if (wr_commit) cp <= wp;", "word of the commit cycle left out"),
+    (PFIFO, "if (wr_commit) cp <= wp_n;", "if (wr_commit || wr_abort) cp <= wp_n;", "abort moves the end of the good words"),
+    (PFIFO, "any_q <= wr_abort ? vis_n : any_n;", "any_q <= any_n;", "flag still says stored after an abort"),
+    (PFIFO, "vis_q <= wr_commit ? any_n : vis_n;", "vis_q <= any_n;", "hidden words readable one cycle later"),
+    (PFIFO, "vis_q <= wr_commit ? any_n : vis_n;", "vis_q <= wr_commit || vis_n;", "empty packet leaves the FIFO readable"),
+    (PFIFO, "ovf   <= wr_en && full;", "ovf   <= 1'b0;", "lost word not reported"),
+    (PFIFO, "ovf   <= wr_en && full;", "ovf   <= wr_en && full && !rd_en;", "lost word not reported when a read comes with it"),
 ]
 
 OUCH = "mdp_ouch_tx.sv"
@@ -595,6 +658,16 @@ INV_FIFO_MUTANTS = [
     (ASYNC_FIFO, "if (wr_en && wfull) wovf <= 1'b1;", "if (1'b0) wovf <= 1'b1;", "dropped write not reported", "mdp_async_fifo: dropped write"),
     (ASYNC_FIFO, "b2g = (b >> 1) ^ b;", "b2g = (b >> 2) ^ b;", "several pointer bits cross at once", "mdp_async_fifo: more than one bit"),
 ]
+INV_PFIFO_MUTANTS = [
+    (PFIFO, PF_VALID, "assign rd_valid = any_q || wr_en;", "words readable before the verdict", "mdp_pkt_fifo: a word of an undecided or damaged packet"),
+    (PFIFO, "vis_q <= wr_commit ? any_n : vis_n;", "vis_q <= any_n;", "hidden words readable one cycle later", "mdp_pkt_fifo: a word of an undecided or damaged packet|mdp_pkt_fifo: flags"),
+    (PFIFO, PF_VALID, "assign rd_valid = vis_q;", "commit seen a cycle late", "mdp_pkt_fifo: a word of a good packet is withheld"),
+    (PFIFO, "wp    <= wr_abort ? cp : wp_n;", "wp    <= wp_n;", "damaged words keep their places", "mdp_pkt_fifo: .* words stored, expected"),
+    (PFIFO, "wire put  = wr_en && !full;", "wire put  = wr_en;", "write while full overwrites a word", "mdp_pkt_fifo: .* words stored, expected"),
+    (PFIFO, "any_q <= wr_abort ? vis_n : any_n;", "any_q <= any_n;", "flag still says stored after an abort", "mdp_pkt_fifo: flags disagree"),
+    (PFIFO, "if (put && (wp[AW-1:0] == rp_n)) head <= wr_data;", "if (1'b0) head <= wr_data;", "no forward into the head register", "mdp_pkt_fifo: head register"),
+    (PFIFO, "ovf   <= wr_en && full;", "ovf   <= 1'b0;", "lost word not reported", "mdp_pkt_fifo: dropped write not reported"),
+]
 INV_BOOK_MUTANTS = [
     (BOOK, "mask[i][w_lvl] <= lvl_nz;", "mask[i][w_lvl] <= 1'b1;", "occupancy bit never cleared", "does not match its total|is wrong after a write"),
     (BOOK, "wd = init_busy ? '0 : new_q;", "wd = init_busy ? '0 : ((&w_lvl) ? '0 : new_q);", "total of the top level lost", "does not match its total|is wrong after a write"),
@@ -605,6 +678,7 @@ INV_BOOK_MUTANTS = [
 INV_PIPE_MUTANTS = [
     (BOOK, "assign in_ready = !init_busy && !dx_first;", "assign in_ready = !init_busy && !dx_first && !dx_v && !a_v && !w_v;", "book takes 4 cycles per message",
      "message FIFO overflow on one clock"),
+    (FRAME, "m_abort  <= s_tuser;", "m_abort  <= 1'b1;", "every frame good and damaged at once", "mdp_pkt_fifo: packet both good and damaged"),
 ]
 
 INV_CDC_MUTANTS = [
@@ -621,11 +695,14 @@ SUITES = {
     "hist": (HIST_MUTANTS, [["TOP=hist"]], True),
     "inv-sfifo": (INV_SFIFO_MUTANTS, [["TOP=sfifo"]], True),
     "inv-fifo": (INV_FIFO_MUTANTS, [["TOP=fifo"]], True),
+    "inv-pfifo": (INV_PFIFO_MUTANTS, [["TOP=pfifo"]], True),
     "inv-book": (INV_BOOK_MUTANTS, [["TOP=book"]], True),
     "inv-cdc": (INV_CDC_MUTANTS, [["TOP=pipeline", "ASYNC=1"]], True),
     "inv-pipe": (INV_PIPE_MUTANTS, [["TOP=pipeline"]], True),
     "rtc": (RTC_MUTANTS, [["TOP=rtc"]], True),
     "fifo": (FIFO_MUTANTS, [["TOP=fifo"]], True),
+    "pfifo": (PFIFO_MUTANTS, [["TOP=pfifo"]], True),
+    "hold": (HOLD_MUTANTS, [["TOP=pipeline"]], True),
     "ts-framer": (TS_FRAMER_MUTANTS, [["TOP=frame"]], True),
     "ts-pipe": (TS_PIPE_MUTANTS, [["TOP=pipeline", "ASYNC=0"]], True),
     "cdc-pipe": (CDC_PIPE_MUTANTS, [["TOP=pipeline", "ASYNC=1"]], True),

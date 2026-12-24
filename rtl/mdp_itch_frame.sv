@@ -16,6 +16,13 @@
 //     only the first min(m_len, 40) bytes are meaningful.
 //   * m_* appears exactly ONE cycle after the beat that holds the message's last byte, for every
 //     start lane, with or without idle cycles or further beats after it.
+//   * a frame that the MAC flags as damaged (s_tuser with s_tlast: wrong checksum, line error) counts as
+//     never received.  The checksum is at the end of the frame, so its messages have been on m_* by then:
+//     a message may only be USED once m_commit has come, and must be forgotten on m_abort.  One of the two
+//     follows every frame, one cycle after its last beat, which is also the cycle of the last message that
+//     can belong to it.  Inside the framer nothing that outlives the frame changes before that verdict: the
+//     expected sequence number does not move, so an intact copy that comes next is accepted, a later packet
+//     shows up as a gap, and no event is reported.
 //
 // Block tracking: `nb` is the distance (in bytes, from lane 0 of the beat being
 // processed) to the end of the newest learned block, which is also the start of
@@ -39,21 +46,25 @@ module mdp_itch_frame #(
     input  logic [7:0]   s_tkeep,       // contiguous from lane 0 (0xFF except on tlast)
     input  logic         s_tvalid,
     input  logic         s_tlast,
+    input  logic         s_tuser,       // looked at with s_tlast only: 1 = the MAC found the frame damaged
     // hardware time (mdp_ptp_rtc); a message is stamped in the cycle its last byte is presented
     input  logic [TS_W-1:0] ts_now,
-    // extracted messages
+    // extracted messages, not to be used before m_commit
     output logic         m_valid,
     output logic [15:0]  m_len,
     output logic [TS_W-1:0] m_ts,
     output logic [319:0] m_data,
-    // one-cycle event pulses
+    output logic         m_commit,      // the frame is over and intact: its messages, this cycle's included, are good
+    output logic         m_abort,       // the frame is over and damaged: none of them is
+    // one-cycle event pulses, and message counts that are valid for one cycle; nothing for a damaged frame
     output logic         ev_good,
     output logic         ev_bad,
     output logic         ev_hb,
     output logic         ev_eos,
     output logic         ev_gap,
     output logic         ev_trunc,
-    output logic         ev_dup
+    output logic [15:0]  ev_msg,        // new messages in the frame
+    output logic [15:0]  ev_dup         // duplicates in the frame
 );
     localparam int MIN_BLOCK = 12;
 
@@ -191,35 +202,43 @@ module mdp_itch_frame #(
     assign m_data  = d1_msg ? msg1 : msg0;
 
     // ------------------------------------------------------------ sequence tracking
+    // While a frame runs its messages are only counted.  Two cycles after the last beat (fin_q) the last message has been counted, and
+    // even for the shortest frame (62 bytes, it ends in beat 7) the compare is done.  Only then, and only for a good frame, does the expected
+    // number move.  The next frame looks at it one cycle after its own beat 7, at least six cycles later.
+    logic        fin_q, fin_ok_q;
+    logic [15:0] n_msg_q, n_dup_q;
 
     always_ff @(posedge clk) begin
-        ev_hb  <= 1'b0;
-        ev_eos <= 1'b0;
-        ev_gap <= 1'b0;
-        ev_dup <= d0_dup | d1_dup;
+        ev_hb   <= 1'b0;
+        ev_eos  <= 1'b0;
+        ev_gap  <= 1'b0;
+        ev_msg  <= 16'd0;
+        ev_dup  <= 16'd0;
         sync2_q <= sync1_q;
+        fin_q    <= flush_q;
+        fin_ok_q <= ev_good;                         // intact, and with a header that is for us
         if (rst) begin
             exp_q <= 64'd0; has_exp_q <= 1'b0; skip_q <= 17'd0;
             sync2_q <= 1'b0; gt_q <= 1'b0; lt_q <= 1'b0; diff_q <= 64'd0;
+            fin_q <= 1'b0; fin_ok_q <= 1'b0; n_msg_q <= 16'd0; n_dup_q <= 16'd0;
         end else begin
             if (sync1_q) begin                       // stage 1: compare
                 gt_q   <= (seq_q > exp_q);
                 lt_q   <= (seq_q < exp_q);
                 diff_q <= exp_q - seq_q;
             end
-            if (sync2_q) begin                       // stage 2: apply
-                ev_hb  <= hb_q;
-                ev_eos <= eos_q;
-                skip_q <= 17'd0;
-                if (!has_exp_q) begin
-                    exp_q <= seq_q; has_exp_q <= 1'b1;
-                end else if (gt_q) begin
-                    ev_gap <= 1'b1; exp_q <= seq_q;
-                end else if (lt_q) begin
-                    skip_q <= (diff_q > 64'h1FFFF) ? 17'h1FFFF : diff_q[16:0];
-                end
-            end else if (m_valid) begin
-                exp_q <= exp_q + 64'd1;
+            if (sync2_q)                             // stage 2: how many blocks of this frame are duplicates
+                skip_q <= !skip_any ? 17'd0 : (diff_q > 64'h1FFFF) ? 17'h1FFFF : diff_q[16:0];
+            n_msg_q <= fin_q ? 16'd0 : n_msg_q + 16'(m_valid);
+            n_dup_q <= fin_q ? 16'd0 : n_dup_q + 16'(d0_dup | d1_dup);
+            if (fin_ok_q) begin
+                has_exp_q <= 1'b1;
+                exp_q     <= ((!has_exp_q || gt_q) ? seq_q : exp_q) + 64'(n_msg_q);
+                ev_gap    <= has_exp_q && gt_q;
+                ev_hb     <= hb_q;
+                ev_eos    <= eos_q;
+                ev_msg    <= n_msg_q;
+                ev_dup    <= n_dup_q;
             end
         end
     end
@@ -229,6 +248,8 @@ module mdp_itch_frame #(
         ev_good  <= 1'b0;
         ev_bad   <= 1'b0;
         ev_trunc <= 1'b0;
+        m_commit <= 1'b0;
+        m_abort  <= 1'b0;
         flush_q  <= 1'b0;
         sync1_q  <= 1'b0;
         if (rst) begin
@@ -273,18 +294,15 @@ module mdp_itch_frame #(
                 infl_q  <= infl_n;
                 if (learn)    kcnt_q <= kcnt_q + 16'd1;             // after a dead block nothing reads it
                 if (end_ev)   endu_q <= !endu_q;
-                if (dead) begin
-                    ev_trunc     <= 1'b1;
-                    trunc_done_q <= 1'b1;
-                end
+                if (dead)     trunc_done_q <= 1'b1;
             end
             if (s_tlast) begin
-                flush_q <= 1'b1;
-                ev_good <= (bidx >= 4'd7) && good_eff;
-                ev_bad  <= !((bidx >= 4'd7) && good_eff);
-                if (in_blk && !trunc_done_q && !dead &&
-                    (left_nz_n || pend_set || infl_n))
-                    ev_trunc <= 1'b1;
+                flush_q  <= 1'b1;
+                m_commit <= !s_tuser;
+                m_abort  <= s_tuser;
+                ev_good  <= !s_tuser && (bidx >= 4'd7) && good_eff;
+                ev_bad   <= !s_tuser && !((bidx >= 4'd7) && good_eff);
+                ev_trunc <= !s_tuser && (trunc_done_q || dead || (in_blk && (left_nz_n || pend_set || infl_n)));
                 bidx <= 4'd0; ok_q <= 1'b1; nb_q <= 18'sd6; left_q <= 16'd0; kcnt_q <= 16'd0;
                 pend_q <= 1'b0; infl_q <= 1'b0; endu_q <= 1'b0; trunc_done_q <= 1'b0; good_q <= 1'b0;
                 nbc_q <= 4'd6; nb_z_q <= 1'b1; left_nz_q <= 1'b0;
