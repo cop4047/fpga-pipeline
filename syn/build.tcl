@@ -88,6 +88,11 @@ write_checkpoint -force [file join $out ${TOP}_routed.dcp]
 set wns [get_property SLACK [get_timing_paths -max_paths 1 -setup]]
 puts "RESULT top=$TOP part=$part period_ns=$period WNS_ns=$wns"
 if {$ASYNC_CORE && $TOP eq "mdp_itch_top"} {
+    foreach c {clk clk_core} {                    ;# the line above only has the worse of the two clocks
+        set s [get_property SLACK [get_timing_paths -setup -max_paths 1 -from [get_clocks $c] -to [get_clocks $c]]]
+        set h [get_property SLACK [get_timing_paths -hold  -max_paths 1 -from [get_clocks $c] -to [get_clocks $c]]]
+        puts "RESULT clock=$c period_ns=[get_property PERIOD [get_clocks $c]] WNS_ns=$s WHS_ns=$h"
+    }
     source [file join $root syn cdc_check.tcl]
     puts "RESULT cdc=[expr {$cdc_ok ? {clean} : {NOT CLEAN, see cdc.rpt, bus_skew.rpt and the CDC lines above}}]"
 }

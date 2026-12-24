@@ -281,4 +281,4 @@ inter-frame gap included) = 14.4 cycles, not 12, so the MAC must buffer about 2.
 
 Done in simulation: a 64-bit hardware clock, per-message ingress stamps, a Gray-coded asynchronous
 FIFO between the network and core clocks, and an order-latency counter. See `docs/PTP_CDC.md`.
-Vivado timing of this version is still to be run (`syn/build.tcl`, then `set ASYNC_CORE 1`).
+Vivado timing for one and two clocks: `docs/TIMING_LOG.md`.

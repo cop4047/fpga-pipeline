@@ -138,10 +138,11 @@ collide in the pipeline. The synthetic bursts caught both. Real data checks the 
 |---|---|---|---|---|
 | One clock, WNS, synthesis at 4.0 ns and high-effort flow (run 25) | | | | **+0.070 ns** |
 | One clock, WNS, default flow (run 23, same RTL) | +0.694 ns | +0.298 ns | +0.011 ns | **-0.093 ns** |
-| Two clocks (run 20) | network +0.980 ns | | | core **-0.521 ns** |
+| Two clocks, default flow plus post-route passes (run 29) | network +0.027 ns | | | core **+0.001 ns** |
+| Two clocks, high-effort flow (run 27) | network +0.849 ns | | | core **-0.012 ns** |
 
 One clock, 156.25 / 250 MHz run: 14,685 / 15,229 LUTs (35.8 / 37.1 %), 10,699 / 10,686 FF, 11 RAMB36, 1 RAMB18, 0 DSP. All latency figures use 156.25 MHz, the clock of a 64-bit 10G data path, which is met.
-+0.070 ns is less than the placement noise (+/-0.5 ns): 250 MHz is reached, not reached with reserve. Run 20 is from before the order queue of item 8 and the timing work of item 9. **There is no Alveo U50 result**: the part is not installed.
++0.070 ns is less than the placement noise (+/-0.5 ns): 250 MHz is reached, not reached with reserve. With two clocks the core has no reserve at all. Its crossings are clean in every run. **There is no Alveo U50 result**: the part is not installed.
 
 ### Verification
 
@@ -194,10 +195,10 @@ source build.tcl
 close_project
 set ASYNC_CORE 1
 set CORE_PERIOD 4.0
-set RUN 23-short-name-async
-source build.tcl
-report_cdc -details -file runs/23-short-name-async/cdc_details.rpt
-report_clock_interaction -file runs/23-short-name-async/clock_interaction.rpt
+set RUN 26-short-name-async
+source build.tcl                      ;# writes cdc.rpt, waivers.rpt, bus_skew.rpt, clock_interaction.rpt and prints RESULT cdc=clean
+# then, from a command prompt: passes after routing, the best one is kept and checked
+# vivado -mode batch -source postroute.tcl -tclargs runs/26-short-name-async/mdp_itch_top_routed.dcp runs/27-short-name-post 0.05 0.05
 
 # 3. Alveo U50 at 322.265625 MHz: needs the xcu50 part, never run
 close_project
@@ -211,5 +212,5 @@ source build_u50.tcl                  ;# reports in syn/runs/u50-322
    A replace whose add half fails has to become a delete, which the two-slot pipeline already executes as its first half. The table needs more slots, or two ways, or both.
 2. One base price per symbol and a window that follows the market.
 3. Order bursts: up to 220 orders at the densest rate are held without a loss (item 8), a longer burst still loses some, and queued orders are up to 10 us old. There is no age limit on a queued order.
-4. 250 MHz is met with one clock only, by less than the placement noise. The two-clock build has not been repeated since (item 10).
+4. 250 MHz is met by less than the placement noise: +0.070 ns with one clock, +0.001 ns for the core with two (item 10).
 5. Sequence gaps are detected but not repaired; no OUCH session; no hardware.

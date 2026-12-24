@@ -1,0 +1,37 @@
+Copyright 1986-2022 Xilinx, Inc. All Rights Reserved. Copyright 2022-2026 Advanced Micro Devices, Inc. All Rights Reserved.
+---------------------------------------------------------------------------------------------------------------------------------------------
+| Tool Version : Vivado v.2026.1 (win64) Build 6511674 Tue Jun 16 11:02:23 MDT 2026
+| Date         : Wed Dec 23 22:21:43 2026
+| Host         : A-Laptop running 64-bit major release  (build 9200)
+| Command      : report_exceptions -file C:/Users/alros/AppData/Local/Temp/chk/new/exceptions.rpt
+| Design       : mdp_itch_top
+| Device       : 7k70t-fbg676
+| Speed File   : -2  PRODUCTION 1.12 2017-02-17
+| Design State : Routed
+---------------------------------------------------------------------------------------------------------------------------------------------
+
+Exceptions Report
+
+Position  From                                                                              Through         To                                                                                Setup           Hold            Status            
+--------  --------------------------------------------------------------------------------  --------------  --------------------------------------------------------------------------------  --------------  --------------  ------------------
+3         [all_fanin -flat -startpoints_only -only_cells [get_pins -of_objects [get_cells   *               [get_cells -quiet -hierarchical -filter {NAME =~ *u_msg_fifo/u_w2r/s1_reg* && IS  max_dpo=4       -               
+          -quiet -hierarchical -filter {NAME =~ *u_msg_fifo/u_w2r/s1_reg* && IS_PRIMITIVE}                  _PRIMITIVE}]                                                                                                      
+          ] -filter {REF_PIN_NAME == D}]]                                                                                                                                                                                     
+5         [all_fanin -flat -startpoints_only -only_cells [get_pins -of_objects [get_cells   *               [get_cells -quiet -hierarchical -filter {NAME =~ *u_msg_fifo/u_r2w/s1_reg* && IS  max_dpo=4       -               
+          -quiet -hierarchical -filter {NAME =~ *u_msg_fifo/u_r2w/s1_reg* && IS_PRIMITIVE}                  _PRIMITIVE}]                                                                                                      
+          ] -filter {REF_PIN_NAME == D}]]                                                                                                                                                                                     
+7         [get_cells -quiet -hierarchical -filter {NAME =~ *u_msg_fifo/mem_reg* && IS_PRIM  *               [get_clocks clk_core]                                                             max_dpo=8       -               Invalid startpoint
+          ITIVE}]                                                                                                                                                                                                             
+8         [all_fanin -flat -startpoints_only -only_cells [get_pins -of_objects [get_cells   *               [get_cells -quiet -hierarchical -filter {NAME =~ *u_ord_fifo/u_w2r/s1_reg* && IS  max_dpo=4       -               
+          -quiet -hierarchical -filter {NAME =~ *u_ord_fifo/u_w2r/s1_reg* && IS_PRIMITIVE}                  _PRIMITIVE}]                                                                                                      
+          ] -filter {REF_PIN_NAME == D}]]                                                                                                                                                                                     
+10        [all_fanin -flat -startpoints_only -only_cells [get_pins -of_objects [get_cells   *               [get_cells -quiet -hierarchical -filter {NAME =~ *u_ord_fifo/u_r2w/s1_reg* && IS  max_dpo=4       -               
+          -quiet -hierarchical -filter {NAME =~ *u_ord_fifo/u_r2w/s1_reg* && IS_PRIMITIVE}                  _PRIMITIVE}]                                                                                                      
+          ] -filter {REF_PIN_NAME == D}]]                                                                                                                                                                                     
+12        [get_cells -quiet -hierarchical -filter {NAME =~ *u_ord_fifo/mem_reg* && IS_PRIM  *               [get_clocks clk]                                                                  max_dpo=12.8    -               Invalid startpoint
+          ITIVE}]                                                                                                                                                                                                             
+13        [get_clocks clk]                                                                  *               [get_cells -quiet -hierarchical -filter {NAME =~ *u_risk/s1_reg* && IS_PRIMITIVE  max_dpo=4       -               
+                                                                                                            }]                                                                                                                
+14        *                                                                                 *               [get_pins -of_objects [get_cells -quiet -hierarchical -filter {NAME =~ *g_rst.u_  false           false           
+                                                                                                            r?/q_reg* && IS_PRIMITIVE}] -filter {REF_PIN_NAME == PRE}]                                                        
+

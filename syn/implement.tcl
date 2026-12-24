@@ -7,14 +7,17 @@ if {![info exists EFFORT]} { set EFFORT normal }
 if {![info exists MARGIN]} { set MARGIN 0.100 }
 if {![info exists PLACE_DIRECTIVE]} { set PLACE_DIRECTIVE Explore }
 if {$EFFORT eq "high"} {
-    set_clock_uncertainty -setup $MARGIN [get_clocks clk]
+    set_clock_uncertainty -setup $MARGIN [all_clocks]
     opt_design -directive Explore
     place_design -directive $PLACE_DIRECTIVE
     phys_opt_design -directive AggressiveExplore
     route_design -directive AggressiveExplore -tns_cleanup
     phys_opt_design -directive AggressiveExplore
-    set_clock_uncertainty -setup 0 [get_clocks clk]
-    if {[get_property USER_UNCERTAINTY [lindex [get_timing_paths -setup -max_paths 1] 0]] > 0} { error "implement.tcl: the extra clock uncertainty is still set" }
+    set_clock_uncertainty -setup 0 [all_clocks]
+    foreach impl_clk [all_clocks] {               ;# own names: this file runs in the variables of the script that sources it
+        set impl_path [get_timing_paths -quiet -setup -from $impl_clk -to $impl_clk -max_paths 1]
+        if {[llength $impl_path] == 0 || [get_property USER_UNCERTAINTY $impl_path] > 0} { error "implement.tcl: the extra clock uncertainty is still set on $impl_clk" }
+    }
 } elseif {$EFFORT eq "normal"} {
     opt_design
     place_design

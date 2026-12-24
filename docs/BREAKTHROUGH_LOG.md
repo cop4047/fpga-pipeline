@@ -571,3 +571,61 @@ WNS of at least +0.050 ns at 250 MHz after routing on the xc7k70t-2, with no cyc
 - Latency is still quoted at 156.25 MHz. A 64-bit 10G interface delivers data at that rate, so a 250 MHz clock does not make the 25.6 ns shorter by itself.
 - The book rules are unchanged, with the faults that item 7 found.
 - No `agy` review, as instructed.
+
+## Item 10 (2026-12-23): two clocks signed off, crossings clean, the 250 MHz core met by 1 ps
+
+| | Before (run 20, item 6) | After (run 29) |
+|---|---|---|
+| WNS core clock, 4.0 ns [Vivado] | -0.521 ns | **+0.001 ns** |
+| WNS network clock, 6.4 ns [Vivado] | +0.980 ns | +0.027 ns |
+| Failing endpoints / WHS [Vivado] | 475 / - | **0 of 44,637** / +0.055 ns |
+| Crossing endpoints, without a bound of their own [Vivado] | 0 of 535 | 0 of 1,018; worst slack +0.706 ns |
+| Bus skew, 4 pointer buses, worst slack [Vivado] | +3.467 ns | +3.375 ns |
+| `report_cdc` without a waiver: Critical / Warning [Vivado] | 0 / 379 (not looked at) | **0 / 0** |
+| LUT / FF / block RAM / DSP [Vivado] | 13,757 / 10,095 / 11.5 / 0 | 14,671 / 10,462 / 11.5 / 0 |
+| Tick-to-trade, one clock / core at 250 MHz [sim] | 4 cycles / 57.6 to 64.0 ns | the same, no RTL edit |
+
+### Target
+Network at 156.25 MHz and book at 250 MHz in one routed design, every crossing accounted for, exact numbers.
+
+### Falsify: what stands in the way
+1. **The high-effort flow ignored the core clock.** `implement.tcl` put its margin on `clk` only, which is the clock that has slack in this build.
+2. **"No Critical" was not a sign-off.** The check passed with 379 Warnings that nobody had explained. A Warning may be harmless (a Gray bus) or not (a FIFO word into a flop that always loads).
+3. **One WNS hides which clock it belongs to.** `build.tcl` printed the worst of all.
+4. **The core has no room.** One clock closed with +0.070 ns after the high-effort flow; two clocks add placement constraints between the FIFOs and the book.
+
+### Disprove: what was built
+- **`implement.tcl`**: margin on every clock, removed again and checked per clock.
+- **`cdc_check.tcl`**: Critical *and* Warning entries fail the build. A waiver is created only from evidence in the routed netlist: each of the 847 flops that take a FIFO word has a driven
+  clock enable, the block RAM port has a real enable, the Gray buses have a met skew bound, the reset waiver covers two pins. `cdc.xdc` needed no change: it bounds all 1,018 endpoints.
+- **`postroute.tcl`** (new): post-route optimisation in passes, measured without the margin, best pass kept, full reports and crossing check on that one.
+- **`build.tcl`, `sweep_one.tcl`**: WNS and WHS per clock; the sweep keeps both clocks of a two-clock checkpoint instead of redefining one.
+
+| Build of the same RTL [Vivado] | network | core |
+|---|---|---|
+| 26: default flow | +0.027 ns | -0.097 ns |
+| 27: high-effort flow | +0.849 ns | -0.012 ns, 4 endpoints |
+| 27 and three post-route passes | +0.849 ns | -0.012 ns |
+| 26 and one / two post-route passes (run 29) | +0.027 ns | -0.013 / **+0.001 ns** |
+| 26 and four passes | +0.027 ns | +0.001 ns |
+
+### Evidence
+- [Vivado] Folders `26-two-clock-default`, `27-two-clock-high`, `29-postroute-from-26`. The two passes from run 26 were run twice and gave the same slack both times.
+- **The check was checked** on the routed design of run 26: an impossible skew bound and one clock enable cut from its logic are both reported, and the build is then not clean.
+- [sim] All suites pass: pipeline 29 with one clock, 29 with two and 29 at `SYM_W=2 ORD_AW=10`; book 7 (both sizes), framer 9, histogram 2, RTC 5, async FIFO 5, one-clock FIFO 1, ITCH-lite 10, replay tools 19.
+- Mutation, every suite re-run: book and risk 150/150, forwarding 155 of 156 (1 equivalent), OUCH 40/40, sizes 13/13, framer 24 of 25 (1 equivalent), histogram 30 of 31 (1 equivalent),
+  timestamps in the pipeline 16 of 17 (1 equivalent), clock wiring 5/5, async FIFO 13/13, RTC 8/8, timestamps in the framer 5/5, assertions 20/20.
+- The first attempt at the pipeline suites was **invalid**: next to two Vivado builds the unmutated design ran into the 1,800 s limit of the harness. It was finished with one process per test; the unmutated design passes
+  every test under the same settings, which is also what makes the earlier kills count.
+- Verilator `-Wall`: clean in both clock configurations.
+- One-clock regression of the edited flow: run 25 placed and routed again from its netlist gives the same +0.070 ns. That run also exposed a fault in the first version of the edit (`implement.tcl` overwrote a variable of
+  `sweep_one.tcl`, no result file was written). Fixed, and both scripts re-run on routed designs with one and two clocks, with the place and route commands stubbed.
+
+### Limits of the claim
+- **+0.001 ns is met, and it is nothing more.** It is the best of several attempts on one netlist; the others miss by 0.012 to 0.097 ns, and placement noise is far larger. A real board (MAC, pins, clock skew) would need new work in the book.
+- A second high-effort placement (`ExtraTimingOpt`) ended at -0.064 ns (the tool's own summary, margin subtracted; no report kept).
+- **The next limit is known**: fourth-best level -> search for the fifth -> refill (8 levels, mostly routing). It was not changed here, since every RTL edit needs a new proof of the book.
+- **The two-clock build is slower than the one-clock build** (57.6 to 64.0 ns against 25.6 ns [sim]). A faster book clock does not pay for two crossings on a 10G data path.
+- A static check says that a flop has an enable, not that the enable is right. That the word is stable when it is taken rests on the FIFO argument in `cdc.xdc` and on the simulation with random synchroniser delays.
+- No MTBF figure for the two-flop synchronisers. Out of context: ports are not timed, `cfg_*` and the counters still cross without synchronisers and must be constrained by whoever connects them.
+- No `agy` review, as instructed.

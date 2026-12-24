@@ -1,0 +1,5 @@
+run:        29-postroute-from-26
+start:      syn/runs/26-two-clock-default (routed)
+flow:       syn/postroute.tcl, margins 0.05 0.05 0.10 0.10 ns on clk_core (removed before every measurement), best pass kept: 2
+git commit: 958001a (rtl: clean)
+top:        mdp_itch_top   ASYNC_CORE=1   part=xc7k70tfbg676-2   period=6.4 ns   core_period=4.0 ns

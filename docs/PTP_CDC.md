@@ -125,7 +125,14 @@ Three faults were found when this was first run in Vivado, none of them visible 
    The port is now enabled only when a message is accepted (`ord_rd_en`), at no cost in latency. With `MDP_CDC_SIM` the simulation checks it.
 
 `cdc_check.tcl` runs after routing. It fails if a crossing has no `-datapath_only` bound or negative slack, a bus skew is violated, the block
-RAM enable is missing, or `report_cdc` has a Critical entry other than the one waived there (CDC-13, the address of point 3).
+RAM enable is missing, or `report_cdc` has any Critical **or Warning** left. Each waiver needs its evidence in the routed netlist:
+
+| Entry | Endpoints | Waived because | Checked |
+|---|---|---|---|
+| CDC-13, FIFO word to block RAM address | 132 | the port is enabled only when a message is accepted (point 3) | `ENBWREN` is driven by logic |
+| CDC-15, FIFO word to a flop | 847 | the flop takes the word only when one is accepted | every single flop has a driven clock enable |
+| CDC-6, several bits through one synchroniser | 34 | four Gray pointers; `risk_exp_clr`, independent bits | four `set_bus_skew` met |
+| CDC-26, `rst` to the `PRE` pins | 2 | asynchronous assertion, synchronous release | limited to those two pins |
 
 ## 5. Verification
 
@@ -172,9 +179,8 @@ The Yosys figures are estimates and the LUT difference between builds is optimis
 
 ## 7. What is not verified
 
-* **The two-clock build does not meet a 250 MHz core clock.** Vivado run 20 (post-route, out-of-context, xc7k70t-2, network clock 6.4 ns): the
-  crossings are clean, the network clock has +0.980 ns, the core clock at 4.0 ns has **-0.521 ns**. The simulated figures with a 250 MHz core are
-  therefore not backed by timing. Final sign-off is backlog item 10.
+* **A 250 MHz core has no reserve.** Vivado run 29 (post-route, out-of-context, xc7k70t-2): network clock +0.027 ns, core clock at 4.0 ns
+  **+0.001 ns**, crossings clean. Two other builds of the same RTL miss the core clock by 0.012 and 0.097 ns.
 * **Metastability is modelled, not physical.** The aperture model checks the *logic* of the
   crossing. It cannot show that a 2-flop synchroniser has enough MTBF at the real clock rates.
 * **Two real CDC bugs are invisible in RTL simulation:** a 1-flop instead of a 2-flop
