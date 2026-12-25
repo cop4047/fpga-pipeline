@@ -285,9 +285,10 @@ async def test_damaged_frames(dut):
         await env.start(cfg)
         frames = I.gen_traffic(random.Random(100 + seed), cfg, int(os.environ.get("ITCH_FRAMES", "1500")) // 2)
         model, n_bad, longest = I.Model(cfg), 0, 0
+        top = max(range(len(frames)), key=lambda i: len(frames[i]))
         for i, f in enumerate(frames):
-            for _ in range(rng.choice((0, 1, 1, 2))):
-                b = I.damaged(rng, frames, i)
+            for k in range(rng.choice((0, 1, 1, 2)) + (i == top)):
+                b = f if i == top and k == 0 else I.damaged(rng, frames, i)            # the longest one for certain: a short run may not have a long one by chance
                 await env.send_frame(b, rng, bad=True, gap_choices=(0, 0, 0, 1), idle_in_frame=0.02)
                 n_bad, longest = n_bad + 1, max(longest, len(b))
             model.process_frame(f)
