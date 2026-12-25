@@ -8,7 +8,7 @@
 #   make TOP=sfifo             mdp_fifo unit test (one clock)
 #   make TOP=pfifo             mdp_pkt_fifo unit tests (words hidden until their packet is good)
 #   make TOP=hist              mdp_lat_hist unit tests (one event per cycle, against a Python histogram)
-#   make TOP=pipeline SYM_W=2 ORD_AW=10    another size (4 symbols, 1,024 orders); also for TOP=book
+#   make TOP=pipeline SYM_W=2 ORD_AW=10    another size (4 symbols, 4,096 orders in 1,024 sets); also for TOP=book
 #   make TOP=rtc               mdp_ptp_rtc unit tests (cycle-exact against a Python model)
 #   make ITCH_SEEDS=1,2,3,4,5,6 ITCH_FRAMES=4000    longer random run
 SIM                ?= icarus

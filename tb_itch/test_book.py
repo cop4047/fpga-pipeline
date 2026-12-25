@@ -91,7 +91,7 @@ class Bench:
         self.d = dut
         self.started = False
 
-    async def start(self, cfg):
+    async def start(self, cfg, reset=4):
         d = self.d
         self.cfg = cfg
         self.model = I.Model(cfg)
@@ -117,7 +117,7 @@ class Bench:
         d.kill.value = 0
         d.exp_clr.value = 0
         d.cfg_watch.value = sum(int.from_bytes(w, "big") << (64 * i) for i, w in enumerate(cfg.watch))
-        for _ in range(4):
+        for _ in range(reset):
             await RisingEdge(d.clk)
         d.rst.value = 0
         for _ in range(I.N_SET + 3000):
@@ -128,6 +128,13 @@ class Bench:
             raise AssertionError("ready never asserted")
         for _ in range(300):                              # price, collar and threshold tables
             await RisingEdge(d.clk)
+
+    def offer(self, msg, ts=0):
+        b = msg[:36]
+        self.d.in_data.value = int.from_bytes(b + bytes(36 - len(b)), "big")
+        self.d.in_len.value = len(msg)
+        self.d.in_ts.value = ts
+        self.d.in_valid.value = 1
 
     async def run(self, msgs, idle=0.0, rng=None):
         """Drive the messages, compare every result pulse with the model in value and cycle.  Returns the slots used."""
@@ -174,11 +181,7 @@ class Bench:
             # ---- next one
             if not presented:
                 if k < len(msgs) and not (idle and rng.random() < idle):
-                    b = msgs[k][:36]
-                    d.in_data.value = int.from_bytes(b + bytes(36 - len(b)), "big")
-                    d.in_len.value = len(msgs[k])
-                    d.in_ts.value = k
-                    d.in_valid.value = 1
+                    self.offer(msgs[k], k)
                     presented = True
                 else:
                     d.in_valid.value = 0
@@ -496,6 +499,36 @@ async def test_trading_action_fields(dut):
     cfg = I.Cfg(watch=[b"SAME    "] * I.N_SYM)
     await b.start(cfg)
     await tell([I.pack_trading_action(b"SAME    ", b"H")], [False] * I.N_SYM)
+
+
+@cocotb.test()
+async def test_short_reset(dut):
+    """A reset of one, two or three cycles that begins 0 to 5 cycles behind the edge that takes a message: nothing of it may be left, whatever it was.  Everything
+    after the reset is compared with a model that starts afresh: trading state, order table, trigger, exposure.  (Until 2026-12-25 a Trading Action survived
+    a reset of one cycle right behind it, and its state replaced cfg_trading.)  Every case clears the whole order table, so the full size only gets the
+    resets of one cycle, the hardest ones."""
+    b = Bench(dut)
+    full, one = I.N_SYM_ALL, I.Cfg().qty
+    cfg = I.Cfg()
+    low, high, w = cfg.base_px, cfg.base_px + 63 * cfg.tick, cfg.watch
+    book = [I.pack_add(i + 1, S, 5, x, high) for i, x in enumerate(w)]
+    again = [I.pack_delete(i) for i in (1, 50, 60)] + [I.pack_add(i + 1, S, 5, x, low) for i, x in enumerate(w)]
+    kinds = [(full, I.pack_trading_action(w[0], b"H")), (0, I.pack_trading_action(w[1], b"T")), (full, I.pack_add(50, S, 5, w[0], low)), (full, I.pack_replace(1, 60, 5, low)),
+             (full, I.pack_delete(1)), (full, I.pack_exec(1, 2))]
+    await b.start(I.Cfg(trading=full, max_exp=one))
+    for reset in (1, 2, 3) if I.ORD_AW < 12 else (1,):
+        for behind in range(6):
+            for start, m in kinds:
+                await b.run([I.pack_trading_action(x, b"T" if start else b"H") for x in w] + [I.pack_delete(i + 1) for i in range(I.N_SYM)] + book)
+                b.offer(m)
+                await RisingEdge(dut.clk)
+                dut.in_valid.value = 0
+                for _ in range(behind):
+                    await RisingEdge(dut.clk)
+                await b.start(I.Cfg(trading=start, max_exp=one), reset)
+                assert int(dut.trading.value) == start, f"{reset} cycles of reset, {behind} cycles behind {chr(m[0])}: trading {int(dut.trading.value):02x} instead of {start:02x}"
+                await b.run(again)
+                assert len(b.model.orders_tx) == (I.N_SYM if start else 0)
 
 
 @cocotb.test()

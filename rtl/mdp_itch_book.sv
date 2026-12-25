@@ -296,7 +296,7 @@ module mdp_itch_book #(
     // message meets the state that is right for its place in the feed, and nothing has to be forwarded or to wait.
     logic       ta_v, ta_t;
     always_ff @(posedge clk) begin
-        ta_v <= dx_v && r_type == 8'h48 && raw_len == 16'd25;
+        ta_v <= !rst && dx_v && r_type == 8'h48 && raw_len == 16'd25;     // !rst: or a message in DX outlives a reset of one cycle and replaces cfg_trading
         ta_t <= r_side == 8'h54;
     end
     for (genvar i = 0; i < N_SYM; i++) begin : g_ta
@@ -1167,17 +1167,22 @@ module mdp_itch_book #(
 `endif
 `ifndef SYNTHESIS
     // No order, sent or refused, for a stock that does not trade.  The state is kept a second time, with a plain compare and one cycle later, when the
-    // step behind the message is in WR: an order that is reported now was decided one cycle ago.
+    // step behind the message is in WR: an order that is reported now was decided one cycle ago.  The two must agree in every cycle, or a stock would
+    // stay halted, or trade, without an order that shows it.
     logic [1:0]       ck_ta;
     logic [71:0]      ck_ta1, ck_ta2;
-    logic [N_SYM-1:0] ck_trading;
+    logic [N_SYM-1:0] ck_trading, ck_state;
+    logic             ck_cmp;
     always_ff @(posedge clk) begin
-        ck_ta  <= {ck_ta[0], !rst && dx_v && !dx_ph && r_type == "H" && raw_len == 16'd25};
+        ck_ta  <= rst ? 2'b00 : {ck_ta[0], dx_v && !dx_ph && r_type == "H" && raw_len == 16'd25};
         ck_ta1 <= raw[199:128];
         ck_ta2 <= ck_ta1;
         for (int i = 0; i < N_SYM; i++)
             if (rst) ck_trading[i] <= cfg_trading[i];
             else if (ck_ta[1] && ck_ta2[71:8] == cfg_watch[64*i +: 64]) ck_trading[i] <= (ck_ta2[7:0] == "T");
+        ck_state <= trading;
+        ck_cmp   <= !rst;
+        if (!rst && ck_cmp && ck_state !== ck_trading) $fatal(1, "mdp_itch_book: the trading state is not what the last Trading Action said");
         if (!rst && ((ord_valid && !ck_trading[ord_sym[SYM_W-1:0]]) || (rej_valid && !ck_trading[rej_sym[SYM_W-1:0]])))
             $fatal(1, "mdp_itch_book: an order for a stock that does not trade");
     end
