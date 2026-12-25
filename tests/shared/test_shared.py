@@ -181,12 +181,17 @@ def test_limit_two_orders_with_the_same_24_bits():
 def test_replace_that_does_not_fit_takes_the_old_order():
     r = same([frame(1, sell(1, 30)), frame(2, I.pack_replace(1, 2, 100, px(I.N_LVL)))])
     assert r.drop == [BAD_PRICE] and r.best() == (None, None)        # until 2026-12-24 level 30 stayed for good, a ghost
+    r = same([frame(1, sell(1, 30), sell(3, 40)), frame(3, I.pack_replace(1, 3 + I.N_KEY, 100, px(20)))])
+    assert r.drop == [COLLISION] and r.best() == (None, px(40))      # the new reference has the low 24 bits of order 3; order 3 stays
 
 
 def test_limit_drops_do_not_tell_a_loss_from_a_foreign_message():
     lost = same([frame(1, sell(1, 30)), frame(2, sell(1 + I.N_KEY, 20)), frame(3, I.pack_delete(1 + I.N_KEY))])
     foreign = same([frame(1, sell(1, 30)), frame(2, sell(2, 20, stock=IBM)), frame(3, I.pack_delete(2))])
     assert (lost.drop, foreign.drop) == ([COLLISION, UNK_REF], [NOT_WATCHED, UNK_REF])
+    left = same([frame(1, sell(1, 30)), frame(2, I.pack_replace(1, 2, 100, px(I.N_LVL)))])          # an order of a watched stock leaves the window
+    never = same([frame(1, sell(1, 30)), frame(2, I.pack_replace(77, 2, 100, px(I.N_LVL)))])        # one of a foreign stock was never in it
+    assert (left.drop, left.n) == (never.drop, never.n) and left.best() != never.best()
 
 
 def test_limit_buys_on_a_crossed_book():

@@ -14,6 +14,7 @@ fixed, so that the marker gets removed.
 | 7 | The L2 book keeps levels that the exchange has removed and never sees some that it has | on real messages 83 of the 266 orders due never leave and 45 leave late; 31 of the 214 sent are surplus or above the best ask | `make -C tests/l2 limits`, `make -C tests/l2 real` |
 | 8 | One packet with too high a sequence number silences the design | nothing gets through until the feed reaches that number or a reset | `make -C tests/shared small` (xfail) |
 | 9 | Trading halts are ignored | orders for a stock that does not trade; the one due after the halt is missing | `make -C tests/shared small` (xfail), `make -C tests/shared halts` |
+| 10 | Bursts shorter than documented lose orders | 213 orders should fit, 207 do; with two clocks 206 instead of 212. Every loss is counted | `make -C tests/random burst` (xfail) |
 
 **1. Target part.** All post-route results are for `xc7k70tfbg676-2`. In the FBG676 package a -2 Kintex-7 transceiver reaches 6.6 Gb/s; 10GBASE-R needs 10.3125 (AMD DS182 v2.16, table 56, read in a
 [mirror copy](https://yibeiic-shop.oss-cn-hangzhou.aliyuncs.com/media/store/1/file/20250403/1743664873861207.pdf)). The same table allows 10.3125 Gb/s in the FBG484 package, in which the data sheet also
@@ -55,8 +56,31 @@ condition does not protect.
 
 Both are errors that RTL, C++ and model share, so no comparison between them can show them. The whole list is in [SHARED.md](research/SHARED.md).
 
+**10. Order bursts.** [ITCH50.md](ITCH50.md) promises that the order queue holds "any burst of up to 213 orders without a loss, 212 with two clocks". `test_order_burst` shows it for one way to cut the burst into
+packets: 68 Deletes in each, the rest in the last. Since the fix of finding 3 the messages of a packet are worked off behind its end, so the cut matters. Orders leave from the end of the first packet on, one every
+12 cycles, and the sooner the last one is decided, the fuller the queue. The same 213 orders in packets of 69, 58, 66, 69, 69, 61, 21 and 5 Deletes are decided within 976 cycles instead of 1,013. Three frames
+fewer have left by then, and 3 orders are lost. The most orders that fit [simulation]:
+
+| Packets | One clock | Two clocks |
+|---|---|---|
+| cut as in `test_order_burst`, one directly behind the other | 213 | 212 |
+| worst cut, one directly behind the other | 207 | 206 |
+| worst cut, 24 bytes between two packets as on a real line | 210 | 209 |
+
+With one clock the search covers every cut, so 207 is the limit. With two clocks a worse cut than the one tried may exist. The number is also in the README, FIXES.md, LATENCY_REPORT.md, OVERNIGHT_SUMMARY.md and
+the comment above the order queue in `rtl/mdp_itch_top.sv`.
+
 ## Checked without a finding
 
+- **Random traffic through RTL, C++ port and Python model** (backlog A3): no difference. `make -C tests/random random` sends 8.3 million messages through three sizes of the design and compares every book update,
+  refusal, risk reject, order frame and counter of the RTL with the C++ port and with a reference written for this test from ITCH50.md. With one clock the cycle of each result counts as well, and which orders a full
+  queue loses. The Python model repeats 900,000 of the messages. 152 million more with other seeds: no difference either [simulation].
+  - Aimed at: messages 1 to 4 cycles apart on the same order, key or set of the order table, or on the same price level, a better or a worse one; the table filled to its last place; unknown and used references;
+    replaces whose new order is refused; every reason to refuse a message, alone and two at once. 816 such situations are possible, and in each size of the design each came up at least 16 times.
+  - Would it notice a wrong design? `make -C tests/random faults` plants one fault at a time. It finds 446 of 464 in the RTL, among them all 66 in the order table with four places, 27 of 27 in the C++ port (13 of these
+    pass the port's own check) and 14 of 14 in the model. The other 18 need what this traffic does not have: a kill switch or a clearing of the exposure in the middle of it, latency values, or more than
+    128 messages in one packet.
+  - Not covered: lost, repeated and malformed packets (A4), and with two clocks the cycle of a result. This is simulation, not a proof.
 - **What the three implementations share** (backlog A2): 22 assumptions in [SHARED.md](research/SHARED.md), each with a test where one is possible. They read exactly the same input bits (20,683 runs with one bit
   flipped, `make -C tests/shared map`; 6 of 6 planted faults found). Message lengths, time order, unique references and share counts hold on all 99.2 million messages of the real file.
 - **No orders while the own book is locked or crossed** looks like a cheap safeguard, since that is its state after 54.0 % of the messages for watched stocks. On the eight windows it would do harm: 106 instead of
