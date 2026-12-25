@@ -14,7 +14,7 @@ that wait: they show what the book alone does.
 | Market mix (60 % Adds, 50 orders) | 1,200 in 29 | 39 / 112 / 177 / 180 | 717 / 1,133 / 1,152 | 50 | 42 |
 | Same order: Add, 3 Executes, Delete | 1,000 in 23 | 13 / 112 / 177 / 177 | 717 / 1,133 / 1,133 | 44 | 44 |
 | Same order: Cancels only | 1,201 in 22 | 43 / 119 / 179 / 179 | 762 / 1,146 / 1,146 | 56 | 56 |
-| Dependent random (few orders, few levels) | 1,500 in 36 | 48 / 116 / 178 / 181 | 742 / 1,139 / 1,158 | 61 | 43 |
+| Dependent random (few orders, few levels; other random traffic since 2026-12-24) | 1,500 in 36 | 41 / 117 / 179 / 181 | 749 / 1,146 / 1,158 | 58 | 43 |
 | Replaces only, same order | 1,001 in 27 | 37 / 126 / 176 / 176 | 806 / 1,126 / 1,126 | 74 | 37 |
 | Replace, then shortest block, repeated | 1,201 in 22 | 43 / 132 / 179 / 179 | 845 / 1,146 / 1,146 | 83 | 55 |
 | Shortest blocks only (12-byte message) | 2,000 in 20 | no book update |  | 101 | 101 |
@@ -147,4 +147,7 @@ is in [OVERNIGHT_SUMMARY.md](OVERNIGHT_SUMMARY.md); the traffic comes from `scri
 C++ ranges are three runs on a laptop that was otherwise idle but not tuned. Most of either p99 on the real data is the wait for the end of a frame (1.2 us for a full one). The RTL rows are of 2026-12-24; before the RTL waited for
 the checksum, every p99, p99.9 and maximum on the real data was 32.0 ns. Of the 214 orders 202 leave as before, 8 leave 1 to 12 cycles later, and 4 leave 1.03 to 1.08 us later.
 The synthetic packets hold several messages each, so there the wait shows in the median, too: 44.8 instead of 25.6 ns.
+
+**Fixes 2 to 4 change which orders are sent, and the tables are of the design before them.** Today's RTL on the same traffic [sim, 2026-12-25]: 266 orders on the real windows with p50 / p99 / max of 25.6 / 1,101 / 1,107 ns; 97,054 book updates there with p50 / p99 / p99.9 / max of 25.6 / 352 / 1,043 / 1,165 ns; 1,754 orders of the synthetic sets with 44.8 / 154 / 224 / 250 ns, and 406,772 book updates with 44.8 / 147 / 198 / 339 ns. The C++ program has not been timed again.
+
 The wire is busy between 0.4 % and 5.4 % of the time in the real windows, so there is almost no queueing: this measures the pipeline, not its behaviour under load. The line-rate bursts above do that.

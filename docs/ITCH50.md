@@ -41,16 +41,17 @@ unsigned integer with 4 implied decimals ($12.3400 = 123400).
 | `X` Cancel | 23 | ref[8] shares[4] | reduce order by shares (partial cancel) |
 | `D` Delete | 19 | ref[8] | remove order |
 | `U` Replace | 35 | oldref[8] newref[8] shares[4] price[4] | remove old, add new on same side and symbol |
+| `H` Trading Action | 25 | stock[8] state[1] reserved[1] reason[4] | does the stock trade? Changes no book, see [Trading halts](#trading-halts) |
 
-Every other message type (`S`, `R`, `H`, `P`, `Q`, `I`, ...) is parsed for its
-length, skipped, and counted as `ignored`. It is not an error.
+Every other message type (`S`, `R`, `P`, `Q`, `I`, ...) is parsed for its
+length, skipped, and counted as `ignored`. It is not an error. `H` is counted there as well, because it does not touch the book.
 
 ## Design decisions (and what they cost)
 
 | Decision | Choice | Cost / limit |
 |---|---|---|
 | Symbols | Watchlist of `N_SYM` (8, parameter `SYM_W`) configured 8-byte stock names; an Add whose stock is not on the list is dropped `NOT_WATCHED` (counted, not an error). | Real use needs more symbols; the watchlist compare is a CAM-like block that grows with `N_SYM`. |
-| Order reference | 64 bits, all of them compared. The low `ORD_AW` (12) bits pick one of 4,096 sets with places for four orders (`WAY_W` = 2), 16,384 in all; the next 12 bits, the key, pick the place. A reference that is not stored is `UNK_REF`. A new order is `COLLISION` if its set is full, or if another order of the set has the same key (so the same low 24 bits). | A refused order is missing from the book. In eight windows of real messages that is 0.4 % of the new orders [model]; until 2026-12-24, with one place per set, it was 35 %. |
+| Order reference | 64 bits, all of them compared. The low `ORD_AW` (12) bits pick one of 4,096 sets with places for four orders (`WAY_W` = 2), 16,384 in all; the next 12 bits, the key, pick the place. A reference that is not stored is `UNK_REF`. A new order is `COLLISION` if its set is full, or if another order of the set has the same key (so the same low 24 bits). | A refused order is missing from the book. In the eight windows of real messages of the report that is 0.4 % of the new orders, in eight others with the busiest funds 11.3 % [model]; until 2026-12-24, with one place per set, it was 35 % and 54 %. |
 | Price window | 64 ticks from `cfg_base_px`, tick size a parameter (default 100 = $0.01). Price not on a tick, or outside the window: `BAD_PRICE`. | Fixed window as before. |
 | Replace (`U`) | Looked up by old ref; side, symbol and remaining level come from the table; new price must be inside the window. If the new order cannot be stored, it is dropped with its reason, and the old one goes all the same: the exchange has cancelled it. | Two book updates per message: two pipeline slots instead of one. |
 | Execute/Cancel above remaining | Clamped to remaining (as today). | Real feeds do not do this; it is a defensive rule and is listed as such. |
@@ -196,14 +197,15 @@ Results (simulation, Icarus + cocotb, bit-exact against `model/itch50.py`):
 
 | Check | Result |
 |---|---|
-| Book on its own (`make itch-book`) | 9 tests, one message offered in every cycle: 18,000 random messages that mostly depend on the ones just in front, every result checked in its exact cycle; emptying 64 levels one per cycle; exposure limit when a symbol fires every second cycle; replaces that cannot be stored; sets of the order table filled up and refilled (by hand); slots per message type; all 16,384 places of the order table and all 1,024 {symbol, side, level} totals in use, looked up, replaced, removed, and cleared by a reset; a level total one bit short of its full width; prices that differ from a level's price in a single bit |
-| Full-pipeline tests | 32 tests (some apply to one clock configuration only): directed trigger / drops / replace / width and boundary cases / base near 2^32 / duplicate watchlist names / threshold sweep / base-price sweep / book cycle counts / latency / burst and overload / line-rate bursts of 1,000 to 2,000 messages / damaged frames, also as the only cause of an order / largest frames back to back / microprice boundary / risk limits / live kill switch / OUCH field decode / order queue and overflow / densest order burst / short kill pulse / latency histogram, plus constrained-random (3 seeds x 1,500 frames, about 24 k messages, 8 drop reasons all exercised) |
+| Book on its own (`make itch-book`) | 13 tests, one message offered in every cycle: 18,000 random messages that mostly depend on the ones just in front, every result checked in its exact cycle; emptying 64 levels one per cycle; exposure limit when a symbol fires every second cycle; replaces that cannot be stored; sets of the order table filled up and refilled (by hand); slots per message type; all 16,384 places of the order table and all 1,024 {symbol, side, level} totals in use, looked up, replaced, removed, and cleared by a reset; a level total one bit short of its full width; prices that differ from a level's price in a single bit; trading halts right in front of and behind the message that fires, with all 256 state bytes and every wrong bit of the name; resets of one to three cycles right behind every kind of message |
+| Full-pipeline tests | 35 tests (some apply to one clock configuration only): directed trigger / drops / replace / width and boundary cases / base near 2^32 / duplicate watchlist names / threshold sweep / base-price sweep / book cycle counts / latency / burst and overload / line-rate bursts of 1,000 to 2,000 messages / damaged frames, also as the only cause of an order / largest frames back to back / microprice boundary / risk limits / live kill switch / OUCH field decode / order queue and overflow / densest order burst / short kill pulse / trading halts / latency histogram, plus constrained-random (3 seeds x 1,500 frames, about 24 k messages, 8 drop reasons all exercised) |
 | Scoreboards | top-of-book events, drop reasons in order, exact bytes of every order frame, 13 counters; on one clock also the exact cycle in which the book takes each message |
-| Mutation testing, book and risk gate | 150 injected bugs: 150 killed |
-| Mutation testing, forwarding paths and cached levels | 156 injected bugs: 155 killed, 1 equivalent |
+| Mutation testing, book and risk gate | 154 injected bugs: 154 killed |
+| Mutation testing, trading halts | 28 injected bugs: 28 killed |
+| Mutation testing, forwarding paths and cached levels | 186 injected bugs: 186 killed |
 | Mutation testing, OUCH transmitter, order queue and early start | 40 injected bugs: 40 killed |
-| Mutation testing, framer | 38 bugs: 37 killed, 1 equivalent |
-| Mutation testing, hold FIFO and the way of the verdict to the book | 35 bugs, the original one included: 35 killed |
+| Mutation testing, framer | 38 injected bugs: 37 killed, 1 equivalent |
+| Mutation testing, hold FIFO and the way of the verdict to the book | 35 injected bugs, the original one included: 35 killed |
 | Verilator `-Wall` | clean |
 | Yosys xc7 estimate (whole ITCH design, before the 5-cycle book and the signal) | about 4,300 LUT, 3,000 FF, 3 x RAMB36 + 1 x RAMB18, 116 distributed-RAM cells (estimate only) |
 | **Tick-to-trade, idle pipeline (simulated)** | **4 cycles = 25.6 ns at 156.25 MHz** to the first beat of the order frame, for a message alone in its packet; **5 cycles** behind another message, in every byte lane where it can start. An order fired by a replace takes 1 more (it is two steps) |
@@ -214,8 +216,8 @@ with tag compare and an exact price-to-level conversion. The book had two more s
 were removed, and what it did to timing, is in [BREAKTHROUGH_LOG.md](BREAKTHROUGH_LOG.md).
 
 Step 5 is done (2026-12-23): 4.8 million messages of a Nasdaq file replayed through model, C++ and RTL, bit-exact. The packets are rebuilt, since
-the file holds only messages. **The rules themselves did not pass**: with a direct-mapped table and "a replace that cannot be stored is dropped", the best bid and ask are the
-true ones after 27.6 % of the messages for watched stocks. See [OVERNIGHT_SUMMARY.md](OVERNIGHT_SUMMARY.md).
+the file holds only messages. **The rules themselves did not pass**: with a direct-mapped table and "a replace that cannot be stored is dropped", the best bid and ask were the
+true ones after 27.6 % of the messages for watched stocks. Both rules were changed on 2026-12-24, now it is 89.1 % [simulation]. See [FIXES.md](FIXES.md), 2 and 3.
 
 ## Microprice signal and pre-trade risk gate
 
@@ -255,6 +257,27 @@ the two best sizes add up to 2^24 shares or more, or E = 0. With `cfg_sig_en = 0
 - With a separate core clock, `risk_kill` reaches the book through a two-flop synchroniser; the transmitter sees it one
   network clock after it is raised. Hold it until traffic has drained (at least about 20 network clocks): a pulse shorter
   than that could end before an order that is still inside the clock crossing reaches the transmitter.
+
+## Trading halts
+
+Nasdaq reports a halt with a Trading Action message (`H`). Its state is `H` halted, `P` paused, `Q` quotation only or `T` trading. An order sent for a stock that does not trade is
+rejected. Until 2026-12-24 the design did not look at these messages ([FIXES.md](FIXES.md), 4). The rule now:
+
+> While a stock does not trade, its trigger condition is false, whatever its book says. No order leaves, and none is reported as refused.
+
+- **The book goes on.** Messages about orders are applied as always.
+- **Nothing leaves on the `T` message itself.** The first message after it that changes the stock's book decides, as after a change of `cfg_en`. If the best ask is at or below the threshold then, the order leaves.
+- **Only `T` is trading.** Every other state byte is not. A message of another length changes nothing.
+- **`cfg_trading[i]` is the state when a reset ends.** 0 means no order before the feed has said `T`. That is right for a start before the first message of the day: on the real file Nasdaq says it for every
+  stock at about 3:05. 1 is only for a stock whose state the host knows. Left open, the input is 0 after synthesis, and nothing is ever sent on a stock without a Trading Action.
+- **`tap_trading[i]` is the state now**, in the clock domain of the book.
+- **It costs no cycle.** The name is compared in DX and the bit written at the end of RD. The message right behind reads it in its own RD, one cycle later; the one right in front has read it one cycle earlier.
+
+Not covered:
+
+- A halt message that is lost, in a gap or in a full queue. The state stays wrong until the next Trading Action for the stock; `cnt_gap` or `cnt_ovf` shows that something is missing.
+- An order that is still in the order queue when the halt comes. It leaves.
+- An operational halt of one market only (type `h`), and the phases of the day: before 9:30 and after 16:00 a stock counts as trading.
 
 ## Order output: OUCH 4.2 Enter Order
 

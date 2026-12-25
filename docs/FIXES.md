@@ -113,3 +113,137 @@ What is still wrong after it: orders lost to collisions in the order table and t
 | 550 planted faults, nine new ones for this rule, the original bug among them | 547 caught, 3 change nothing (explained in `tb_itch/mutation_test.py`) |
 
 **No second opinion**: the quota of `agy` was used up. 250 MHz is missed by 0.164 ns with the default flow, in the refill of the fourth-best level; the high-effort flow has not been run.
+
+## 3. Four places for orders with the same low reference bits (audit finding 7, collisions, 2026-12-24)
+
+**The bug.** The low 12 bits of an order's reference picked its one place in the table. A second order with the same 12 bits was refused, even when the rest of the table was empty. On the eight real windows of the
+report that lost 35.1 % of the new orders, and 37 of the 266 orders due never left.
+
+**The fix.** The 12 bits now pick a *set* of four places, and a new order takes any free one: 16,384 orders instead of 4,096. The next 12 bits, the key, select one of the four behind the block RAM; then all 64 bits
+are compared. So no two orders of a set may share the key. RTL, C++ port and model follow the same rule. No extra cycle: tick-to-trade stays at 4 cycles [sim].
+
+| | One place | Four places | |
+|---|---|---|---|
+| **Eight windows of the report** (150,258 book changes of watched stocks) | | | |
+| New orders lost | 35.1 % | **0.4 %** | [model] |
+| Best bid and ask right, prices | 72.2 % | **89.1 %** | [sim] |
+| Best bid and ask right, prices and sizes | 21.5 % | **86.1 %** | [sim] |
+| Orders asked for by the exchange's book: on time / later / never, of 266 | 178 / 51 / 37 | **266 / 0 / 0** | [sim] |
+| **Eight other windows** (158,994), chosen before anyone had looked at them | | | |
+| New orders lost | 54.4 % | **11.3 %** | [model] |
+| Best bid and ask right, prices | 54.3 % | **96.1 %** | before [model], after [sim] |
+| Orders on time, of 229 | 138 | **207**; 20 later, 2 never, 7 not asked for | before [model], after [sim] |
+| **Cost** | | | |
+| Area, one clock at 156.25 MHz: LUT / FF / block RAM (36 + 18 Kb) | 15,132 / 10,826 / 11 + 1 | 15,802 / 11,000 / **44** + 1 | [post-route] |
+| Slack at 156 / 200 / 222 / 250 MHz, one clock, default flow, ns | +0.769 / +0.248 / +0.131 / -0.164 | +0.334 / +0.051 / **-0.159** / **-0.687** (both missed) | [post-route] |
+
+**The table is still too small for the busiest funds.** The shape was chosen on the first eight windows, where it looks perfect. The others contain SPY, QQQ and similar funds with many more open orders. Without a limit
+the design would get 98.9 % of their best prices right and send all 229 orders on time [model]. The same 16,384 orders in sets of eight would lose 5.8 % instead of 11.3 % and send 220 on time [model], but that takes
+eight compares behind the block RAM, and the four of today are already the worst path. What remains on the first eight windows is the price window: without any limit on the table 89.2 % instead of 89.1 % [model].
+
+**It costs speed.** The new worst path at 200 MHz and above is the block RAM of a place, the compare of the key and the choice between four entries. 222 MHz was met before and is now missed. At 156.25 MHz, the clock of a
+64-bit 10G interface, timing is met.
+
+### Attempts to break it
+
+| Attack | Outcome |
+|---|---|
+| A set filled with four orders, a fifth, a place freed and used again, two orders with the same key, the same with replaces, every message right behind the other | right, against results written by hand (`test_set_of_four`, `make -C tests/l2 fixed`) |
+| 16 million messages as an exchange can send them, with references that crowd the sets | whatever the design holds, the exchange has (`make -C tests/l2 ghosts`) |
+| Every history of three messages about three orders in one set with one or two places left | no difference to the independent reference (`make -C tests/l2 search`) |
+| Every history of four messages about three such orders, and of three messages about four | no difference: 112,640,000 and 70,150,212 histories, repeated on the final RTL (`make -C tests/l2 moves`) |
+| Eight windows nobody had looked at | the table is too small there, see above |
+| All 128 counts of the first eight windows again with the Python model alone | all agree |
+| A second opinion: `agy`, an independent model, read RTL and Python model | it found no sequence of messages for which they differ. That is reading, not a proof |
+
+**Limits.** Block RAM is now 33 % of this part. The build with two clocks and the high-effort flow have not been repeated.
+
+## 4. No orders for a stock that does not trade (audit finding 9, halts, 2026-12-24)
+
+**The bug.** Nasdaq reports a trading halt with a Trading Action message (type `H`). The design skipped it, like every message that is not about an order. With the trigger one cent below the last best ask it bought in 7 of
+13 real halts. The exchange rejects such an order, and it had used up the trigger: of the 9 orders that were due when trading resumed only 4 left correctly [sim]. RTL, C++ and model shared the rule, so no comparison
+between them could show it.
+
+**The fix.** One bit per stock, set by an `H` message with state `T` (trading) and cleared by every other state. **While a stock does not trade, its trigger condition is false, whatever its book says.** The book goes on.
+Nothing leaves on the `T` message itself; the next change of the stock's book decides. The new input `cfg_trading` says which stocks trade after a reset; 0 means none before the feed says so. The whole rule is in
+[ITCH50.md](ITCH50.md#trading-halts).
+
+### Targets, set before the work
+
+| Target | Result |
+|---|---|
+| No order during the 13 real halts, in RTL, C++ port and model | **met** [sim]: 0, before 7 |
+| All 9 orders due afterwards leave on the right message at the right price | **met** [sim]: 9, before 4 |
+| 16 real windows and 60 synthetic sets, recorded before the change, come out the same | **met** [sim]: every line of all 152 runs |
+| Tick-to-trade stays at 4 cycles = 25.6 ns | **met** [sim] for a message alone in its packet; 5 cycles behind another one, as before |
+| At most 300 LUTs and 300 flops more, no block RAM, 156.25 MHz met | **met** [post-route]: +172, +143, 0; slack +0.212 ns. My estimate was 220 LUTs |
+| Every fault planted in the new logic is found | **met** [sim]: 28 of 28 |
+
+### Why a bit in the trigger condition
+
+| | Bit in the trigger condition (built) | One more reason in the risk gate | The host clears `cfg_en` |
+|---|---|---|---|
+| Orders during the halt | none | refused | none, once the host has reacted |
+| The order due after the halt | leaves | **lost**: a refused order uses up the trigger | leaves, once the host has reacted |
+| Other stocks | not affected | not affected | **all eight stop** |
+
+The bit needs neither forwarding nor an extra cycle. The name is compared in the second stage and the bit is written at the end of the third. The message right behind reads it in its own third stage, one cycle later, and
+the one in front has read it one cycle earlier. So every message meets the state that is right for its place in the feed.
+
+### What it costs
+
+| | Before | After | |
+|---|---|---|---|
+| Tick-to-trade, message alone in its packet | 4 cycles = 25.6 ns | the same | [sim] |
+| Area, one clock at 156.25 MHz: LUT / FF / block RAM (36 + 18 Kb) | 15,802 / 11,000 / 44 + 1 | 15,974 / 11,143 / 44 + 1 | [post-route] |
+| Slack at 156 / 200 / 222 / 250 MHz, one clock, default flow, ns | +0.334 / +0.051 / -0.159 / -0.687 | +0.212 / -0.036 (**missed**) / -0.257 (**missed**) / -0.759 (**missed**) | [post-route] |
+
+The placement noise is about ±0.5 ns, so the differences in slack say nothing about the fix. The worst path at 200 MHz and above is the one of fix 3, block RAM to the choice between four entries; the halt logic is not on it. **200 MHz is missed by 0.036 ns**, where fix 3 met it by 0.051 ns.
+
+### Attempts to break it
+
+| Attack | Outcome |
+|---|---|
+| A second opinion: `agy`, an independent model, read RTL and Python model | **it found a hole in the first version of this fix**, see below |
+| A reset of 1, 2 or 3 cycles that begins 0 to 5 cycles behind each of six kinds of message, with 1,024 sets; the same with 4,096 sets and 1 cycle | wrong before the correction, right since (`test_short_reset`) |
+| 288 resets of 1 to 3 cycles at random moments in running traffic of the whole design, each compared with a model that starts afresh | right (run once, not in the repository) |
+| The nine halted stocks from the first message of the day: 865,315 messages, `cfg_trading = 0`, the trigger at the price that the best ask crosses most often while the stock does not trade | 0 orders while a stock does not trade. Without the rule 13 [model] |
+| Every history of 4 cycles (1,843,968) and of 5 cycles (25,815,552) around the beginning and the end of a halt, from 48 states of the book, next to an independent reference | no difference: 4,959,761 orders sent and 3,602,006 held back in the longer ones, and the bit compared in every cycle |
+| A halt directly in front of and behind the message that fires, one message per cycle: 384 cases | right, against results written by hand |
+| All 256 state bytes, every single wrong bit in the name, other types and lengths | right |
+| The same over the wire, with one and two clocks, and with 4 stocks and 1,024 sets | right |
+| Every bit of the message flipped, in every byte lane | the three read the same bits: type, length, stock and state (22,202 runs) |
+| The real windows through a third-party 10GBASE-R MAC and PCS | all 500 orders of 16 windows valid and equal to the model's; digital wire to wire 80.10 ns in the median of every window |
+| 28 faults planted in the new logic, the original bug and the missing reset term among them | all 28 found |
+| All 611 planted faults of the whole design, on the final version | 608 caught, 3 change nothing (explained in `tb_itch/mutation_test.py`) |
+
+What they found:
+
+- **A hole in the fix itself.** The register that says "a Trading Action has just been compared" had no reset term. With a reset of exactly one cycle right behind such a message, its state was written after the reset, over
+  `cfg_trading`: the stock stayed halted, or traded, against the setting. Every test used four cycles, and from two on it was right. Corrected on 2026-12-25 with one more term in front of that register. The check inside the
+  simulation had the same hole, and it only noticed orders that should not leave; now it compares the state in every cycle. The same mistake was then looked for in the whole one-clock design, in a list of all registers
+  without a reset and in another review by `agy`: there is no other.
+- **4 of the 9 orders after a halt come too early to be of use.** The best ask they see was already sold in the reopening auction. The feed reports that sale 0.45 to 1.05 ms after the end of the halt, and the order
+  leaves up to 0.5 ms before the report. It should find nothing at that price, and it has used up the trigger.
+- With the trigger over all prices instead of the 64 of the window, only 3 of the 10 orders due after a halt leave: a stock that has just been halted often moves out of the window (finding 7).
+- One planted "fault" was none: the bit may be read one stage later, there is a cycle to spare. It was replaced by two that do harm.
+- **The 43 planted faults of the framer had had no valid verdict since fix 3.** In the shortened runs of the fault suites the framer without any fault failed one of its tests: `test_damaged_frames` asks for a damaged
+  packet above 700 bytes, and since the random traffic changed there was none by chance. `tb_itch/mutation_test.py` calls such a run invalid, but nobody had started it since. One damaged copy of the longest packet is
+  now always sent, and the 43 have run again: 42 caught, 1 changes nothing.
+- One of the two faults that the check inside the simulation has to report by itself was planted where it could not: the bench of the book compares the state too, and stops one cycle before the check speaks. In the
+  suite of the whole pipeline (`inv-pipe`), where nothing else looks at that signal in every cycle, the check reports it.
+- `make -C tests/moonshot microprice` had been failing since fix 2: it compares with a recorded count that depends on what the book holds. It is not part of `scripts/regress.sh`, so nobody noticed. The count is corrected.
+
+### Tests that keep it fixed
+
+`test_trading_halt`, `test_trading_action_fields`, `test_halts_random`, `test_short_reset` (book), `test_halt_on_the_wire`, `test_random_halts` (pipeline), the faults in the suite `halt` of `tb_itch/mutation_test.py`,
+`make -C tests/shared small halts`, `make -C tests/l2 fixed search`, `make -C baseline itch-check`. Each of the tests was also run with the rule taken out again (in the RTL, for the last one in the C++ port), and `test_short_reset` without the reset
+term: all of them fail.
+
+### Limits
+
+- A halt message that is lost, in a gap or in a full queue, is not noticed. The state stays wrong until the next one for the stock; `cnt_gap` or `cnt_ovf` shows that something is missing.
+- An order that is already in the order queue when the halt comes still leaves.
+- Halts of a single market (type `h`) and the phases of the day are not handled: before 9:30 and after 16:00 a stock counts as trading.
+- `cfg_trading` must be connected. Left open it is 0 after synthesis, and a stock sends nothing before its first Trading Action.
+- The build with two clocks and the high-effort flow have not been repeated.

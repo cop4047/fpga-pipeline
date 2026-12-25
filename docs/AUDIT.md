@@ -11,9 +11,9 @@ fixed, so that the marker gets removed.
 | 4 | Orders vanish when the MAC is not ready | documented requirement, but the loss is silent | `make -C tests/moonshot direct` |
 | 5 | *Fixed in 958001a.* The README contradicted its own table on 222 MHz | | |
 | 6 | The planned Alveo U50 is discontinued | plan | [AMD XCN26004](https://docs.amd.com/v/u/en-US/XCN26004) |
-| 7 | The L2 book keeps levels that the exchange has removed and never sees some that it has | on real messages 83 of the 266 orders due never leave and 45 leave late; 31 of the 214 sent are surplus or above the best ask | `make -C tests/l2 limits`, `make -C tests/l2 real` |
-| 8 | One packet with too high a sequence number silences the design | nothing gets through until the feed reaches that number or a reset | `make -C tests/shared small` (xfail) |
-| 9 | Trading halts are ignored | orders for a stock that does not trade; the one due after the halt is missing | `make -C tests/shared small` (xfail), `make -C tests/shared halts` |
+| 7 | *Two of its three causes fixed on 2026-12-24, see [FIXES.md](FIXES.md), 2 and 3.* The L2 book never sees some levels that the exchange has: those outside the 64 prices, and the fifth order of a set of the order table | best prices wrong after 10.9 % of the real messages, but all 266 orders due leave on time; in eight other windows with the busiest funds 22 of 229 leave late or never | `make -C tests/l2 limits`, `make -C tests/l2 real` |
+| 8 | One packet with too high a sequence number silences the design. Since the fix of 3 only an intact one: the number of a damaged packet is not used | nothing gets through until the feed reaches that number or a reset | `make -C tests/shared small` (xfail) |
+| 9 | *Fixed on 2026-12-24, see [FIXES.md](FIXES.md), 4.* Trading halts were ignored | | `make -C tests/shared small halts` now guards it |
 
 **1. Target part.** All post-route results are for `xc7k70tfbg676-2`. In the FBG676 package a -2 Kintex-7 transceiver reaches 6.6 Gb/s; 10GBASE-R needs 10.3125 (AMD DS182 v2.16, table 56, read in a
 [mirror copy](https://yibeiic-shop.oss-cn-hangzhou.aliyuncs.com/media/store/1/file/20250403/1743664873861207.pdf)). The same table allows 10.3125 Gb/s in the FBG484 package, in which the data sheet also
@@ -27,7 +27,7 @@ before the verdict existed. Since the fix every message waits for the verdict: 2
 They leave with a *valid* checksum and pieces of the IP header as destination address: nobody receives them, while the design counts them as sent and adds them to the exposure. A 64-beat FIFO that is bypassed while
 empty cures it without an extra cycle (`tb_txfifo` in `tests/moonshot/w2w_top.sv`).
 
-**7. The L2 book on real messages.** The three causes and the 27.6 % are in [OVERNIGHT_SUMMARY.md](OVERNIGHT_SUMMARY.md): ghost orders, collisions, the price window. New is what they do to sizes, depth and orders.
+**7. The L2 book on real messages**, as the audit found it. The three causes and the 27.6 % are in [OVERNIGHT_SUMMARY.md](OVERNIGHT_SUMMARY.md): ghost orders, collisions, the price window. New is what they do to sizes, depth and orders.
 On the same eight windows, after each of the 150,258 messages that change the exchange's book of a watched stock, the RTL's book against one without limits [simulation, every count repeated with the Python model
 (`make -C tests/l2 recount`); packets rebuilt, prices shifted]:
 
@@ -43,24 +43,28 @@ On the same eight windows, after each of the 150,258 messages that change the ex
 - The microprice needs both best prices *and* sizes, so its inputs would be right after 11.6 % of the messages.
 - `limits` shows four small cases: after one replace out of the window an empty level stays the best ask, and two later offers under the threshold bring no order; with the microprice on, the design buys
   where nothing is for sale; a collision hides the best offer even when it is the last one left; an order that a replace moves into the window is not seen.
+- **Since fixes 2 and 3** there is no ghost order left, the best bid and ask are right after 89.1 % of these messages (with sizes 86.1 %), and all 266 orders leave on time [simulation]. **Open:** the price window, which causes nearly
+  all of the other 10.9 %, and the size of the table. In eight other windows, with SPY, QQQ and similar funds, 11.3 % of the new orders find no place [model]; the best prices are right after 96.1 %, and of 229 orders 207 leave
+  on time, 20 later and 2 never [simulation].
 
 **8. Sequence number.** The framer takes any number above the expected one for the new truth. One flipped bit in a packet's number is enough, in data or in a heartbeat: in the test 2 becomes 2 + 2^40, and five
 intact packets after it are thrown away as duplicates, together with the order that was due [simulation; RTL, C++ and model agree]. It lasts until the feed reaches the wrong
-number, which for the upper bits is never. Then only a reset helps, and it empties the book. From outside, `cnt_dup` counts up while `cnt_msg` stands still. The checksum would give the packet away, but its
-verdict has no input (finding 3).
+number, which for the upper bits is never. Then only a reset helps, and it empties the book. From outside, `cnt_dup` counts up while `cnt_msg` stands still.
+Since the fix of finding 3 a packet that was damaged on the way no longer does this, because the checksum gives it away. What is left is an intact packet that was sent with a wrong number.
 
-**9. Halts.** Trading Action messages are skipped like every other type without an order. In 7 of 13 real halts and pauses an order left for a stock that was not trading, with the trigger one cent below the last
+**9. Halts**, as the audit found it. Trading Action messages were skipped like every other type without an order. In 7 of 13 real halts and pauses an order left for a stock that was not trading, with the trigger one cent below the last
 best ask [simulation of the real messages]. OUCH 4.2 rejects such orders (page 14, reason `H`). The order also uses up the trigger: when trading resumes with an even cheaper offer, none leaves. The microprice
 condition does not protect.
 
-Both are errors that RTL, C++ and model share, so no comparison between them can show them. The whole list is in [SHARED.md](research/SHARED.md).
+Findings 8 and 9 were errors that RTL, C++ and model shared, so no comparison between them could show them. The whole list is in [SHARED.md](research/SHARED.md).
 
 ## Checked without a finding
 
-- **What the three implementations share** (backlog A2): 22 assumptions in [SHARED.md](research/SHARED.md), each with a test where one is possible. They read exactly the same input bits (20,683 runs with one bit
-  flipped, `make -C tests/shared map`; 6 of 6 planted faults found). Message lengths, time order, unique references and share counts hold on all 99.2 million messages of the real file.
+- **What the three implementations share** (backlog A2): 22 assumptions in [SHARED.md](research/SHARED.md), each with a test where one is possible. They read exactly the same input bits (22,202 runs with one bit
+  flipped, `make -C tests/shared map`; 8 of 8 planted faults found). Message lengths, time order, unique references and share counts hold on all 99.2 million messages of the real file.
 - **No orders while the own book is locked or crossed** looks like a cheap safeguard, since that is its state after 54.0 % of the messages for watched stocks. On the eight windows it would do harm: 106 instead of
-  138 orders on time, and 26 with nothing for sale (`make -C tests/shared windows`).
+  138 orders on time, and 26 with nothing for sale (`make -C tests/shared windows`). That was with the order table of the audit. Since fixes 2 and 3 the own book is never locked or crossed in 16 windows, so the condition
+  would cost nothing there, and it would stop four useless orders after trading halts ([FIXES.md](FIXES.md), 4).
 - **Hardcoded paths to the original repository**, in all tracked files: no script uses one. `syn/build.tcl:4` names the author's folder in a comment, `syn/run_sweep_par.bat:7` the Vivado installation. The reports in
   `syn/runs` contain old absolute paths.
 - **Recovery of the L2 book from more than four levels** (backlog A1): right within the design's limits. `make -C tests/l2 search` compares the stored book after every message (occupied levels with shares and order
@@ -72,6 +76,8 @@ Both are errors that RTL, C++ and model share, so no comparison between them can
 
   In 66 million cases a level had to come up from behind the fourth. The assertions in the RTL are compiled out, so the comparison has to notice a fault by itself: it finds 162 of 165 planted ones (`make mutants`). Of the
   other three one changes nothing and two concern the risk limits, which are open here. This is simulation, not a proof.
+  Repeated on 2026-12-25 with today's order table and halt rule: again no difference, now with 16,384 orders on one level and with every history of 4 cycles around a halt (1.8 million). It finds 216 of 221
+  planted faults; of the other five two concern the risk limits, and three need a second reset or two equal stock names, which do not occur here (`tb_itch/test_book.py` finds those).
 - **Trigger switched on over a filled book**: RTL and model agree, but no document says so: nothing is sent at once. The order leaves on the stock's next accepted message, whatever that is, for instance a
   buy order, at the best ask of that moment [simulation, `make -C tests/moonshot enable`].
 - **Orders on the wire**: 10,216 orders from damaged and dependent traffic at line rate and 214 from real messages all left as valid 10GBASE-R frames equal to the golden model's [simulation, `tests/moonshot`].

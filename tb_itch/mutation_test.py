@@ -756,7 +756,6 @@ INV_BOOK_MUTANTS = [
     (BOOK, "cnt_upd.one = sub ? (c.n == OC_W'(2)) :", "cnt_upd.one = sub ? (c.n == OC_W'(3)) :", "single-order flag set one order early", "order count"),
     (BOOK, "&& !n_shs_z && !e_occ;", "&& !n_shs_z;", "refused duplicate applied", "what is done and what is reported disagree"),
     (BOOK, "w_on      <= en_q && trading[a_sym];", "w_on      <= en_q;", "orders in spite of a halt", "an order for a stock that does not trade"),
-    (BOOK, TA_SET, "else if (ta_v) trading[i] <= ta_t;", "a halt of one stock stops all of them", "the trading state is not what the last Trading Action said"),
     (BOOK, "a_way <= a_ok ? free_way(u1) : free_way(u0);", "a_way <= free_way(u0);", "two new orders in one place", "a new order on top of another one"),
     (BOOK, "occ_0 = o_old.vld || (&u0);", "occ_0 = (&u0);", "two orders with one key", "a new order on top of another one, or next to one with its key"),
     (BOOK, "(f_l ? l_way : m_way)", "m_way", "an order that has just come is changed in another place", "the order that changes is not in the place that is written"),
@@ -765,6 +764,8 @@ INV_PIPE_MUTANTS = [
     (BOOK, "assign in_ready = !init_busy && !dx_first;", "assign in_ready = !init_busy && !dx_first && !dx_v && !a_v && !w_v;", "book takes 4 cycles per message",
      "message FIFO overflow on one clock"),
     (FRAME, "m_abort  <= s_tuser;", "m_abort  <= 1'b1;", "every frame good and damaged at once", "mdp_pkt_fifo: packet both good and damaged"),
+    # not in INV_BOOK: the bench of the book compares the state itself, one cycle before the assertion could speak
+    (BOOK, TA_SET, "else if (ta_v) trading[i] <= ta_t;", "a halt of one stock stops all of them", "the trading state is not what the last Trading Action said"),
 ]
 
 INV_CDC_MUTANTS = [

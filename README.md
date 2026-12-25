@@ -1,15 +1,15 @@
 # mdpipe: Nasdaq ITCH 5.0 in, OUCH 4.2 order out, in 4 clock cycles
 
 A SystemVerilog pipeline for 10 Gb/s market data. It reads Nasdaq **ITCH 5.0 over MoldUDP64** from a 64-bit AXI-Stream, keeps a price-level
-order book in hardware (8 symbols, 4,096 orders), decides on price and size-weighted microprice, passes the order through a pre-trade risk gate, and sends a
+order book in hardware (8 symbols, 16,384 orders), decides on price and size-weighted microprice, passes the order through a pre-trade risk gate, and sends a
 Nasdaq **OUCH 4.2** Enter Order. The first beat of the order leaves **4 cycles (25.6 ns at 156.25 MHz)** after the last byte of the message that caused it, if that message is alone in its packet.
 Otherwise it waits for the end of the packet, because the checksum that proves the packet intact comes last: up to about 1.2 us.
 
 **What this is not:**
 
 - **Not measured on hardware.** Latency comes from RTL simulation; timing and area from Vivado, out-of-context. MAC, PCS and PHY are not included.
-- **Not a usable trading book yet.** On 4.8 million replayed messages of a real Nasdaq file its best bid and ask were the *true* ones after only **27.6 %** of the messages
-  for watched stocks. RTL, C++ and Python agree bit for bit; the rules they share are wrong for the real feed. The two causes are known, see [Limitations](#limitations).
+- **Not a complete trading book.** On 4.8 million replayed messages of a real Nasdaq file its best bid and ask are the *true* ones after **89.1 %** of the messages for watched
+  stocks [simulation]. It was 27.6 % until two rules that RTL, C++ and Python shared were corrected on 2026-12-24 ([FIXES.md](docs/FIXES.md)). What is missing: see [Limitations](#limitations).
 
 ## Architecture
 
@@ -37,6 +37,7 @@ Otherwise it waits for the end of the packet, because the checksum that proves t
 | Only the end of a packet shows whether it is damaged | its messages wait for the MAC's verdict; a damaged packet changes nothing but a counter ([why, and at what price](docs/FIXES.md)) |
 | Block RAM reads take a cycle, messages depend on the one in front | results forwarded over 1, 2 and 3 messages; nothing stalls, one message per cycle |
 | A microprice needs a division | cross-multiplied and compared exactly, no divider and no DSP |
+| A stock can be halted | the feed says so; one bit per stock makes its trigger condition false, so no order leaves until it trades again |
 | Removing the best level needs a search | the four best levels per side are cached; the search runs behind the decision |
 | The order frame needs the order | its first 42 bytes do not: the frame starts on the decision, and nothing is sent on speculation or aborted |
 | Orders can be decided faster than they can be sent | 128-place queue, sized from the densest traffic the wire can carry |
@@ -66,22 +67,22 @@ This block is generated from the raw Vivado reports, the simulation results and 
 | Vivado 2026.1, post-route, out-of-context, xc7k70tfbg676-2 | Run | WNS (ns) | Failing endpoints | LUT | FF | RAMB36 + 18 | DSP |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | One clock, 250 MHz, high-effort flow (*older RTL*) | 25 | **+0.070** | 0 of 41,532 | 15,229 (37.1 %) | 10,686 | 11 + 1 | 0 |
-| One clock, 156.25 MHz, default flow | 30 | +0.754 | 0 of 44,491 | 15,110 (36.9 %) | 10,828 | 11 + 1 | 0 |
-| The same, 200 MHz | 30 | +0.294 |  |  |  |  |  |
-| The same, 222 MHz | 30 | +0.128 |  |  |  |  |  |
-| The same, 250 MHz | 30 | -0.281 (**missed**) |  |  |  |  |  |
+| One clock, 156.25 MHz, default flow | 33 | +0.212 | 0 of 47,600 | 15,974 (39.0 %) | 11,143 | 44 + 1 | 0 |
+| The same, 200 MHz | 33 | -0.036 (**missed**) |  |  |  |  |  |
+| The same, 222 MHz | 33 | -0.257 (**missed**) |  |  |  |  |  |
+| The same, 250 MHz | 33 | -0.759 (**missed**) |  |  |  |  |  |
 | Two clocks, 156.25 / 250 MHz, default flow (*older RTL*) | 26 | +0.027 / -0.097 (**missed**) | 27 of 44,637 | 14,670 (35.8 %) | 10,462 | 11 + 1 | 0 |
 | Two clocks, 156.25 / 250 MHz, run 26 and post-route passes (*older RTL*) | 29 | +0.027 / **+0.001** | 0 of 44,637 | 14,671 (35.8 %) | 10,462 | 11 + 1 | 0 |
 
 `report_cdc` on run 29: no Critical and no Warning left, 1,015 endpoints waived, each waiver tied to evidence in the netlist.
 
-*Older RTL*: RTL of 2026-12-23, before damaged frames were held back (see docs/FIXES.md); these builds have not been repeated since.
+*Older RTL*: RTL of 2026-12-23, before the four fixes in docs/FIXES.md; these builds have not been repeated since.
 
 | Verification | Result |
 | --- | --- |
-| Tests, all passed | pipeline, one clock 32; pipeline, two clocks 32; pipeline, 4 symbols and 1,024 orders 32; book 7; book, 4 symbols and 1,024 orders 7; framer 11; histogram 2; RTC 5; async FIFO 5; one-clock FIFO 1; hold FIFO 2; ITCH-lite 10; replay tools 19 |
-| Injected faults, 537 of 541 caught, 4 equivalent | book and risk gate 150/150; forwarding and cached levels 155/156 (1 equivalent); OUCH transmitter and order queue 40/40; framer 37/38 (1 equivalent); damaged frames and hold FIFO 35/35; table sizes 13/13; histogram 30/31 (1 equivalent); timestamps, clock, CDC 48/49 (1 equivalent); assertions in the RTL 29/29 |
-| Replay, bit-exact in RTL and C++ | 68 of 68 sets (real Nasdaq windows and synthetic bursts) |
+| Tests, all passed | pipeline, one clock 35; pipeline, two clocks 35; pipeline, 4 symbols and 4,096 orders 35; book 13; book, 4 symbols and 4,096 orders 13; framer 11; histogram 2; RTC 5; async FIFO 5; one-clock FIFO 1; hold FIFO 2; ITCH-lite 10; replay tools 23 |
+| Injected faults, 608 of 611 caught, 3 equivalent | book and risk gate 154/154; trading halts 28/28; forwarding and cached levels 186/186; OUCH transmitter and order queue 40/40; framer 37/38 (1 equivalent); damaged frames and hold FIFO 35/35; table sizes 15/15; histogram 30/31 (1 equivalent); timestamps, clock, CDC 48/49 (1 equivalent); assertions in the RTL 35/35 |
+| Replay, bit-exact in RTL and C++ | 76 of 76 sets (real Nasdaq windows and synthetic bursts) |
 | Verilator `-Wall` | clean, one and two clocks |
 <!-- evidence:end -->
 
@@ -91,7 +92,7 @@ How to read it:
   microprice signal and all risk limits on. An order caused by a replace takes 1 cycle more.
 - **Alone in its packet is the best case.** Any other message waits for the end of the packet and for the messages in front of it. The bursts of full packets show the worst case, the real messages below the usual one.
 - **250 MHz has no reserve.** Placement noise is about ±0.5 ns. The +0.070 ns needs the RTL *and* the high-effort flow, and the +0.001 ns with two clocks is the best of several builds; the others miss.
-  Both numbers are of the RTL before damaged frames were held back. Today's RTL has only been built with the default flow, which misses 250 MHz by 0.281 ns.
+  Both numbers are of an older RTL. Today's RTL has only been built with the default flow: it meets 156.25 MHz with +0.212 ns and misses 200, 222 and 250 MHz by 0.036, 0.257 and 0.759 ns.
 - **250 MHz does not make the 25.6 ns shorter.** A 64-bit 10G interface runs at 156.25 MHz. A separate, faster book clock makes the design *slower*, because of the two crossings.
 - **0 lost orders holds for bursts of up to 213** (212 with two clocks), not without end. And not lost is not fast: the last order of that burst is microseconds old.
 - There is a build script for the Alveo U50 at 322 MHz, but the part is not installed here: **no U50 result**.
@@ -108,19 +109,19 @@ Eight windows of 600,000 messages (28 November 2025; four time windows with two 
 | Book update, RTL [simulation] | 61,260 | **25.6** | 429 | 1,165 |
 
 **Both p99 are mostly the wait for the end of the packet.** In the RTL it hits 4 of the 214 orders, all in the windows that start at the 09:30 open, when packets are full. Until 2026-12-24 the RTL did not wait: its p99 and
-maximum were 32.0 ns, and a damaged packet could send a wrong order. The C++ maximum describes an untuned laptop under WSL2, not software as such, and NIC, PCIe and kernel are left out in its favour.
+maximum were 32.0 ns, and a damaged packet could send a wrong order. **These rows are of the design before its book rules were corrected** ([FIXES.md](docs/FIXES.md), 2 to 4). Today's design sends 266 orders in the same windows [simulation]: p50 25.6, p99 1,101, maximum 1,107 ns. The C++ maximum describes an untuned laptop under WSL2, not software as such, and NIC, PCIe and kernel are left out in its favour.
 Method, p99.9 and the synthetic bursts: [docs/OVERNIGHT_SUMMARY.md](docs/OVERNIGHT_SUMMARY.md).
 
 ## Limitations
 
-1. **The book is wrong on the real feed most of the time.** A replace that cannot be stored leaves the old order in the book for good, and 28.5 % of the Adds for watched stocks collide in the
-   direct-mapped order table. In the model, a corrected replace rule and 65,536 slots give 88.5 %, and 98.9 % for stocks that stay inside the price window. The RTL cost of that is not known.
+1. **The book is not complete on the real feed.** Its best prices are wrong after 10.9 % of the messages above, almost always because of point 2. And the order table is too small for the busiest funds: in eight
+   other windows, with SPY, QQQ and the like, 11.3 % of the new orders found no place [model], and 22 of the 229 orders due left late or never [simulation].
 2. **One price window** of 64 ticks from one base price for all 8 symbols. For the replay each stock's prices were shifted into it.
 3. **No session.** OUCH goes out as a bare UDP payload: no SoupBinTCP or UFO, no login, and answers from the exchange are not read. So exposure counts shares sent, not positions.
 4. **The MAC must report damaged frames** on `s_tuser` together with the last beat, and `s_tuser` must be connected.
 5. **No back-pressure.** Overflow is counted, not prevented. Queued frames leave faster than a 10 Gb/s wire takes them, so the MAC has to buffer about 19 bytes per queued frame.
-6. **Sequence gaps** are detected, not repaired.
-7. **Verification is against models written for this project**, plus replay. A shared misreading of the specification would pass, and point 1 is an example of one.
+6. **Sequence gaps** are detected, not repaired; a lost message about a trading halt is not noticed. And one intact packet with a far too high sequence number silences the design ([AUDIT.md](docs/AUDIT.md), finding 8).
+7. **Verification is against models written for this project**, plus replay. A shared misreading of the specification would pass. Three did, and they were only found with real messages and by an audit ([FIXES.md](docs/FIXES.md), 2 to 4).
 8. **Out-of-context timing**: no pins, no MAC, no clock skew estimate. With two clocks, configuration and counters cross without synchronisers and must be constrained by whoever connects them.
 
 ## Build and test
@@ -175,11 +176,11 @@ formal/     SAT proof of the arithmetic rewrites in the ITCH-lite book
 | [TIMING_LOG.md](docs/TIMING_LOG.md) | every Vivado run, with its limiting path |
 | [LATENCY_REPORT.md](docs/LATENCY_REPORT.md) | latency percentiles under line-rate bursts |
 | [BREAKTHROUGH_LOG.md](docs/BREAKTHROUGH_LOG.md) | lab notebook: target, obstacle, solution, evidence and limits of each step |
-| [AUDIT.md](docs/AUDIT.md), [FIXES.md](docs/FIXES.md) | bugs found by an audit, which of them are still open, and what fixing one of them cost |
+| [AUDIT.md](docs/AUDIT.md), [FIXES.md](docs/FIXES.md) | bugs found by an audit, which of them are still open, and what fixing the others cost |
 
 ## Next steps
 
-1. **Fix the book rules**: a replace that cannot be stored becomes a delete; a larger or two-way order table; then a base price per symbol.
+1. **The open audit finding 8**: one intact packet with a far too high sequence number silences the design. Then the book: a base price per symbol, and no order while its own best prices are crossed, as after a halt.
 2. **Hardware**: a 10G MAC and a board with 10G transceivers, then latency measured with the on-chip clock.
 3. **Timing reserve** in the refill of the fourth-best level, which limits the two-clock build; a U50 run.
 

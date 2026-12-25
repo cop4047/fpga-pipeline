@@ -132,6 +132,7 @@ kill would still leave.
 The equality does not hold right after the trigger is enabled, or the threshold raised, over a book that already has a low sell order: the bit is out of date until the stock's next
 message. The book then orders on that message, whatever it is; the shortcut missed one order and put a wrong price on another [simulation, `make enable`]. Only that first message is
 affected [model, exhaustive for a small market], so one more bit per stock that leaves it to the book would cure this. Not built.
+**Trading halts need the same.** The design honours them since 2026-12-24 ([FIXES.md](../FIXES.md), 4), the shortcut does not know them: it would order during a halt and be out of date on the first message after it.
 
 **Change 4.** The first 62 bytes of the order frame are known before the message arrives (the token is a counter), so the decision may come up to 56 ns after the preamble starts.
 The saving is for a start one cycle after the beat with byte 19 or byte 2. It contains that of change 1, because the frame no longer waits for the book. Counted on real messages [model]:
@@ -202,4 +203,4 @@ make aborts; make rates ITCH=<file>          # section 5, change 4
 ## 10. Not shown
 
 No hardware, no UltraScale+ timing, and no synthesis of `fast_trigger.sv`. The real messages are 8 windows of one day (28 November 2025), and their packets are rebuilt from timestamps. In those
-windows the book itself is often wrong (README), so they test latency and agreement, not trading.
+windows the book itself is not always right (README), so they test latency and agreement, not trading.
