@@ -13,7 +13,7 @@
 #   make itch-hist      latency histogram alone  ~30 s
 #   make itch-lint      Verilator -Wall lint of the whole ITCH design
 #   make itch-mutation  inject bugs into the framer, check the TB catches them
-#   make itch-book-mutation  same for the book and its forwarding paths (book tests, then pipeline tests), 16 at a time
+#   make itch-book-mutation  same for the book, its forwarding paths and trading halts (book tests, then pipeline tests), 16 at a time
 #   make itch-size-mutation  table sizes and widths, and the latency histogram
 #   make itch-inv-mutation   faults that the assertions in the RTL (FIFOs, occupancy) must report themselves  ~3 min
 #   make itch-hold-mutation  damaged frames: the hold FIFO, and the way from the MAC's verdict to the book
@@ -120,6 +120,7 @@ itch-mutation:
 itch-book-mutation:
 	python3 tb_itch/mutation_test.py --suite book -j 16
 	python3 tb_itch/mutation_test.py --suite hazard -j 16
+	python3 tb_itch/mutation_test.py --suite halt -j 16
 
 REPLAY       ?= replay/gen
 REPLAY_BUILD ?= tb_itch/sim_build_replay

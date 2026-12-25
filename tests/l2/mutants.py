@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Does l2.cpp notice a wrong book on its own?
 
-One fault at a time in a temporary copy of rtl/mdp_itch_book.sv: the `hazard` suite of tb_itch/mutation_test.py (forwarding, cached levels, counts)
-and some in the search for the fifth level.  The assertions inside the RTL are compiled out, so only the comparison with the outside book can find it.
+One fault at a time in a temporary copy of rtl/mdp_itch_book.sv: the `hazard` suite of tb_itch/mutation_test.py (forwarding, cached levels, counts), its
+`halt` suite (trading halts) and some in the search for the fifth level.  The assertions inside the RTL are compiled out, so only the comparison with the outside book can find it.
 
   python3 mutants.py [-j N] [-k text]        after `make build/l2`; exit code 0 only if every fault is found, or is listed in NOT_VISIBLE
 
@@ -38,23 +38,26 @@ OWN = [
 
 # label -> why this harness cannot see it
 LIMITS_OPEN = "every risk limit is open here; tb_itch/test_book.py tests them"
+ONE_RESET = "every run here has one reset and eight different names; tb_itch/test_book.py tests the rest"
 NOT_VISIBLE = {
+    "halt: the last message counts again after a reset": ONE_RESET,
+    "halt: only the first of two places with the same name": ONE_RESET,
     "risk: sent orders not added to the exposure": LIMITS_OPEN,
     "risk: exposure test one order late": LIMITS_OPEN,
 }
 
 # The first run that fails decides.  QUICK finds nearly all and is built without optimisation, which takes a third of the time; the rest is for what it misses.
-QUICK = [("deep", "1", "60000"), ("deep", "2", "60000")]
+QUICK = [("deep", "1", "60000"), ("deep", "2", "60000"), ("halts", "3", "1")]
 REST = [("deep", "3", "400000"), ("deep", "4", "400000"), ("nearest", "ask", "1"), ("nearest", "bid", "2"), ("stack", "ask"), ("stack", "bid"),
         ("walk", "ask", "1", "3", "1"), ("walk", "bid", "1", "3", "2"), ("fives", "ask", "0", "48"), ("fives", "bid", "0", "48")]
 
 
-def hazard_suite():
+def book_suites():
     spec = importlib.util.spec_from_file_location("mutation_test", os.path.join(ROOT, "tb_itch", "mutation_test.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     assert all(m[0] == "mdp_itch_book.sv" for m in mod.HAZARD_MUTANTS)
-    return [(m[1], m[2], m[3]) for m in mod.HAZARD_MUTANTS]
+    return [(m[1], m[2], m[3]) for m in mod.HAZARD_MUTANTS + [m for m in mod.HALT_MUTANTS if m[0] == "mdp_itch_book.sv"]]
 
 
 def one(common, label, text):
@@ -90,13 +93,16 @@ def main():
     a = ap.parse_args()
     src = open(BOOK, encoding="utf-8").read()
     jobs = [("unchanged design", src)]
-    for old, new, label in hazard_suite() + OWN:
+    for old, new, label in book_suites() + OWN:
         if a.k not in label:
             continue
-        if src.count(old) != 1:
-            print(f"[ERROR] {label}: pattern found {src.count(old)} times")
-            return 2
-        jobs.append((label, src.replace(old, new)))
+        text = src
+        for x, y in old if isinstance(old, list) else [(old, new)]:
+            if text.count(x) != 1:
+                print(f"[ERROR] {label}: pattern found {text.count(x)} times: {x[:60]}")
+                return 2
+            text = text.replace(x, y)
+        jobs.append((label, text))
     found, unseen, errors = collections.Counter(), [], 0
     with tempfile.TemporaryDirectory(prefix="l2common_") as common, ThreadPoolExecutor(max_workers=a.j) as pool:
         for f in COMMON:

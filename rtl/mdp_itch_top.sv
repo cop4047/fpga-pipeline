@@ -52,6 +52,9 @@ module mdp_itch_top #(
     input  logic [31:0] cfg_buy_px,
     input  logic [31:0] cfg_qty,
     input  logic        cfg_en,
+    // Does stock i trade when the reset ends?  0: no order before a Trading Action message in the feed says so, which is right for a start before the
+    // first message of the day.  1 only for a stock whose state the host knows from elsewhere, for instance from a snapshot.
+    input  logic [(1<<SYM_W)-1:0] cfg_trading,
     input  logic        cfg_sig_en,     // microprice signal and risk limits: see mdp_itch_book
     input  logic [3:0]  cfg_sig_edge,
     input  logic [31:0] cfg_max_qty,
@@ -108,6 +111,7 @@ module mdp_itch_top #(
     output logic        tap_rej_valid,  // order refused by the risk gate
     output logic [15:0] tap_rej_sym,
     output logic [3:0]  tap_rej_reason, // bit 0 size, 1 collar, 2 exposure, 3 kill
+    output logic [(1<<SYM_W)-1:0] tap_trading,    // stock i trades: no order leaves for the others (halted, paused, quotation only)
     // hardware latency measurement (network domain; units of 2^-(TS_W-32) ns)
     output logic        lat_valid,      // one pulse per order
     output logic [TS_W-1:0] lat_value,
@@ -263,11 +267,11 @@ module mdp_itch_top #(
         .in_ts(book_word[MW-1:304]),
         .in_ready(book_in_ready), .ready(o_ready), .busy(book_busy),
         .cfg_base_px(cfg_base_px), .cfg_buy_px(cfg_buy_px),
-        .cfg_qty(cfg_qty), .cfg_en(cfg_en), .cfg_watch(cfg_watch),
+        .cfg_qty(cfg_qty), .cfg_en(cfg_en), .cfg_trading(cfg_trading), .cfg_watch(cfg_watch),
         .cfg_sig_en(cfg_sig_en), .cfg_sig_edge(cfg_sig_edge),
         .cfg_max_qty(max_qty_q), .cfg_max_exp(cfg_max_exp), .cfg_col_lo(cfg_col_lo), .cfg_col_hi(col_hi_q),
         .kill(kill_c), .exp_clr(clr_c),
-        .rej_valid(tap_rej_valid), .rej_sym(tap_rej_sym), .rej_reason(tap_rej_reason),
+        .rej_valid(tap_rej_valid), .rej_sym(tap_rej_sym), .rej_reason(tap_rej_reason), .trading(tap_trading),
         .fire_px(fire_px), .fire_sig(fire_sig), .fire_neg(fire_neg),
         .ord_valid(ord_valid), .ord_sym(ord_sym), .ord_lvl(ord_lvl), .ord_qty(ord_qty), .ord_ts(ord_ts),
         .drop_valid(tap_drop_valid), .drop_reason(tap_drop_reason), .ign_valid(ign_valid),

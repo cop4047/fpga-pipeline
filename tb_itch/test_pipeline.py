@@ -90,6 +90,7 @@ class Env:
         d.cfg_buy_px.value = c.buy_px
         d.cfg_qty.value = c.qty
         d.cfg_en.value = c.en
+        d.cfg_trading.value = c.trading
         d.risk_exp_clr.value = 0
         self.apply_risk()
         d.cfg_dst_mac.value = c.dst_mac
@@ -352,6 +353,7 @@ class Env:
         for i, (a, b) in enumerate(zip(self.orders, m.orders_tx)):
             assert a == b, f"order #{i} bytes differ:\n rtl  ={a.hex()}\n model={b.hex()}"
         assert self.rejects == m.rejects, f"risk rejects (sym, mask): rtl={self.rejects} model={m.rejects}"
+        assert int(d.tap_trading.value) == test_book.trading_bits(m), f"stocks that trade: rtl={int(d.tap_trading.value):02x} model={m.trading}"
         s = m.st
         want = dict(cnt_rej=len(m.rejects), cnt_kill=0, cnt_frm_good=s["frm_good"], cnt_frm_bad=s["frm_bad"], cnt_hb=s["heartbeats"],
                     cnt_eos=s["eos"], cnt_gap=s["gaps"], cnt_dup=s["dups"], cnt_trunc=s["trunc"],
@@ -1333,6 +1335,62 @@ async def test_kill_pulse(dut):
         await env.send_frame(I.build_frame([add(4000, I.SIDE_S, 1000, 0, 21, cfg), add(4001, I.SIDE_B, 2000, 0, 20, cfg)], cfg, seq + 2))   # off, on
         await env.drain()
         assert len(env.orders) == sent + 1, "a new trigger must fire after the kill"
+
+
+@cocotb.test()
+async def test_halt_on_the_wire(dut):
+    """Trading Actions through the whole design (docs/AUDIT.md, finding 9), expected results by hand: in the same packet as the order they stop, in a packet
+    that arrives damaged, in a late second copy, and before and after a reset."""
+    env = Env(dut)
+    cfg, S, B = env.cfg, I.SIDE_S, I.SIDE_B             # buy threshold = level 25
+    act = lambda state, sym=1: I.pack_trading_action(cfg.watch[sym], state, b"LUDP")
+
+    async def case(what, start, sends, orders, trading):
+        """sends: (messages, first sequence number, damaged)"""
+        cfg.trading = start
+        await env.start(cfg)
+        for msgs, seq, bad in sends:
+            await env.send_frame(I.build_frame(msgs, cfg, seq), bad=bad)
+        await env.drain()
+        env.check()
+        got = [(cfg.watch.index(o[62:70]), (I.be(o[70:74]) - cfg.base_px) // cfg.tick) for o in env.orders]
+        assert got == orders and int(dut.tap_trading.value) >> 1 & 1 == trading, f"{what}: orders {got}, trading {int(dut.tap_trading.value):02x}"
+
+    full, cheap, cheaper, later = I.N_SYM_ALL, add(1, S, 9, 1, 20, cfg), add(2, S, 9, 1, 18, cfg), add(3, B, 9, 1, 2, cfg)
+    for stop in (b"H", b"P", b"Q"):
+        await case("a halt, all in one packet", full, [([act(stop), cheap, act(b"T"), later], 1, False)], [(1, 20)], 1)
+        await case("a halt, one packet each", full, [([act(stop)], 1, False), ([cheap], 2, False), ([cheaper], 3, False), ([act(b"T")], 4, False), ([later], 5, False)], [(1, 18)], 1)
+        await case("a halt of another stock", full, [([act(stop, 0), cheap, add(4, S, 9, 0, 19, cfg)], 1, False)], [(1, 20)], 1)
+        await case("a halt behind the order", full, [([cheap, act(stop), I.pack_delete(1), cheaper], 1, False)], [(1, 20)], 0)
+    await case("a damaged halt changes nothing", full, [([act(b"H")], 1, True), ([cheap], 1, False)], [(1, 20)], 1)
+    await case("a damaged end of a halt changes nothing", full, [([act(b"H")], 1, False), ([act(b"T")], 2, True), ([cheap], 2, False)], [], 0)
+    await case("a second copy of an old packet does not end a halt", full, [([act(b"T")], 1, False), ([act(b"H")], 2, False), ([act(b"T")], 1, False), ([cheap], 3, False)], [], 0)
+    await case("no order before the feed has said that the stock trades", 0, [([cheap, later], 1, False)], [], 0)
+    await case("an order after it has", 0, [([act(b"T"), cheap], 1, False)], [(1, 20)], 1)
+    await case("one stock trades, the others do not", 2, [([cheap, add(4, S, 9, 0, 19, cfg)], 1, False)], [(1, 20)], 1)
+
+
+@cocotb.test()
+async def test_random_halts(dut):
+    """Random traffic with Trading Actions, few and many, among damaged frames; any set of stocks trades at the start.  Everything is compared with the model."""
+    env = Env(dut)
+    seeds = [int(s) for s in os.environ.get("ITCH_SEEDS", "1,2,3").split(",")]
+    n = int(os.environ.get("ITCH_FRAMES", "1500")) // 3
+    for seed in seeds:
+        for part, (gen, halts) in enumerate(((I.gen_traffic, 0.02), (I.gen_quotes, 0.02), (I.gen_traffic, 0.2), (I.gen_quotes, 0.1))):
+            rng = random.Random(seed * 10 + part)
+            cfg = I.Cfg(trading=rng.getrandbits(I.N_SYM), sig_en=part % 2, sig_edge=12, buy_px=1_500_000 + (25, 40)[part % 2] * 100)
+            await env.start(cfg)
+            frames = gen(random.Random(seed * 10 + part), cfg, n, halts=halts)
+            for i, f in enumerate(frames):
+                if rng.random() < 0.2:
+                    await env.send_frame(I.damaged(rng, frames, i), rng, bad=True)
+                await env.send_frame(f, rng, idle_in_frame=0.02, gap=rng.choice((0, 0, 1, 3)))
+            await env.drain()
+            env.check()
+            acts = [m for m in env.model.emitted if m[0] == ord("H") and len(m) == 25 and m[11:19] in cfg.watch]
+            dut._log.info(f"seed {seed}, part {part}: {len(acts)} Trading Actions for watched stocks, {len(env.tobs)} book updates, {len(env.orders)} orders")
+            assert len(acts) > n // 20 and (env.orders or n < 300)
 
 
 @cocotb.test()

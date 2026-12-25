@@ -392,7 +392,7 @@ def gen_burst(rng: random.Random, cfg: I.Cfg, count: int, *, others: int = 40, w
 
 # ---------------------------------------------------------------- vector files
 CFG_KEYS = ("base_px", "buy_px", "qty", "en", "md_dport", "dst_mac", "src_mac", "src_ip", "dst_ip", "sport", "o_dport", "tick",
-            "sig_en", "sig_edge", "max_qty", "max_exp", "col_lo", "col_hi", "kill", "tif", "min_qty")
+            "sig_en", "sig_edge", "max_qty", "max_exp", "col_lo", "col_hi", "kill", "tif", "min_qty", "trading")
 
 
 def write_vectors(out: str, cfg: I.Cfg, frames: List[bytes], m: I.Model) -> None:

@@ -3,7 +3,7 @@
 
   bits.py             the map: for each field of the specifications how many of its bits change anything, now or in the messages that follow
   bits.py --check     only compare it with UNREAD below, the list that docs/research/SHARED.md explains
-  bits.py [--check] GROUP ...     the same for some of the groups: A F E C X D U skipped packet heartbeat "end of session"
+  bits.py [--check] GROUP ...     the same for some of the groups: A F E C X D U H skipped packet heartbeat "end of session"
 
 A bit counts as read if flipping it changes a top of book, a drop, an order or one of the 11 counters.  The follow-up messages are chosen so that every
 field with a meaning for the design must show: after an order of s shares, for example, s - 1 are taken away and then 1, which empties the level only if s was right.
@@ -27,15 +27,17 @@ FIELDS = {"A": [("order reference", 11, 8), ("side", 19, 1), ("shares", 20, 4), 
           "E": [("order reference", 11, 8), ("executed shares", 19, 4), ("match number", 23, 8)],
           "X": [("order reference", 11, 8), ("cancelled shares", 19, 4)],
           "D": [("order reference", 11, 8)],
-          "U": [("original order reference", 11, 8), ("new order reference", 19, 8), ("shares", 27, 4), ("price", 31, 4)]}
+          "U": [("original order reference", 11, 8), ("new order reference", 19, 8), ("shares", 27, 4), ("price", 31, 4)],
+          "H": [("stock", 11, 8), ("trading state", 19, 1), ("reserved", 20, 1), ("reason", 21, 4)]}
 FIELDS["F"] = FIELDS["A"] + [("attribution", 36, 4)]
 FIELDS["C"] = FIELDS["E"] + [("printable", 31, 1), ("execution price", 32, 4)]
 # the types the design skips, with their lengths in the specification
-SKIPPED = {"S": 12, "R": 39, "H": 25, "Y": 20, "L": 26, "V": 35, "W": 12, "K": 28, "J": 35, "h": 21, "P": 44, "Q": 40, "B": 19, "I": 50, "N": 20, "O": 48}
+SKIPPED = {"S": 12, "R": 39, "Y": 20, "L": 26, "V": 35, "W": 12, "K": 28, "J": 35, "h": 21, "P": 44, "Q": 40, "B": 19, "I": 50, "N": 20, "O": 48}
 
 UNREAD = {"packet": {"Ethernet destination", "Ethernet source", "IP type of service", "IP total length", "IP identification", "IP flags, fragment offset", "IP time to live",
                      "IP header checksum", "IP source", "IP destination (multicast group)", "UDP source port", "UDP length", "UDP checksum", "bytes behind the last block"},
-          "A": set(), "F": {"attribution"}, "E": {"match number"}, "C": {"match number", "printable", "execution price"}, "X": set(), "D": set(), "U": set()}
+          "A": set(), "F": {"attribution"}, "E": {"match number"}, "C": {"match number", "printable", "execution price"}, "X": set(), "D": set(), "U": set(),
+          "H": {"reserved", "reason"}}
 for _t in UNREAD.keys() - {"packet"}:
     UNREAD[_t] |= {"stock locate", "tracking number", "timestamp"}
 UNREAD["heartbeat"] = UNREAD["end of session"] = UNREAD["packet"]
@@ -56,6 +58,8 @@ def msg(t):
         return [sell], I.pack_delete(OLD, ts), [I.pack_cancel(OLD, 1)]
     if t == "U":
         return [sell], I.pack_replace(OLD, NEW, SHS, PX - 200, ts), take(NEW, SHS)
+    if t == "H":                                                     # the end of a halt: the sell order behind it is bought only if every bit was right
+        return [I.pack_trading_action(AAPL, b"P")], I.pack_trading_action(AAPL, b"T", b"LUDP", ts), [sell]
     body = bytes((37 * i + 11) & 255 for i in range(SKIPPED[t] - 1))
     return [], t.encode() + body, [sell]
 
@@ -77,7 +81,7 @@ def packets(before, frame_msgs, after, tail=b""):
 def scenarios():
     """(group, lane, frames, index of the frame to damage, [(field, offset in the frame, bytes)])"""
     last = I.pack_add(OTHER, I.SIDE_B, 100, MSFT, I.Cfg.base_px + 500)     # behind the message under test in the same packet: a wrong length moves it
-    for t in "AFECXDU":
+    for t in "AFECXDUH":
         before, m, after = msg(t)
         for lane in range(8):
             pad = [I.pack_other(ord("S"), {1: 15, 2: 16, 3: 17, 4: 18, 5: 19, 6: 12, 7: 13}[lane])] if lane else []

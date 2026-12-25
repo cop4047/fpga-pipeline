@@ -41,7 +41,7 @@ class Result:
 
 def cfg_lines(c):
     keys = ("base_px", "buy_px", "qty", "en", "md_dport", "dst_mac", "src_mac", "src_ip", "dst_ip", "sport", "o_dport", "sig_en", "sig_edge", "max_qty", "max_exp",
-            "col_lo", "col_hi", "kill", "tif", "min_qty")
+            "col_lo", "col_hi", "kill", "tif", "min_qty", "trading")
     out = [f"cfg {k} {int(getattr(c, k))}" for k in keys]
     out.append("cfg ouch " + (c.tok_prefix + c.firm + c.display + c.capacity + c.iso + c.cross + c.customer).hex())
     out.append("cfg session " + c.session.hex())

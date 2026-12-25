@@ -45,6 +45,7 @@ void run_cpp(const Keys& k, const std::vector<Frame>& frames) {
     c.col_lo = uint32_t(num(k, "col_lo")); c.col_hi = uint32_t(num(k, "col_hi")); c.kill = num(k, "kill"); c.md_dport = uint16_t(num(k, "md_dport"));
     c.dst_mac = num(k, "dst_mac"); c.src_mac = num(k, "src_mac"); c.src_ip = uint32_t(num(k, "src_ip")); c.dst_ip = uint32_t(num(k, "dst_ip"));
     c.sport = uint16_t(num(k, "sport")); c.o_dport = uint16_t(num(k, "o_dport")); c.tif = uint32_t(num(k, "tif")); c.min_qty = uint32_t(num(k, "min_qty"));
+    c.trading = uint32_t(num(k, "trading"));
     const Bytes o = unhex(k.at("ouch")), s = unhex(k.at("session"));
     std::copy(o.begin(), o.end(), c.ouch);
     std::copy(s.begin(), s.end(), c.session);
@@ -74,6 +75,7 @@ struct Rtl {
         d.cfg_max_exp = IData(num(k, "max_exp")); d.cfg_col_lo = IData(num(k, "col_lo")); d.cfg_col_hi = IData(num(k, "col_hi")); d.risk_kill = num(k, "kill") != 0;
         d.cfg_dst_mac = num(k, "dst_mac"); d.cfg_src_mac = num(k, "src_mac"); d.cfg_src_ip = IData(num(k, "src_ip")); d.cfg_dst_ip = IData(num(k, "dst_ip"));
         d.cfg_sport = SData(num(k, "sport")); d.cfg_odport = SData(num(k, "o_dport")); d.cfg_tif = IData(num(k, "tif")); d.cfg_min_qty = IData(num(k, "min_qty"));
+        d.cfg_trading = CData(num(k, "trading"));
         const Bytes s10 = unhex(k.at("session")), o = unhex(k.at("ouch"));
         d.cfg_session[0] = IData(be(s10, 6, 4)); d.cfg_session[1] = IData(be(s10, 2, 4)); d.cfg_session[2] = IData(be(s10, 0, 2));
         for (int i = 0; i < 8; i++) {

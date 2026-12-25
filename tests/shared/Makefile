@@ -5,7 +5,7 @@
 #   make map        every bit of typical frames flipped, one at a time: which ones does nobody read?  1 minute
 #   make selftest   faults planted in one of the three, one at a time: does the map find them?  1.5 minutes
 #   make census     FILE=<Nasdaq daily file, plain or gzip, may be cut off>: do the assumptions hold there?  30 s, and a recount of 9 stocks in Python
-#   make halts      after census: the real trading halts through all three
+#   make halts      after census: the real trading halts through all three, and those stocks from the first message of the day, 1 minute
 #   make windows    the eight Nasdaq windows of tests/moonshot/real_windows.sh: is the design's book one that can exist?  1 minute
 # The assertions inside the RTL are compiled in for small and halts, and left out where only the comparison counts (2.5 times as fast).
 # Generated files go to build/, build_asserted/ and out/ (ignored by git).
@@ -46,6 +46,7 @@ census: build/census
 
 halts: build_asserted/trio
 	TRIO=$(CURDIR)/$< $(PY) halts.py $(wildcard out/halted/*.bin)
+	TRIO=$(CURDIR)/$< $(PY) halts.py --day $(wildcard out/halted/*.bin)
 
 windows:
 	$(PY) windows.py
