@@ -1,7 +1,7 @@
 ﻿- [x] M1: Target: match the best published FPGA tick-to-trade systems. Try to disprove this design can. docs/research/MOONSHOT.md: published results with links and measurement endpoints; a wire-to-wire budget (transceiver, PCS, MAC, parse, book, risk, TX) marked measured, datasheet or estimate; the gap; changes ranked by ns saved against effort and risk; the result that would kill each; which board or device is needed, with price.
 - [x] A1: Test whether the L2 book recovers correctly when more than 4 price levels exist and levels are removed, against an unlimited-depth reference.
 - [x] A2: List truncations and assumptions the C++ and Python models share with the RTL.
-- [ ] A3: Randomised differential tests: collisions, full table, unknown refs, replaces, back-to-back same-level hits.
+- [x] A3: Randomised differential tests: collisions, full table, unknown refs, replaces, back-to-back same-level hits.
 - [ ] A4: Test MoldUDP64 gaps, duplicates, heartbeats, end of session and malformed lengths.
 - [ ] A5: Formal proofs for FIFOs and forwarding, with assumptions and cover points.
 - [ ] A6: Trace every claim in README.md to a log or test.
