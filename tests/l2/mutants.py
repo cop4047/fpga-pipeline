@@ -41,6 +41,7 @@ LIMITS_OPEN = "every risk limit is open here; tb_itch/test_book.py tests them"
 ONE_RESET = "every run here has one reset and eight different names; tb_itch/test_book.py tests the rest"
 NOT_VISIBLE = {
     "halt: the last message counts again after a reset": ONE_RESET,
+    "halt: a message outlives a reset of one cycle": ONE_RESET,
     "halt: only the first of two places with the same name": ONE_RESET,
     "risk: sent orders not added to the exposure": LIMITS_OPEN,
     "risk: exposure test one order late": LIMITS_OPEN,

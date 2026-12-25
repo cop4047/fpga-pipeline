@@ -131,7 +131,7 @@ Linux or WSL2 with Icarus Verilog, Verilator, a C++20 compiler and Python (`pip 
 make itch-pipe                                # whole pipeline, one clock
 make ptp-sim                                  # clock and FIFO unit tests, then the pipeline with one and with two clocks
 make itch-sim itch-book itch-hist             # framer, book (one message per cycle), histogram
-make itch-pipe SYM_W=2 ORD_AW=10              # another size: 4 symbols, 1,024 orders
+make itch-pipe SYM_W=2 ORD_AW=10              # another size: 4 symbols, 4,096 orders
 make itch-lint                                # Verilator -Wall, both clock configurations
 make replay-gen replay-run                    # synthetic burst through RTL and C++: bit-exact check and percentiles
 python3 scripts/replay_itch_pcap.py --help    # the same with a Nasdaq file or a pcap capture

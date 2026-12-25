@@ -259,7 +259,7 @@ BOOK_MUTANTS = [
 
 
 # Trading halts (docs/AUDIT.md, finding 9).
-TA = "ta_v <= dx_v && r_type == 8'h48 && raw_len == 16'd25;"
+TA = "ta_v <= !rst && dx_v && r_type == 8'h48 && raw_len == 16'd25;"
 TA_SET = "else if (ta_v && (&eq)) trading[i] <= ta_t;"
 HALT_MUTANTS = [
     (BOOK, "w_on      <= en_q && trading[a_sym];", "w_on      <= en_q;", "halt: the original bug, orders in spite of it"),
@@ -276,10 +276,11 @@ HALT_MUTANTS = [
     (BOOK, TA_SET, "else if (dx_v && r_type == 8'h48 && raw_len == 16'd25 && diff == '0) trading[i] <= (r_side == 8'h54);", "halt: state written one cycle early"),
     (BOOK, [("armed = fin && !fired[w_sym];", "armed = fin && !fired[w_sym] && w_on;"), ("px_ok      = w_on &&", "px_ok      = en_q &&")], None, "halt: an order that is held back uses up the trigger"),
     (BOOK, "if (fin_sym[i]) fired[i] <=", "if (fin_sym[i] && w_on) fired[i] <=", "halt: an update in a halt does not arm the trigger again"),
-    (BOOK, TA, "ta_v <= dx_v && r_type == 8'h48;", "halt: length not checked"),
-    (BOOK, TA, "ta_v <= dx_v && raw_len == 16'd25;", "halt: type not checked"),
-    (BOOK, TA, "ta_v <= dx_v && (r_type & 8'hDF) == 8'h48 && raw_len == 16'd25;", "halt: type h taken for H"),
-    (BOOK, TA, "ta_v <= r_type == 8'h48 && raw_len == 16'd25;", "halt: the last message counts again after a reset"),
+    (BOOK, TA, "ta_v <= !rst && dx_v && r_type == 8'h48;", "halt: length not checked"),
+    (BOOK, TA, "ta_v <= !rst && dx_v && raw_len == 16'd25;", "halt: type not checked"),
+    (BOOK, TA, "ta_v <= !rst && dx_v && (r_type & 8'hDF) == 8'h48 && raw_len == 16'd25;", "halt: type h taken for H"),
+    (BOOK, TA, "ta_v <= !rst && r_type == 8'h48 && raw_len == 16'd25;", "halt: the last message counts again after a reset"),
+    (BOOK, TA, "ta_v <= dx_v && r_type == 8'h48 && raw_len == 16'd25;", "halt: a message outlives a reset of one cycle"),
     (BOOK, "ta_t <= r_side == 8'h54;", "ta_t <= r_side != 8'h48;", "halt: only state H stops orders"),
     (BOOK, "ta_t <= r_side == 8'h54;", "ta_t <= r_side == 8'h54 || r_side == 8'h51;", "halt: quotation only taken for trading"),
     (BOOK, "ta_t <= r_side == 8'h54;", "ta_t <= r_side[6:0] == 7'h54;", "halt: top bit of the state not compared"),
@@ -755,6 +756,7 @@ INV_BOOK_MUTANTS = [
     (BOOK, "cnt_upd.one = sub ? (c.n == OC_W'(2)) :", "cnt_upd.one = sub ? (c.n == OC_W'(3)) :", "single-order flag set one order early", "order count"),
     (BOOK, "&& !n_shs_z && !e_occ;", "&& !n_shs_z;", "refused duplicate applied", "what is done and what is reported disagree"),
     (BOOK, "w_on      <= en_q && trading[a_sym];", "w_on      <= en_q;", "orders in spite of a halt", "an order for a stock that does not trade"),
+    (BOOK, TA_SET, "else if (ta_v) trading[i] <= ta_t;", "a halt of one stock stops all of them", "the trading state is not what the last Trading Action said"),
     (BOOK, "a_way <= a_ok ? free_way(u1) : free_way(u0);", "a_way <= free_way(u0);", "two new orders in one place", "a new order on top of another one"),
     (BOOK, "occ_0 = o_old.vld || (&u0);", "occ_0 = (&u0);", "two orders with one key", "a new order on top of another one, or next to one with its key"),
     (BOOK, "(f_l ? l_way : m_way)", "m_way", "an order that has just come is changed in another place", "the order that changes is not in the place that is written"),
