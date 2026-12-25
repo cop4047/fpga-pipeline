@@ -71,8 +71,10 @@ faults: $(SIM) $(SETS:%=%/replay.json)
 	set -e; for b in 1 2 3 4; do n=0; for s in $(SETS); do if $(SIM) $$s --break $$b | grep -q 'FAIL wrong decisions'; then n=$$((n+1)); fi; done; \
 	    echo "fault $$b noticed in $$n of $(words $(SETS)) runs"; [ $$n -gt 0 ]; done
 
+# The count belongs to what the book holds, so it moves with the rules of the order table: 2148 until a replace that cannot be stored also removed the old
+# order, 2192 until the table had four places per set.
 microprice: $(SIM) $(OUT)/signal1/replay.json
-	$(SIM) $(OUT)/signal1 --shadow-wrong 2148
+	$(SIM) $(OUT)/signal1 --shadow-wrong 1970
 
 enable: $(SIM) $(OUT)/enable/replay.json
 	$(SIM) $(OUT)/enable --enable-at 2 --shadow-wrong 2

@@ -155,7 +155,7 @@ Without the "armed" rule, byte 19 stays below both limits over 20 minutes after 
 | The GTX needs 61 ns | Compared AMD's tables for newer transceivers, which list both line codes | It may be 12 ns less; the budget now has a range. AMD's record with the theoretical minimum (AR 42662) could not be read, its tables are missing images |
 | AMD's delay tables can be trusted | GTY: 30.6 ns by the table, 27.83 on AMD's oscilloscope | 10 % on the safe side |
 | Change 1 decides like the book | Every message in every one of the 2,401 states of a small market; 12 runs of damaged and dependent traffic at line rate; 8 real windows | 0 wrong in 1,745,527 steps, 14,321 stress decisions and 214 real orders. All 5 + 4 planted faults were noticed |
-| Change 1 always works | Microprice signal on | **Wrong**: 2,148 wrong decisions in one run. Price-only trigger only |
+| Change 1 always works | Microprice signal on | **Wrong**: 1,970 wrong decisions in one run. Price-only trigger only |
 | Change 1 needs nothing but the price-only trigger | Trigger switched on while two stocks already had a low sell order | **Wrong**: both first decisions differed. Needs the extra bit of section 5 |
 | 13.9 ns is what it takes to win | Eurex's own statistics | **Wrong**, see section 4 |
 
