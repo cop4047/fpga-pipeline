@@ -2,7 +2,7 @@
 - [x] A1: Test whether the L2 book recovers correctly when more than 4 price levels exist and levels are removed, against an unlimited-depth reference.
 - [x] A2: List truncations and assumptions the C++ and Python models share with the RTL.
 - [x] A3: Randomised differential tests: collisions, full table, unknown refs, replaces, back-to-back same-level hits.
-- [ ] A4: Test MoldUDP64 gaps, duplicates, heartbeats, end of session and malformed lengths.
+- [x] A4: Test MoldUDP64 gaps, duplicates, heartbeats, end of session and malformed lengths.
 - [ ] A5: Formal proofs for FIFOs and forwarding, with assumptions and cover points.
 - [ ] A6: Trace every claim in README.md to a log or test.
 - [ ] R1: docs/research/RELATED.md: related work, citing only papers opened, with links.

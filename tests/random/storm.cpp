@@ -381,7 +381,7 @@ struct Bench {
     Sink sink;
     Queue q;
     uint64_t seq = 1;
-    struct { uint32_t good, hb, fcs, msgs, ign, drop, ord, rej, sent, lost; } n{};
+    struct { uint32_t good, hb, fcs, msgs, ign, drop, ord, rej, sent, lost, bad, eos, gap, dup, cut; } n{};      // the last five stay 0 here: tests/mold/line.cpp has traffic for them
     template <class T> struct Due { long at; T v; };
     std::deque<Due<Out>> tob, rej;
     std::deque<Due<int>> drop;
@@ -610,12 +610,13 @@ struct Bench {
             }
         }
         const std::pair<const char*, std::array<uint32_t, 2>> v[] = {
-            {"cnt_frm_good", {d.cnt_frm_good, n.good}}, {"cnt_frm_bad", {d.cnt_frm_bad, 0}}, {"cnt_fcs", {d.cnt_fcs, n.fcs}}, {"cnt_hb", {d.cnt_hb, n.hb}}, {"cnt_eos", {d.cnt_eos, 0}},
-            {"cnt_gap", {d.cnt_gap, 0}}, {"cnt_dup", {d.cnt_dup, 0}}, {"cnt_trunc", {d.cnt_trunc, 0}}, {"cnt_msg", {d.cnt_msg, n.msgs}}, {"cnt_ign", {d.cnt_ign, n.ign}},
+            {"cnt_frm_good", {d.cnt_frm_good, n.good}}, {"cnt_frm_bad", {d.cnt_frm_bad, n.bad}}, {"cnt_fcs", {d.cnt_fcs, n.fcs}}, {"cnt_hb", {d.cnt_hb, n.hb}}, {"cnt_eos", {d.cnt_eos, n.eos}},
+            {"cnt_gap", {d.cnt_gap, n.gap}}, {"cnt_dup", {d.cnt_dup, n.dup}}, {"cnt_trunc", {d.cnt_trunc, n.cut}}, {"cnt_msg", {d.cnt_msg, n.msgs}}, {"cnt_ign", {d.cnt_ign, n.ign}},
             {"cnt_drop", {d.cnt_drop, n.drop}}, {"cnt_ord", {d.cnt_ord, n.ord}}, {"cnt_rej", {d.cnt_rej, n.rej}}, {"cnt_ovf", {d.cnt_ovf, n.lost}}, {"cnt_kill", {d.cnt_kill, 0}},
             {"lat_cnt", {d.lat_cnt, n.sent}}, {"orders on the wire", {n.sent + n.lost, n.ord}}, {"C++ messages", {port->k.msgs, n.msgs}}, {"C++ ignored", {port->k.ignored, n.ign}},
             {"C++ drops", {port->k.drops, n.drop}}, {"C++ orders", {port->k.orders, n.ord}}, {"C++ rejects", {port->k.rejects, n.rej}}, {"C++ frames", {port->k.frm_good, n.good}}, {"C++ heartbeats", {port->k.heartbeats, n.hb}},
-            {"C++ gaps, duplicates, cut packets", {port->k.gaps + port->k.dups + port->k.trunc + port->k.frm_bad, 0}}};
+            {"C++ bad frames", {port->k.frm_bad, n.bad}}, {"C++ ends of session", {port->k.eos, n.eos}}, {"C++ gaps", {port->k.gaps, n.gap}}, {"C++ duplicates", {port->k.dups, n.dup}},
+            {"C++ cut packets", {port->k.trunc, n.cut}}};
         for (const auto& [name, x] : v) if (x[0] != x[1]) fail("%s is %u, expected %u", name, x[0], x[1]);
         if (!TWO && q.peak != waiting) fail("the queue held %d orders at most, expected %d", waiting, q.peak);
         account();
@@ -993,8 +994,12 @@ struct Dump {                                                                // 
         txt << "CFG session " << hex(c.session, 10) << "\nCFG ouch " << hex(c.ouch, 15) << '\n';
         for (int i = 0; i < SYMS; i++) { uint8_t w[8]; put(w, c.watch[i], 8); txt << "CFG watch" << i << ' ' << hex(w, 8) << '\n'; }
     }
-    uint32_t frames = 0, msgs = 0, ignored = 0, drops = 0, hb = 0;
-    ~Dump() { txt << "COUNTS " << frames << " 0 " << msgs << ' ' << ignored << " 0 0 " << hb << " 0 0 " << drops << ' ' << token << '\n'; }
+    uint32_t frames = 0, bad = 0, msgs = 0, ignored = 0, gaps = 0, dups = 0, hb = 0, eos = 0, cut = 0, drops = 0;
+    ~Dump() {
+        txt << "COUNTS";
+        for (const uint32_t x : {frames, bad, msgs, ignored, gaps, dups, hb, eos, cut, drops, token}) txt << ' ' << x;
+        txt << '\n';
+    }
     void packet(const Cfg& c, const Bytes& f, const std::vector<Out>& os) {
         frames++;
         msgs += uint32_t(os.size());
@@ -1013,6 +1018,7 @@ struct Dump {                                                                // 
     }
 };
 
+#ifndef STORM_PARTS                                                          // tests/mold/line.cpp uses everything above with traffic of its own
 int run(uint64_t seed, long total, const std::string& folder) {
     auto t = std::make_unique<Bench>(seed);
     Rng r(seed);
@@ -1189,8 +1195,10 @@ int worst(long gap, long core_period, int orders) {
     std::printf("\n");
     return burst(gap, core_period, cuts);
 }
+#endif
 }  // namespace
 
+#ifndef STORM_PARTS
 int main(int argc, char** argv) {
     const std::vector<std::string> a(argv + 1, argv + argc);
     if (a.size() >= 3 && a[0] == "run") return run(std::stoull(a[1]), std::stol(a[2]), a.size() > 3 ? a[3] : "");
@@ -1203,3 +1211,4 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "storm run SEED MESSAGES [FOLDER] | storm burst GAP CORE CUT ... | storm worst GAP CORE ORDERS\n");
     return 2;
 }
+#endif

@@ -41,7 +41,7 @@ All other bits are read, including all 64 of the sequence number and of the orde
 | 1 | The first packet starts the day | After a late start the book lacks everything before, and no counter says so | | no | `limit_start_in_the_middle_of_the_day` |
 | 2 | A higher sequence number is right | **Finding 8** | | no | `bug_one_wrong_sequence_number` |
 | 3 | A packet comes in order or not at all | One that comes late counts as a duplicate, its messages are lost. The second feed line (B) can therefore not fill a gap of the first | | partly | `limit_packet_that_arrives_late` |
-| 4 | After a gap the book is still good enough | Orders leave on a book with holes. The counter counts gaps, not missing messages | | partly | `limit_trades_on_with_messages_missing` |
+| 4 | After a gap the book is still good enough | Orders leave on a book with holes. The counter counts gaps, not missing messages | windows: after 49.5 % of the losses that touch the design's book it keeps an order that is gone, AUDIT, finding 11 | partly | `limit_trades_on_with_messages_missing` |
 | 5 | One session per reset | A new session is refused; with the new name set, its numbers count as duplicates. The end of a session clears nothing | | no | `limit_new_session_and_end_of_session` |
 | 6 | Every block has at least 12 bytes | MoldUDP64 allows 0. Intact messages behind a shorter block are lost | holds, the shortest message has 12 | yes | `limit_short_block_ends_the_packet` |
 | 7 | No VLAN tag, no IP options | Such frames count as bad | | partly | `limit_vlan_tag_and_ip_options` |
