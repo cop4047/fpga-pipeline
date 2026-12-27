@@ -159,6 +159,12 @@ these funds its inputs are wrong after 45 % of the messages. The windows of the 
 
 ## Checked without a finding
 
+- **Is the stall-free order book new?** (backlog R1) No. [RELATED.md](research/RELATED.md) lists 21 sources, opened and read in the parts cited. Forwarding instead of stalling is published for tables in FPGAs since 2015 and is in the public
+  RTL of another order book. No claim to the contrary was found in the documents here, so there is nothing to correct.
+  - A warning for R2 and R3: `deea6a5` brought pipelining and forwarding at once, because the book before it had one message in flight. Comparing the two commits does not show what forwarding is worth. That needs a third
+    design, today's pipeline with a stall on a conflict.
+  - 62 quotations and figures were compared with the text of the sources by a script, and a wrong one planted among them was noticed. A second opinion from `agy` was not to be had (quota).
+
 - **The README's other claims** (backlog A6): of 49, 43 hold. 13 are in a raw report or log, 13 are held by a test, 9 can be read in the source, 8 come from Nasdaq's file and were computed again, among them the figures of the two
   older designs, from their own commits. `pytest tests/claims` checks the list. Would it notice a change? 12 of 12 edits planted in the README, the list, the
   reports and the RTL are noticed. A second opinion from `agy` was not to be had (quota).
