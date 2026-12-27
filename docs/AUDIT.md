@@ -11,10 +11,11 @@ fixed, so that the marker gets removed.
 | 4 | Orders vanish when the MAC is not ready | documented requirement, but the loss is silent | `make -C tests/moonshot direct` |
 | 5 | *Fixed in 958001a.* The README contradicted its own table on 222 MHz | | |
 | 6 | The planned Alveo U50 is discontinued | plan | [AMD XCN26004](https://docs.amd.com/v/u/en-US/XCN26004) |
-| 7 | *Two of its three causes fixed on 2026-12-24, see [FIXES.md](FIXES.md), 2 and 3.* The L2 book never sees some levels that the exchange has: those outside the 64 prices, and the fifth order of a set of the order table | best prices wrong after 10.9 % of the real messages, but all 266 orders due leave on time; in eight other windows with the busiest funds 22 of 229 leave late or never | `make -C tests/l2 limits`, `make -C tests/l2 real` |
-| 8 | One packet with too high a sequence number silences the design. Since the fix of 3 only an intact one: the number of a damaged packet is not used | nothing gets through until the feed reaches that number or a reset | `make -C tests/shared small` (xfail) |
-| 9 | *Fixed on 2026-12-24, see [FIXES.md](FIXES.md), 4.* Trading halts were ignored | | `make -C tests/shared small halts` now guards it |
+| 7 | The L2 book keeps levels that the exchange has removed and never sees some that it has | on real messages 83 of the 266 orders due never leave and 45 leave late; 31 of the 214 sent are surplus or above the best ask | `make -C tests/l2 limits`, `make -C tests/l2 real` |
+| 8 | One packet with too high a sequence number silences the design | nothing gets through until the feed reaches that number or a reset | `make -C tests/shared small` (xfail) |
+| 9 | Trading halts are ignored | orders for a stock that does not trade; the one due after the halt is missing | `make -C tests/shared small` (xfail), `make -C tests/shared halts` |
 | 10 | Bursts shorter than documented lose orders | 213 orders should fit, 207 do; with two clocks 206 instead of 212. Every loss is counted | `make -C tests/random burst` (xfail) |
+| 11 | After one lost packet the book keeps orders that are gone, until a reset | of the losses on real messages that touch the design's book, 49.5 % leave such an order behind and 18.9 % a wrong best price. Outside only a count of gaps shows it | `make -C tests/mold cases` (xfail), `make -C tests/mold loss` |
 
 **1. Target part.** All post-route results are for `xc7k70tfbg676-2`. In the FBG676 package a -2 Kintex-7 transceiver reaches 6.6 Gb/s; 10GBASE-R needs 10.3125 (AMD DS182 v2.16, table 56, read in a
 [mirror copy](https://yibeiic-shop.oss-cn-hangzhou.aliyuncs.com/media/store/1/file/20250403/1743664873861207.pdf)). The same table allows 10.3125 Gb/s in the FBG484 package, in which the data sheet also
@@ -28,7 +29,7 @@ before the verdict existed. Since the fix every message waits for the verdict: 2
 They leave with a *valid* checksum and pieces of the IP header as destination address: nobody receives them, while the design counts them as sent and adds them to the exposure. A 64-beat FIFO that is bypassed while
 empty cures it without an extra cycle (`tb_txfifo` in `tests/moonshot/w2w_top.sv`).
 
-**7. The L2 book on real messages**, as the audit found it. The three causes and the 27.6 % are in [OVERNIGHT_SUMMARY.md](OVERNIGHT_SUMMARY.md): ghost orders, collisions, the price window. New is what they do to sizes, depth and orders.
+**7. The L2 book on real messages.** The three causes and the 27.6 % are in [OVERNIGHT_SUMMARY.md](OVERNIGHT_SUMMARY.md): ghost orders, collisions, the price window. New is what they do to sizes, depth and orders.
 On the same eight windows, after each of the 150,258 messages that change the exchange's book of a watched stock, the RTL's book against one without limits [simulation, every count repeated with the Python model
 (`make -C tests/l2 recount`); packets rebuilt, prices shifted]:
 
@@ -44,20 +45,17 @@ On the same eight windows, after each of the 150,258 messages that change the ex
 - The microprice needs both best prices *and* sizes, so its inputs would be right after 11.6 % of the messages.
 - `limits` shows four small cases: after one replace out of the window an empty level stays the best ask, and two later offers under the threshold bring no order; with the microprice on, the design buys
   where nothing is for sale; a collision hides the best offer even when it is the last one left; an order that a replace moves into the window is not seen.
-- **Since fixes 2 and 3** there is no ghost order left, the best bid and ask are right after 89.1 % of these messages (with sizes 86.1 %), and all 266 orders leave on time [simulation]. **Open:** the price window, which causes nearly
-  all of the other 10.9 %, and the size of the table. In eight other windows, with SPY, QQQ and similar funds, 11.3 % of the new orders find no place [model]; the best prices are right after 96.1 %, and of 229 orders 207 leave
-  on time, 20 later and 2 never [simulation].
 
 **8. Sequence number.** The framer takes any number above the expected one for the new truth. One flipped bit in a packet's number is enough, in data or in a heartbeat: in the test 2 becomes 2 + 2^40, and five
 intact packets after it are thrown away as duplicates, together with the order that was due [simulation; RTL, C++ and model agree]. It lasts until the feed reaches the wrong
-number, which for the upper bits is never. Then only a reset helps, and it empties the book. From outside, `cnt_dup` counts up while `cnt_msg` stands still.
-Since the fix of finding 3 a packet that was damaged on the way no longer does this, because the checksum gives it away. What is left is an intact packet that was sent with a wrong number.
+number, which for the upper bits is never. Then only a reset helps, and it empties the book. From outside, `cnt_dup` counts up while `cnt_msg` stands still. The checksum would give the packet away, but its
+verdict has no input (finding 3).
 
-**9. Halts**, as the audit found it. Trading Action messages were skipped like every other type without an order. In 7 of 13 real halts and pauses an order left for a stock that was not trading, with the trigger one cent below the last
+**9. Halts.** Trading Action messages are skipped like every other type without an order. In 7 of 13 real halts and pauses an order left for a stock that was not trading, with the trigger one cent below the last
 best ask [simulation of the real messages]. OUCH 4.2 rejects such orders (page 14, reason `H`). The order also uses up the trigger: when trading resumes with an even cheaper offer, none leaves. The microprice
 condition does not protect.
 
-Findings 8 and 9 were errors that RTL, C++ and model shared, so no comparison between them could show them. The whole list is in [SHARED.md](research/SHARED.md).
+Both are errors that RTL, C++ and model share, so no comparison between them can show them. The whole list is in [SHARED.md](research/SHARED.md).
 
 **10. Order bursts.** [ITCH50.md](ITCH50.md) promises that the order queue holds "any burst of up to 213 orders without a loss, 212 with two clocks". `test_order_burst` shows it for one way to cut the burst into
 packets: 68 Deletes in each, the rest in the last. Since the fix of finding 3 the messages of a packet are worked off behind its end, so the cut matters. Orders leave from the end of the first packet on, one every
@@ -73,6 +71,32 @@ fewer have left by then, and 3 orders are lost. The most orders that fit [simula
 With one clock the search covers every cut, so 207 is the limit. With two clocks a worse cut than the one tried may exist. The number is also in the README, FIXES.md, LATENCY_REPORT.md, OVERNIGHT_SUMMARY.md and
 the comment above the order queue in `rtl/mdp_itch_top.sv`.
 
+**11. A lost packet.** [FIXES.md](FIXES.md), 2, says that the book "never holds one that is gone". That is true only as long as no packet is missing. The design counts a gap and goes on. If the lost packet held the
+Delete, the last execution, the Cancel or the Replace of an order, the order stays until a reset. It can then be the best offer: the design buys where nobody sells, or a trigger that is used up stays used up, and
+four later offers below the limit bring no order (small cases; RTL, C++ and model agree).
+
+To see how much that matters, each packet of the eight real windows that moves the design's book was left out, one at a time: 92,423 of 4,415,346 packets, the others do not touch it.
+"Wrong" and "due" compare with the same design without the loss [simulation with the C++ port; packets rebuilt, prices shifted].
+
+| After one lost packet | Share of the 92,423 losses |
+|---|---|
+| A best price is wrong after some later message | 41.4 % |
+| One is wrong at the end of the window, 4.8 s later (median), nearly always because nobody has an order there | 18.9 % |
+| The book then holds an order that is gone | 49.5 % |
+| It lacks an order | 4.1 % |
+| An order that is gone has used up a trigger | 1.1 % |
+
+- **Orders.** 2.3 % of the losses cost orders. Summed over all losses, 854,157 orders were due afterwards (an order counts once for each loss before it). 17,438 of them did not leave on their message, and 282 left that
+  were not due. The worst loss of each window takes 4 to 26 of its 11 to 57 orders. The RTL sends the same orders as the port in these eight cases, and the Python model comes to the same counts for 32 of the losses and
+  8 of the resets below. No order left at a price at which nobody sells: the small case that shows one needs the microprice condition, which is off in these windows.
+- **What a host can see** is `cnt_gap`. [ITCH50.md](ITCH50.md) promises "a counter and flag" and leaves it to the host to ask for the missing messages. There is no flag (xfail), `cnt_gap` counts gaps and not messages, no
+  output says which ones are missing, and when they come again they are thrown away as duplicates.
+- **A reset at the gap is no cure.** It leaves no order that is gone, but the book starts again empty. After 83.1 % of 11,041 resets, one at every 400th packet, a best price is still wrong at the end of the
+  window, and 45,524 orders leave that were not due, next to 123,946 that were.
+- **A second line** would fill the gap only if its copy were complete before the next packet is: for 74 % of these losses if it is 1 µs later, for 25 % if it is 10 µs later [model; packets rebuilt]. So a cure needs a
+  buffer in which the packets behind a gap wait for a moment.
+- Not tried: several packets lost in a row. How often one is lost is not known here.
+
 ## Checked without a finding
 
 - **Random traffic through RTL, C++ port and Python model** (backlog A3): no difference. `make -C tests/random random` sends 8.3 million messages through three sizes of the design and compares every book update,
@@ -83,12 +107,21 @@ the comment above the order queue in `rtl/mdp_itch_top.sv`.
   - Would it notice a wrong design? `make -C tests/random faults` plants one fault at a time. It finds 446 of 464 in the RTL, among them all 66 in the order table with four places, 27 of 27 in the C++ port (13 of these
     pass the port's own check) and 14 of 14 in the model. The other 18 need what this traffic does not have: a kill switch or a clearing of the exposure in the middle of it, latency values, or more than
     128 messages in one packet.
-  - Not covered: lost, repeated and malformed packets (A4), and with two clocks the cycle of a result. This is simulation, not a proof.
-- **What the three implementations share** (backlog A2): 22 assumptions in [SHARED.md](research/SHARED.md), each with a test where one is possible. They read exactly the same input bits (22,202 runs with one bit
-  flipped, `make -C tests/shared map`; 8 of 8 planted faults found). Message lengths, time order, unique references and share counts hold on all 99.2 million messages of the real file.
+  - Not covered: lost, repeated and malformed packets (A4, next point), and with two clocks the cycle of a result. This is simulation, not a proof.
+- **Packets that are lost, late, repeated, cut or malformed** (backlog A4): each of them does what ITCH50.md says, in RTL, C++ port and Python model. What a loss does to the book is finding 11. A receiver written for this
+  test from Nasdaq's specification (MoldUDP64, V 1.00) says what has to come out [simulation].
+  - `make -C tests/mold packets`, the framer alone: single packets of up to three messages, with every length up to 48 bytes and some longer ones, cut after every byte (1.2 million); every pair out of 413 kinds of packets and
+    every three out of 52, damaged or not (3.2 million); a reset of one cycle in every cycle of a packet (54,576); numbers around the powers of two (54,756); 680,000 random packets of up to 9,000 bytes. Compared are every
+    message with its cycle and time stamp, the verdict and eight counts, in the C++ port the counts. The Python model repeats 80,000 of the packets.
+  - `make -C tests/mold line`, the whole pipeline in three sizes: 5.0 million messages in 1.3 million packets. Each of the 17 possible kinds of packet came up at least 1,572 times. The Python model repeats 160,000 of the messages.
+  - Would they notice a wrong design? `make -C tests/mold faults` finds 88 of 90 faults in the framer, and the other two change nothing; 11 of 11 in the counters of the top level, 16 of 16 in the C++ port, 10 of 10 in the
+    model. 52 of those in the framer are new, and 24 of these pass `tb_itch/test_framer.py` in the short form that its own mutation test uses: numbers compared with 32 or 48 bits, lengths above 2,047, counts above 255,
+    headers read in half, a reset in the middle of a packet.
+  - Not covered: numbers beyond 2^64 - 1, and in the whole pipeline trading halts on a bad line and more than 128 messages in a packet. This is simulation, not a proof.
+- **What the three implementations share** (backlog A2): 22 assumptions in [SHARED.md](research/SHARED.md), each with a test where one is possible. They read exactly the same input bits (20,683 runs with one bit
+  flipped, `make -C tests/shared map`; 6 of 6 planted faults found). Message lengths, time order, unique references and share counts hold on all 99.2 million messages of the real file.
 - **No orders while the own book is locked or crossed** looks like a cheap safeguard, since that is its state after 54.0 % of the messages for watched stocks. On the eight windows it would do harm: 106 instead of
-  138 orders on time, and 26 with nothing for sale (`make -C tests/shared windows`). That was with the order table of the audit. Since fixes 2 and 3 the own book is never locked or crossed in 16 windows, so the condition
-  would cost nothing there, and it would stop four useless orders after trading halts ([FIXES.md](FIXES.md), 4).
+  138 orders on time, and 26 with nothing for sale (`make -C tests/shared windows`).
 - **Hardcoded paths to the original repository**, in all tracked files: no script uses one. `syn/build.tcl:4` names the author's folder in a comment, `syn/run_sweep_par.bat:7` the Vivado installation. The reports in
   `syn/runs` contain old absolute paths.
 - **Recovery of the L2 book from more than four levels** (backlog A1): right within the design's limits. `make -C tests/l2 search` compares the stored book after every message (occupied levels with shares and order
@@ -100,8 +133,6 @@ the comment above the order queue in `rtl/mdp_itch_top.sv`.
 
   In 66 million cases a level had to come up from behind the fourth. The assertions in the RTL are compiled out, so the comparison has to notice a fault by itself: it finds 162 of 165 planted ones (`make mutants`). Of the
   other three one changes nothing and two concern the risk limits, which are open here. This is simulation, not a proof.
-  Repeated on 2026-12-25 with today's order table and halt rule: again no difference, now with 16,384 orders on one level and with every history of 4 cycles around a halt (1.8 million). It finds 216 of 221
-  planted faults; of the other five two concern the risk limits, and three need a second reset or two equal stock names, which do not occur here (`tb_itch/test_book.py` finds those).
 - **Trigger switched on over a filled book**: RTL and model agree, but no document says so: nothing is sent at once. The order leaves on the stock's next accepted message, whatever that is, for instance a
   buy order, at the best ask of that moment [simulation, `make -C tests/moonshot enable`].
 - **Orders on the wire**: 10,216 orders from damaged and dependent traffic at line rate and 214 from real messages all left as valid 10GBASE-R frames equal to the golden model's [simulation, `tests/moonshot`].

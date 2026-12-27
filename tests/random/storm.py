@@ -77,7 +77,8 @@ def model_check(folder):
     for f in frames:
         m.process_frame(f)
     got = {"TOB": [f"{t.sym} {int(t.bid_vld)} {t.bid_px} {int(t.ask_vld)} {t.ask_px}" for t in m.tobs], "DROP": [str(d) for d in m.drops],
-           "REJ": [f"{s} {w}" for s, w in m.rejects], "ORD": [o.hex() for o in m.orders_tx]}
+           "REJ": [f"{s} {w}" for s, w in m.rejects], "ORD": [o.hex() for o in m.orders_tx],
+           "COUNTS": [" ".join(str(x) for x in [m.st[k] for k in ("frm_good", "frm_bad", "msgs", "ignored", "gaps", "dups", "heartbeats", "eos", "trunc")] + [len(m.drops), len(m.orders_tx)])]}
     for tag, g in got.items():
         w = want[tag]
         if g != w:
