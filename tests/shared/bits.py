@@ -5,7 +5,7 @@
   bits.py --check     only compare it with UNREAD below, the list that docs/research/SHARED.md explains
   bits.py [--check] GROUP ...     the same for some of the groups: A F E C X D U H skipped packet heartbeat "end of session"
 
-A bit counts as read if flipping it changes a top of book, a drop, an order or one of the 11 counters.  The follow-up messages are chosen so that every
+A bit counts as read if flipping it changes a top of book, a drop, an order or one of the 12 counters.  The follow-up messages are chosen so that every
 field with a meaning for the design must show: after an order of s shares, for example, s - 1 are taken away and then 1, which empties the level only if s was right.
 Messages are tried in every byte lane they can start in.
 """

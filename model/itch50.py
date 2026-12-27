@@ -81,6 +81,7 @@ class Cfg(L.Cfg):
     session: bytes = b"MDPIPE0001"
     watch: List[bytes] = field(default_factory=lambda: list(STOCKS))
     trading: int = N_SYM_ALL           # bit i: stock i trades when the reset ends; 0: not before the feed says so
+    far: int = 128                     # a packet this many messages ahead, or more, is not used unless the one before it confirms its number
     # microprice signal: with sig_en, also require  best ask - microprice <= sig_edge / 16 tick
     sig_en: int = 0
     sig_edge: int = 8                  # 0..15 sixteenths of a tick; 0 never fires
@@ -195,7 +196,8 @@ class Model:
         self.rejects: List[Tuple[int, int]] = []    # (symbol, reason mask) of every order the risk gate refused
         self.sig_stats = {"true": 0, "false": 0, "no_signal": 0}   # evaluations with the price condition true
         self.cid = 1
-        self.expected: Optional[int] = None
+        self.expected = 1                           # number of the next message that has not been used; it never goes back
+        self.cand: Optional[int] = None             # the same for a feed that is far ahead and that only one packet has shown so far
         self.emitted: List[bytes] = []              # messages handed to the book, in order
         self.emit_pos: List[Tuple[int, int]] = []   # per emitted message: (frame number, offset of its last byte)
         self.order_msg: List[int] = []              # per order: index into `emitted` of the message that triggered it
@@ -204,7 +206,7 @@ class Model:
         self.drops: List[int] = []
         self.orders_tx: List[bytes] = []
         self.st = dict(frm_good=0, frm_bad=0, msgs=0, ignored=0, gaps=0, dups=0,
-                       heartbeats=0, eos=0, trunc=0)
+                       heartbeats=0, eos=0, trunc=0, far=0)
 
     # ---- packet level ------------------------------------------------------
     def process_frame(self, f: bytes) -> None:
@@ -222,37 +224,35 @@ class Model:
             return
         self.st["frm_good"] += 1
         seq, count = be(f[52:60]), be(f[60:62])
-        if count == EOS_COUNT or count == 0:
-            self.st["eos" if count == EOS_COUNT else "heartbeats"] += 1
-            if self.expected is None:
-                self.expected = seq
-            elif seq > self.expected:
-                self.st["gaps"] += 1
-                self.expected = seq
-            return
-        if self.expected is None:
-            self.expected = seq
-        if seq > self.expected:
-            self.st["gaps"] += 1
-            self.expected = seq
+        has_msgs = count not in (0, EOS_COUNT)
+        blocks: List[Tuple[bytes, int]] = []        # the complete ones: (message, offset of its last byte)
         pos = BLOCKS_OFF
-        for k in range(count):
-            if pos + 2 > n:
-                self.st["trunc"] += 1
-                return
+        for _ in range(count if has_msgs else 0):
             ln = be(f[pos:pos + 2])
-            if ln < MIN_BLOCK or pos + 2 + ln > n:
+            if pos + 2 > n or ln < MIN_BLOCK or pos + 2 + ln > n:
                 self.st["trunc"] += 1
-                return
-            m = f[pos + 2:pos + 2 + ln]
+                break
+            blocks.append((f[pos + 2:pos + 2 + ln], pos + 1 + ln))
             pos += 2 + ln
-            if seq + k < self.expected:
-                self.st["dups"] += 1
-                continue
-            self.expected = seq + k + 1
+
+        ahead = seq - self.expected
+        confirmed = self.cand is not None and 0 <= seq - self.cand < c.far and len(blocks) > 0
+        if ahead >= c.far and not confirmed:
+            self.st["far"] += 1                     # perhaps a wrong number: nothing is used, but the next packet can confirm it
+            self.cand = (seq + len(blocks)) % 2**64
+            return
+        if ahead >= 0:
+            self.cand = None
+        self.st["gaps"] += ahead > 0
+        if not has_msgs:
+            self.st["eos" if count == EOS_COUNT else "heartbeats"] += 1
+        used = max(-ahead, 0)                       # so many at the front have been used already
+        self.st["dups"] += len(blocks[:used])
+        self.expected = (max(seq, self.expected) + len(blocks[used:])) % 2**64
+        for m, end in blocks[used:]:
             self.st["msgs"] += 1
             self.emitted.append(m)
-            self.emit_pos.append((fno, pos - 1))
+            self.emit_pos.append((fno, end))
             self._message(m)
 
     # ---- message level -----------------------------------------------------
@@ -414,7 +414,7 @@ class Model:
 
 
 # ------------------------------------------------------------------ generator
-def gen_traffic(rng: random.Random, cfg: Cfg, nframes: int, max_msgs: int = 10, halts: float = 0.0) -> List[bytes]:
+def gen_traffic(rng: random.Random, cfg: Cfg, nframes: int, max_msgs: int = 10, halts: float = 0.0, jumps: float = 0.0) -> List[bytes]:
     """Constrained-random MoldUDP64/ITCH stream.
 
     A private model tracks the exact book so the generator can target live
@@ -424,11 +424,12 @@ def gen_traffic(rng: random.Random, cfg: Cfg, nframes: int, max_msgs: int = 10, 
     refs, unknown refs, ignored message types, sequence gaps, duplicate and
     overlapping packets, heartbeats, end-of-session, and damaged headers.
     halts: the share of messages that are Trading Actions, see gen_halt; 0 changes nothing in the stream.
+    jumps: how often packets with a wrong sequence number or a long outage come between, see jump; 0 changes nothing either.
     """
     gm = Model(cfg)
     base, tick = cfg.base_px, cfg.tick
     thr = (cfg.buy_px - base) // tick
-    st = {"ref": 10**12, "ts": 34_200_000_000_000, "seq": 1000}
+    st = {"ref": 10**12, "ts": 34_200_000_000_000, "seq": 1}
     frames: List[bytes] = []
     last_data: List[Optional[bytes]] = [None]
     unwatched_refs: List[int] = []
@@ -547,7 +548,47 @@ def gen_traffic(rng: random.Random, cfg: Cfg, nframes: int, max_msgs: int = 10, 
             return pack_replace(ref, fresh_ref(), rng.randint(1, 3000), px_of(rng.randint(0, thr + 20)), ts())
         return add(SIDE_B, 0, 20)
 
+    def jump() -> List[bytes]:
+        """Packets with wrong numbers, or with right ones after a long outage.  st["seq"] is the number that the exchange gives the next message."""
+        def data(seq: int, n: int = 0) -> bytes:
+            return build_frame([pick_msg() for _ in range(n or rng.randint(1, 3))], cfg, seq % 2**64)
+        far, seq = cfg.far, st["seq"]
+        wrong = rng.choice((1 << rng.randrange(64), far, far - 1, rng.randint(1, 4 * far), rng.getrandbits(64)))
+        kind = rng.randrange(8)
+        if kind < 3:                                              # one packet with a wrong number instead of the right one
+            f = data(seq + wrong if kind else seq ^ wrong)
+            st["seq"] += be(f[60:62])
+            return [f] * rng.choice((1, 1, 2))                    # sometimes it comes twice
+        if kind == 3:                                             # a heartbeat or an end of session with a wrong number
+            return [build_frame([], cfg, (seq + wrong) % 2**64, count=rng.choice((0, EOS_COUNT)))] * rng.choice((1, 1, 2))
+        if kind == 4:                                             # two in a row that agree: silence until the feed gets there, so not too far
+            f, g = data(seq + far + rng.randint(-2, 2 * far), 1), None
+            g = data(be(f[52:60]) + 1)
+            st["seq"] += 1 + be(g[60:62])
+            return [f, g]
+        # an outage: the numbers go on far ahead, or just not far; between the first packets behind it may be an old one, a heartbeat, a copy, a wrong one
+        st["seq"] += rng.choice((far - 2, far - 1, far, far + 1, rng.randint(far, 100 * far), rng.randint(far, 1 << 40)))
+        out: List[bytes] = []
+        for _ in range(3):
+            f = data(st["seq"])
+            st["seq"] += be(f[60:62])
+            out.append(f)
+            k = rng.randrange(8)
+            if k == 0 and last_data[0] is not None:
+                out.append(last_data[0])
+            elif k == 1:
+                out.append(build_frame([], cfg, st["seq"]))
+            elif k == 2:
+                out.append(f)
+            elif k == 3:
+                out.append(data(st["seq"] + wrong))
+        return out
+
     for _ in range(nframes):
+        if jumps and rng.random() < jumps:
+            for f in jump():
+                gm.process_frame(f)
+                frames.append(f)
         r = rng.random()
         seq = st["seq"]
         if r < 0.03:                                              # heartbeat

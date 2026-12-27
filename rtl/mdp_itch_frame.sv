@@ -7,8 +7,10 @@
 //   * header checks: ethertype 0x0800, IPv4 IHL 5, UDP, dst port, session; frames
 //     shorter than 62 bytes are bad
 //   * count 0 = heartbeat, 0xFFFF = end of session: sequence sync only
-//   * sequence: first packet sets the expectation; seq > expected = gap (resync);
-//     seq < expected = the first (expected - seq) messages are duplicates
+//   * sequence: message 1 is expected after a reset, and the expected number never goes back, so no message is used twice.
+//     seq < expected = the first (expected - seq) messages are duplicates; seq > expected = gap, the packet is used and the
+//     expected number goes along; 2^FAR_W ahead or more = the packet is not used (`ev_far`) until the one before it confirms
+//     its number, see "sequence tracking".  Otherwise one wrong number would turn everything that follows into duplicates
 //   * a block shorter than 12 bytes ends the packet (counted as `ev_trunc`);
 //     so does a frame that ends before `count` complete blocks have arrived
 //   * a complete, non-duplicate block is presented on m_* for one cycle:
@@ -35,7 +37,9 @@
 //     nb_z_q    == (nb_q is in 0..15)        left_nz_q == (left_q != 0)
 // both derived without waiting for the nb / left adders.  Behaviour is unchanged.
 module mdp_itch_frame #(
-    parameter int TS_W = 40
+    parameter int TS_W  = 40,
+    parameter int FAR_W = 7             // 2^FAR_W: more messages than the largest packet has (1,514 bytes: 103), so the packet behind one that is
+                                        // lost or not used is never far ahead.  At most 16
 ) (
     input  logic         clk,
     input  logic         rst,
@@ -62,6 +66,7 @@ module mdp_itch_frame #(
     output logic         ev_hb,
     output logic         ev_eos,
     output logic         ev_gap,
+    output logic         ev_far,        // not used: far ahead, and not confirmed
     output logic         ev_trunc,
     output logic [15:0]  ev_msg,        // new messages in the frame
     output logic [15:0]  ev_dup         // duplicates in the frame
@@ -167,11 +172,9 @@ module mdp_itch_frame #(
     wire       sk = (jstart == 18'sd6);
 
     // ------------------------------------------------------------ units
-    logic [63:0] exp_q;
-    logic        has_exp_q;
+    logic [63:0] exp_q;                    // number of the next message that has not been used yet
     logic        sync1_q, sync2_q;
-    logic        gt_q, lt_q;
-    logic [63:0] diff_q;
+    logic        old_q, gap_q, far_q;      // the packet starts behind exp_q; ahead of it; so far ahead that none of its messages is used
     wire         tick = s_tvalid;
     logic        d0_msg, d0_dup, d1_msg, d1_dup;
     logic [15:0] l0, l1;
@@ -179,9 +182,9 @@ module mdp_itch_frame #(
     logic [319:0] msg0, msg1;
     logic [16:0] skip_q;
     // Earliest possible end: a 12..16-byte first block ends in beat 9, the cycle in which the sequence
-    // stage 2 (sync2_q) is only just writing skip_q.  Block 0 is a duplicate iff the new skip count is not 0,
-    // i.e. iff seq < expected, which stage 1 has already registered.
-    wire         skip_any = has_exp_q && lt_q;
+    // stage 2 (sync2_q) is only just writing skip_q.  Block 0 is not wanted iff the new skip count is not 0,
+    // i.e. iff the packet starts behind the expected number or is not used at all, which stage 1 has already registered.
+    wire         skip_any = old_q || far_q;
 
     mdp_itch_unit #(.TS_W(TS_W)) u0 (
         .clk(clk), .rst(rst), .tick(tick), .prv(prv), .cur(s_tdata),
@@ -202,43 +205,67 @@ module mdp_itch_frame #(
     assign m_data  = d1_msg ? msg1 : msg0;
 
     // ------------------------------------------------------------ sequence tracking
+    // exp_q never goes back: old packets may come at any time, late, from a second line or because somebody asked for them again, and none of
+    // their messages may be used twice.  So a number that is too high must not be believed too easily.  A packet "fits" a number if it starts
+    // there or less than 2^FAR_W messages behind it.  One that is ahead of exp_q and does not fit it is not used.  It only leaves the number
+    // behind its last message in cand_q.  If the next packet fits that one, two agree, and exp_q goes along.  Old packets in between do not
+    // matter, one that fits exp_q does: cand_q is forgotten.
+    // Only a packet with a message can confirm.  One without, a heartbeat for example, ends where it starts: a mere copy of it would fit.
+    //
     // While a frame runs its messages are only counted.  Two cycles after the last beat (fin_q) the last message has been counted, and
     // even for the shortest frame (62 bytes, it ends in beat 7) the compare is done.  Only then, and only for a good frame, does the expected
     // number move.  The next frame looks at it one cycle after its own beat 7, at least six cycles later.
     logic        fin_q, fin_ok_q;
     logic [15:0] n_msg_q, n_dup_q;
+    logic [63:0] cand_q;
+    logic        cand_vld_q, conf_q, many_q;                         // conf_q: far ahead, but the packet fits cand_q
+    logic [16:0] low_q;
+    wire  [64:0] ahead  = {1'b0, seq_q} - {1'b0, exp_q};             // bit 64: the packet starts in front of exp_q
+    wire         far    = !ahead[64] && (ahead[63:FAR_W] != '0);
+    /* verilator lint_off UNUSEDSIGNAL */
+    wire  [63:0] after  = seq_q - cand_q;                            // a packet in front of cand_q: a very large number
+    /* verilator lint_on UNUSEDSIGNAL */
+    wire         fits   = cand_vld_q && (after[63:FAR_W] == '0);
+    wire  [63:0] seq_e  = (gap_q ? seq_q : exp_q) + 64'(far_q ? n_dup_q : n_msg_q);   // behind the last message of this packet
+    wire         unused = far_q || (conf_q && n_msg_q == 16'd0);
 
     always_ff @(posedge clk) begin
         ev_hb   <= 1'b0;
         ev_eos  <= 1'b0;
         ev_gap  <= 1'b0;
+        ev_far  <= 1'b0;
         ev_msg  <= 16'd0;
         ev_dup  <= 16'd0;
         sync2_q <= sync1_q;
         fin_q    <= flush_q;
         fin_ok_q <= ev_good;                         // intact, and with a header that is for us
         if (rst) begin
-            exp_q <= 64'd0; has_exp_q <= 1'b0; skip_q <= 17'd0;
-            sync2_q <= 1'b0; gt_q <= 1'b0; lt_q <= 1'b0; diff_q <= 64'd0;
+            exp_q <= 64'd1; cand_q <= 64'd0; cand_vld_q <= 1'b0; skip_q <= 17'd0;
+            sync2_q <= 1'b0; old_q <= 1'b0; gap_q <= 1'b0; far_q <= 1'b0; conf_q <= 1'b0; many_q <= 1'b0; low_q <= 17'd0;
             fin_q <= 1'b0; fin_ok_q <= 1'b0; n_msg_q <= 16'd0; n_dup_q <= 16'd0;
         end else begin
             if (sync1_q) begin                       // stage 1: compare
-                gt_q   <= (seq_q > exp_q);
-                lt_q   <= (seq_q < exp_q);
-                diff_q <= exp_q - seq_q;
+                old_q  <= ahead[64];
+                gap_q  <= !ahead[64] && (ahead[63:0] != '0);
+                far_q  <= far && !fits;
+                conf_q <= far && fits;
+                many_q <= (ahead[64:16] != '1);      // not one of the 65,536 numbers in front of exp_q: then no block of the packet is wanted
+                low_q  <= ahead[16:0];
             end
-            if (sync2_q)                             // stage 2: how many blocks of this frame are duplicates
-                skip_q <= !skip_any ? 17'd0 : (diff_q > 64'h1FFFF) ? 17'h1FFFF : diff_q[16:0];
+            if (sync2_q)                             // stage 2: how many blocks of this frame are not wanted
+                skip_q <= !skip_any ? 17'd0 : many_q ? 17'h1FFFF : -low_q;
             n_msg_q <= fin_q ? 16'd0 : n_msg_q + 16'(m_valid);
             n_dup_q <= fin_q ? 16'd0 : n_dup_q + 16'(d0_dup | d1_dup);
             if (fin_ok_q) begin
-                has_exp_q <= 1'b1;
-                exp_q     <= ((!has_exp_q || gt_q) ? seq_q : exp_q) + 64'(n_msg_q);
-                ev_gap    <= has_exp_q && gt_q;
-                ev_hb     <= hb_q;
-                ev_eos    <= eos_q;
+                if (unused) cand_q <= seq_e;
+                else        exp_q  <= seq_e;
+                if (!old_q) cand_vld_q <= unused;
+                ev_far    <= unused;
+                ev_gap    <= gap_q && !unused;
+                ev_hb     <= hb_q  && !unused;
+                ev_eos    <= eos_q && !unused;
                 ev_msg    <= n_msg_q;
-                ev_dup    <= n_dup_q;
+                ev_dup    <= far_q ? 16'd0 : n_dup_q;
             end
         end
     end
@@ -319,6 +346,9 @@ module mdp_itch_frame #(
             if (trunc_done_q && (left_nz_q || infl_q || pend_q))
                 $fatal(1, "mdp_itch_frame: the tracker is still active after a dead block");
         end
+        // whatever numbers the packets carry
+        if (!rst && fin_ok_q && gap_q && !(seq_q > exp_q)) $fatal(1, "mdp_itch_frame: the expected number would go back");
+        if (!rst && far_q && m_valid)                      $fatal(1, "mdp_itch_frame: a message of a packet that is too far ahead is handed over");
     end
 `endif
 endmodule

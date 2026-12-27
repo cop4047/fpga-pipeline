@@ -25,10 +25,14 @@ vectors_itch/frames.bin vectors_itch/expected.txt: gen_itch_vectors.py ../model/
 vectors_itch/halts/frames.bin: gen_itch_vectors.py ../model/itch50.py ../model/mdp_model.py
 	python3 gen_itch_vectors.py --halts 0.03 --seed 2 --frames 10000 --out vectors_itch/halts
 
+vectors_itch/jumps/frames.bin: gen_itch_vectors.py ../model/itch50.py ../model/mdp_model.py
+	python3 gen_itch_vectors.py --jumps 0.1 --seed 3 --frames 10000 --out vectors_itch/jumps
+
 # ITCH 5.0 / MoldUDP64 version
-itch-check: cpu_itch50 vectors_itch/frames.bin vectors_itch/halts/frames.bin
+itch-check: cpu_itch50 vectors_itch/frames.bin vectors_itch/halts/frames.bin vectors_itch/jumps/frames.bin
 	./cpu_itch50 --check vectors_itch
 	./cpu_itch50 --check vectors_itch/halts
+	./cpu_itch50 --check vectors_itch/jumps
 
 itch-bench: cpu_itch50 vectors_itch/frames.bin
 	./cpu_itch50 --bench vectors_itch --pin $(PIN) --passes $(PASSES)

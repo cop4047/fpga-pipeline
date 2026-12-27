@@ -35,7 +35,7 @@ uint64_t num(const Keys& k, const char* n) { return std::stoull(k.at(n)); }
 void print(const char* who, const CheckSink& s, const Counters& k) {
     std::printf("%s\n", who);
     for (const auto* v : {&s.tob, &s.drop, &s.rej, &s.ord}) for (const std::string& l : *v) std::printf("%s\n", l.c_str());
-    std::printf("COUNTS %u %u %u %u %u %u %u %u %u %u %u\n", k.frm_good, k.frm_bad, k.msgs, k.ignored, k.gaps, k.dups, k.heartbeats, k.eos, k.trunc, k.drops, k.orders);
+    std::printf("COUNTS %u %u %u %u %u %u %u %u %u %u %u %u\n", k.frm_good, k.frm_bad, k.msgs, k.ignored, k.gaps, k.dups, k.heartbeats, k.eos, k.trunc, k.drops, k.orders, k.far);
 }
 
 void run_cpp(const Keys& k, const std::vector<Frame>& frames) {
@@ -135,7 +135,7 @@ struct Rtl {
         if (d.cnt_ovf) { std::fprintf(stderr, "a FIFO overflowed: too many orders for this harness\n"); std::exit(3); }
         Counters c;
         c.frm_good = d.cnt_frm_good; c.frm_bad = d.cnt_frm_bad; c.msgs = d.cnt_msg; c.ignored = d.cnt_ign; c.gaps = d.cnt_gap; c.dups = d.cnt_dup;
-        c.heartbeats = d.cnt_hb; c.eos = d.cnt_eos; c.trunc = d.cnt_trunc; c.drops = d.cnt_drop; c.orders = d.cnt_ord;
+        c.heartbeats = d.cnt_hb; c.eos = d.cnt_eos; c.trunc = d.cnt_trunc; c.drops = d.cnt_drop; c.orders = d.cnt_ord; c.far = d.cnt_far;
         print("rtl", s, c);
     }
 };

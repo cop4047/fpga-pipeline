@@ -82,7 +82,7 @@ module w2w_top (
         .tap_drop_valid, .tap_drop_reason(), .tap_rej_valid, .tap_rej_sym(), .tap_rej_reason(), .tap_trading(),
         .lat_valid, .lat_value, .lat_last(), .lat_min(), .lat_max(), .lat_sum(), .lat_cnt(),
         .hist_rd_en(1'b0), .hist_rd_bin('0), .hist_rd_valid(), .hist_rd_cnt(),
-        .cnt_frm_good, .cnt_frm_bad, .cnt_fcs, .cnt_hb(), .cnt_eos(), .cnt_gap(), .cnt_dup(), .cnt_trunc, .cnt_msg, .cnt_ign(), .cnt_drop, .cnt_ord,
+        .cnt_frm_good, .cnt_frm_bad, .cnt_fcs, .cnt_hb(), .cnt_eos(), .cnt_gap(), .cnt_far(), .cnt_dup(), .cnt_trunc, .cnt_msg, .cnt_ign(), .cnt_drop, .cnt_ord,
         .cnt_ovf, .cnt_rej, .cnt_kill(), .o_ready, .dbg_msgq_count(), .dbg_ordq_count());
     /* verilator lint_on PINCONNECTEMPTY */
     assign ord_v    = m_v;

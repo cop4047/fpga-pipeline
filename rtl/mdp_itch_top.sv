@@ -39,6 +39,7 @@ module mdp_itch_top #(
     parameter int XMSG_AW    = 5,        // two clocks: 32 places in the message crossing
     parameter int ORDQ_AW    = 7,        // 128 waiting orders; what that is enough for: see the order FIFO below
     parameter int ASYNC_CORE = 0,
+    parameter int FAR_W      = 7,        // a packet 2^FAR_W or more messages ahead is not used before the next one confirms it: see mdp_itch_frame
     parameter int TS_W       = 40       // timestamp = rtc[63 -: TS_W]: 32 bits of ns + 8 fractional bits
 ) (
     input  logic        clk,            // network clock (156.25 MHz for 10G)
@@ -132,6 +133,7 @@ module mdp_itch_top #(
     output logic [31:0] cnt_hb,
     output logic [31:0] cnt_eos,
     output logic [31:0] cnt_gap,
+    output logic [31:0] cnt_far,         // intact packets that were not used, because their sequence number was too far ahead to be believed
     output logic [31:0] cnt_dup,
     output logic [31:0] cnt_trunc,
     output logic [31:0] cnt_msg,
@@ -183,20 +185,20 @@ module mdp_itch_top #(
     wire [TS_W-1:0] ts_now = ptp_time[63 -: TS_W];
 
     // ---- framing (network domain) ---------------------------------------------------
-    logic         f_valid, f_commit, f_abort, ev_good, ev_bad, ev_hb, ev_eos, ev_gap, ev_trunc;
+    logic         f_valid, f_commit, f_abort, ev_good, ev_bad, ev_hb, ev_eos, ev_gap, ev_far, ev_trunc;
     logic [15:0]  f_len, ev_msg, ev_dup;
     logic [TS_W-1:0] f_ts;
     /* verilator lint_off UNUSEDSIGNAL */
     logic [319:0] f_data;          // only bytes 0..35 are used by the book
     /* verilator lint_on UNUSEDSIGNAL */
 
-    mdp_itch_frame #(.TS_W(TS_W)) u_frame (
+    mdp_itch_frame #(.TS_W(TS_W), .FAR_W(FAR_W)) u_frame (
         .clk(clk), .rst(rst_n), .cfg_dport(cfg_md_dport), .cfg_session(cfg_session),
         .s_tdata(s_tdata), .s_tkeep(s_tkeep), .s_tvalid(s_tvalid), .s_tlast(s_tlast), .s_tuser(s_tuser),
         .ts_now(ts_now),
         .m_valid(f_valid), .m_len(f_len), .m_ts(f_ts), .m_data(f_data), .m_commit(f_commit), .m_abort(f_abort),
         .ev_good(ev_good), .ev_bad(ev_bad), .ev_hb(ev_hb), .ev_eos(ev_eos),
-        .ev_gap(ev_gap), .ev_trunc(ev_trunc), .ev_msg(ev_msg), .ev_dup(ev_dup)
+        .ev_gap(ev_gap), .ev_far(ev_far), .ev_trunc(ev_trunc), .ev_msg(ev_msg), .ev_dup(ev_dup)
     );
 
     // ---- hold FIFO: {timestamp, length, first 36 bytes} ----------------------------
@@ -383,7 +385,7 @@ module mdp_itch_top #(
     always_ff @(posedge clk) begin
         if (rst_n) begin
             cnt_frm_good <= '0; cnt_frm_bad <= '0; cnt_hb   <= '0; cnt_eos  <= '0;
-            cnt_gap      <= '0; cnt_dup     <= '0; cnt_trunc <= '0; cnt_msg <= '0;
+            cnt_gap      <= '0; cnt_far     <= '0; cnt_dup   <= '0; cnt_trunc <= '0; cnt_msg <= '0;
             cnt_ovf_n    <= '0; cnt_kill    <= '0; cnt_fcs   <= '0;
         end else begin
             if (ev_good)        cnt_frm_good <= cnt_frm_good + 32'd1;
@@ -391,6 +393,7 @@ module mdp_itch_top #(
             if (ev_hb)          cnt_hb       <= cnt_hb       + 32'd1;
             if (ev_eos)         cnt_eos      <= cnt_eos      + 32'd1;
             if (ev_gap)         cnt_gap      <= cnt_gap      + 32'd1;
+            if (ev_far)         cnt_far      <= cnt_far      + 32'd1;
             cnt_dup <= cnt_dup + 32'(ev_dup);
             cnt_msg <= cnt_msg + 32'(ev_msg);
             if (ev_trunc)       cnt_trunc    <= cnt_trunc    + 32'd1;

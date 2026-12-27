@@ -4,9 +4,10 @@
   frames.bin    repeated [u32 little-endian length][frame bytes]
   With --signal the microprice signal and all risk limits are active and the traffic is an uncrossed market.
   With --halts P a share P of the messages are Trading Actions, and only every second stock trades at the start.
+  With --jumps P packets with wrong sequence numbers and long outages come between, in front of a share P of the packets.
   expected.txt  CFG lines, then the event streams and the final counters:
                   TOB sym bid_vld bid_px ask_vld ask_px | DROP reason | ORD <hex> | REJ sym mask
-                  COUNTS frm_good frm_bad msgs ignored gaps dups heartbeats eos trunc drops orders
+                  COUNTS frm_good frm_bad msgs ignored gaps dups heartbeats eos trunc drops orders far
 """
 import argparse
 import os
@@ -26,6 +27,7 @@ def main():
     ap.add_argument("--out", default=os.path.join(HERE, "vectors_itch"))
     ap.add_argument("--signal", action="store_true")
     ap.add_argument("--halts", type=float, default=0.0)
+    ap.add_argument("--jumps", type=float, default=0.0)
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
 
@@ -35,7 +37,8 @@ def main():
                     col_lo=1_500_500, col_hi=1_503_000)
     if a.halts:
         cfg.trading = I.N_SYM_ALL // 3
-    frames = (I.gen_quotes if a.signal else I.gen_traffic)(random.Random(a.seed), cfg, a.frames, halts=a.halts)
+    more = {} if a.signal else {"jumps": a.jumps}
+    frames = (I.gen_quotes if a.signal else I.gen_traffic)(random.Random(a.seed), cfg, a.frames, halts=a.halts, **more)
     m = I.Model(cfg)
     for f in frames:
         m.process_frame(f)

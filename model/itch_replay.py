@@ -418,9 +418,9 @@ def write_vectors(out: str, cfg: I.Cfg, frames: List[bytes], m: I.Model) -> None
         for sym, why in m.rejects:
             fh.write(f"REJ {sym} {why}\n")
         s = m.st
-        fh.write("COUNTS {} {} {} {} {} {} {} {} {} {} {}\n".format(
+        fh.write("COUNTS {} {} {} {} {} {} {} {} {} {} {} {}\n".format(
             s["frm_good"], s["frm_bad"], s["msgs"], s["ignored"], s["gaps"], s["dups"],
-            s["heartbeats"], s["eos"], s["trunc"], len(m.drops), len(m.orders_tx)))
+            s["heartbeats"], s["eos"], s["trunc"], len(m.drops), len(m.orders_tx), s["far"]))
 
 
 def write_replay(out: str, cfg: I.Cfg, frames: List[bytes], starts: List[int], opening_frames: int, m: Checked, info: dict) -> None:

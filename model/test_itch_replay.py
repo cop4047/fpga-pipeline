@@ -91,7 +91,7 @@ def test_packetise():
     for f in frames:
         assert len(f) <= R.MAX_FRAME
         m.process_frame(f)
-    assert m.emitted == [x for _, x in msgs] and m.expected == 77 + len(msgs) and m.st["gaps"] == m.st["dups"] == 0
+    assert m.emitted == [x for _, x in msgs] and m.expected == 77 + len(msgs) and (m.st["gaps"], m.st["dups"]) == (1, 0)     # messages 1 to 76 are missing
     assert all(b >= a + R.beats(f) + R.GAP_CYCLES for a, b, f in zip(starts, starts[1:], frames)), "more than 10 Gb/s"
     first = {f: i for i, (f, _) in reversed(list(enumerate(m.emit_pos)))}
     last = {f: i for i, (f, _) in enumerate(m.emit_pos)}

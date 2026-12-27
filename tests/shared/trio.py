@@ -16,7 +16,7 @@ import itch_replay as R                                              # noqa: E40
 
 BIN = os.environ.get("TRIO", os.path.join(HERE, "build", "trio"))
 WHO = ("model", "cpp", "rtl")
-COUNTS = ("frm_good", "frm_bad", "msgs", "ignored", "gaps", "dups", "heartbeats", "eos", "trunc", "drops", "orders")
+COUNTS = ("frm_good", "frm_bad", "msgs", "ignored", "gaps", "dups", "heartbeats", "eos", "trunc", "drops", "orders", "far")
 JOBS = int(os.environ.get("JOBS", 0)) or max(1, (os.cpu_count() or 2) // 2)
 RESET = 100                                                          # a reset takes about as long as this many small frames
 
@@ -27,7 +27,7 @@ class Result:
     drop: list = field(default_factory=list)                         # reasons
     rej: list = field(default_factory=list)                          # (symbol, reason mask)
     ord: list = field(default_factory=list)                          # order frames
-    n: dict = field(default_factory=dict)                            # the 11 counters
+    n: dict = field(default_factory=dict)                            # the 12 counters
 
     def best(self, sym=0):
         """(bid, ask) of a stock as last reported, None for an empty side."""

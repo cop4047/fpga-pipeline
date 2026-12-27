@@ -45,6 +45,7 @@ constexpr uint32_t TICK = 100;  // $0.01 in Price(4); the loader refuses other v
 constexpr size_t BLOCKS_OFF = 62, ORDER_FRAME_LEN = 91, MIN_BLOCK = 12;
 constexpr uint32_t OUCH_MAX_QTY = 999999, OUCH_MAX_PX = 1999999900;  // see model/itch50.py
 constexpr uint16_t EOS_COUNT = 0xFFFF;
+constexpr uint64_t FAR = 128;   // a packet this many messages ahead, or more, is not used unless the one before it confirms its number
 constexpr int SIG_MAX_SPREAD = 31, SIG_QW = 24;
 constexpr uint8_t SIDE_B = 0x42, SIDE_S = 0x53;
 enum : uint8_t {
@@ -92,7 +93,7 @@ struct Slot {
 
 struct Counters {
     uint32_t frm_good = 0, frm_bad = 0, msgs = 0, ignored = 0, gaps = 0, dups = 0, heartbeats = 0,
-             eos = 0, trunc = 0, drops = 0, orders = 0, rejects = 0;
+             eos = 0, trunc = 0, drops = 0, orders = 0, rejects = 0, far = 0;
 };
 
 template <class Sink>
@@ -129,14 +130,23 @@ public:
         k.frm_good++;
         const uint64_t seq = be64(f + 52);
         const uint16_t count = be16(f + 60);
-        if (count == EOS_COUNT || count == 0) {
-            (count == EOS_COUNT ? k.eos : k.heartbeats)++;
-            if (!has_exp_) { expected_ = seq; has_exp_ = true; }
-            else if (seq > expected_) { k.gaps++; expected_ = seq; }
-            return;
+        const bool no_msgs = count == EOS_COUNT || count == 0;
+        if (seq >= expected_) {  // expected_ never goes back; seq behind it: duplicates, see below
+            if (seq - expected_ >= FAR) {
+                // Believing one wrong number would turn everything that follows into duplicates, so the packet before has to have shown a number close to it.
+                const uint32_t whole = no_msgs ? 0 : complete_blocks(f, n, count);
+                if (!whole || !cand_vld_ || seq < cand_ || seq - cand_ >= FAR) {
+                    k.far++;
+                    k.trunc += !no_msgs && whole < count;
+                    cand_ = seq + whole;
+                    cand_vld_ = true;
+                    return;
+                }
+            }
+            cand_vld_ = false;
+            if (seq != expected_) { k.gaps++; expected_ = seq; }
         }
-        if (!has_exp_) { expected_ = seq; has_exp_ = true; }
-        if (seq > expected_) { k.gaps++; expected_ = seq; }
+        if (no_msgs) { (count == EOS_COUNT ? k.eos : k.heartbeats)++; return; }
         size_t pos = BLOCKS_OFF;
         for (uint32_t i = 0; i < count; i++) {
             if (pos + 2 > n) { k.trunc++; return; }
@@ -154,6 +164,16 @@ public:
     Counters k;
 
 private:
+    static uint32_t complete_blocks(const uint8_t* f, size_t n, uint32_t count) {
+        size_t pos = BLOCKS_OFF;
+        for (uint32_t i = 0; i < count; i++) {
+            const size_t ln = pos + 2 > n ? 0 : be16(f + pos);
+            if (ln < MIN_BLOCK || pos + 2 + ln > n) return i;
+            pos += 2 + ln;
+        }
+        return count;
+    }
+
     void drop(uint8_t r, Sink& s) { k.drops++; s.on_drop(r); }
 
     // level of a price, or -1
@@ -310,8 +330,8 @@ private:
     uint64_t mask_[N_SYM][2];
     bool fired_[N_SYM], trading_[N_SYM];
     uint32_t cid_ = 1;
-    uint64_t expected_ = 0;
-    bool has_exp_ = false;
+    uint64_t expected_ = 1, cand_ = 0;  // next message that has not been used; the same for a feed far ahead that only one packet has shown
+    bool cand_vld_ = false;
     uint8_t tmpl_[ORDER_FRAME_LEN];
 };
 
@@ -419,7 +439,7 @@ bool load(const std::string& dir, Vectors& v) {
         else if (tag == "COUNTS") {
             Counters& w = v.want;
             is >> w.frm_good >> w.frm_bad >> w.msgs >> w.ignored >> w.gaps >> w.dups >> w.heartbeats >>
-                w.eos >> w.trunc >> w.drops >> w.orders;
+                w.eos >> w.trunc >> w.drops >> w.orders >> w.far;  // folders from before 2026-12-25 have no far: 0
         }
     }
     if (v.cfg.tick != TICK) { std::fprintf(stderr, "tick %u unsupported (built for %u)\n", v.cfg.tick, TICK); return false; }
@@ -452,14 +472,14 @@ int check(const Vectors& v) {
     const Counters &a = p.k, &w = v.want;
     if (a.frm_good != w.frm_good || a.frm_bad != w.frm_bad || a.msgs != w.msgs || a.ignored != w.ignored ||
         a.gaps != w.gaps || a.dups != w.dups || a.heartbeats != w.heartbeats || a.eos != w.eos ||
-        a.trunc != w.trunc || a.drops != w.drops || a.orders != w.orders) {
-        std::printf("FAIL counters\n  cpu   = %u %u %u %u %u %u %u %u %u %u %u\n  model = %u %u %u %u %u %u %u %u %u %u %u\n",
+        a.trunc != w.trunc || a.drops != w.drops || a.orders != w.orders || a.far != w.far) {
+        std::printf("FAIL counters\n  cpu   = %u %u %u %u %u %u %u %u %u %u %u %u\n  model = %u %u %u %u %u %u %u %u %u %u %u %u\n",
                     a.frm_good, a.frm_bad, a.msgs, a.ignored, a.gaps, a.dups, a.heartbeats, a.eos, a.trunc,
-                    a.drops, a.orders, w.frm_good, w.frm_bad, w.msgs, w.ignored, w.gaps, w.dups, w.heartbeats,
-                    w.eos, w.trunc, w.drops, w.orders);
+                    a.drops, a.orders, a.far, w.frm_good, w.frm_bad, w.msgs, w.ignored, w.gaps, w.dups, w.heartbeats,
+                    w.eos, w.trunc, w.drops, w.orders, w.far);
         bad++;
     } else {
-        std::printf("ok   counters identical (msgs=%u ignored=%u gaps=%u dups=%u)\n", a.msgs, a.ignored, a.gaps, a.dups);
+        std::printf("ok   counters identical (msgs=%u ignored=%u gaps=%u dups=%u far=%u)\n", a.msgs, a.ignored, a.gaps, a.dups, a.far);
     }
     std::printf(bad ? "CHECK FAILED\n" : "CHECK PASSED: C++ output is bit-exact with the golden model\n");
     return bad ? 1 : 0;

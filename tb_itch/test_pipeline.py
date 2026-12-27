@@ -356,7 +356,7 @@ class Env:
         assert int(d.tap_trading.value) == test_book.trading_bits(m), f"stocks that trade: rtl={int(d.tap_trading.value):02x} model={m.trading}"
         s = m.st
         want = dict(cnt_rej=len(m.rejects), cnt_kill=0, cnt_frm_good=s["frm_good"], cnt_frm_bad=s["frm_bad"], cnt_hb=s["heartbeats"],
-                    cnt_eos=s["eos"], cnt_gap=s["gaps"], cnt_dup=s["dups"], cnt_trunc=s["trunc"],
+                    cnt_eos=s["eos"], cnt_gap=s["gaps"], cnt_far=s["far"], cnt_dup=s["dups"], cnt_trunc=s["trunc"],
                     cnt_msg=s["msgs"], cnt_ign=s["ignored"], cnt_drop=len(m.drops),
                     cnt_ord=len(m.orders_tx), cnt_fcs=self.n_bad)
         got = {k: int(getattr(d, k).value) for k in want}

@@ -47,7 +47,7 @@ class Env:
         self.open = []                       # messages of the frame that has not been judged yet
         self.verdicts, self.want_verdicts = [], []       # (cycle, intact?) per frame, as seen and as sent
         self.noise = random.Random(99)       # for s_tuser where nobody may look at it
-        self.ev = dict.fromkeys(("good", "bad", "hb", "eos", "gap", "trunc", "msg", "dup"), 0)
+        self.ev = dict.fromkeys(("good", "bad", "hb", "eos", "gap", "far", "trunc", "msg", "dup"), 0)
         self._clk = False
         self._mon = None
         self._ts_task = None
@@ -171,7 +171,7 @@ class Env:
         assert len(self.msgs) == len(exp), f"message count: rtl={len(self.msgs)} model={len(exp)}"
         st = m.st
         want = dict(good=st["frm_good"], bad=st["frm_bad"], hb=st["heartbeats"], eos=st["eos"],
-                    gap=st["gaps"], trunc=st["trunc"], msg=st["msgs"], dup=st["dups"])
+                    gap=st["gaps"], far=st["far"], trunc=st["trunc"], msg=st["msgs"], dup=st["dups"])
         assert self.ev == want, f"counters rtl={self.ev} model={want}"
         assert len(self.msgs) == st["msgs"] and not self.open
         if self.want_verdicts:                                      # (two tests drive the beats themselves)

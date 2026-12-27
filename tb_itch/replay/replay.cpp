@@ -109,7 +109,7 @@ int main(int argc, char** argv) {
             }
         }
     }
-    if (fr.size() != starts.size() || tobpos.size() != tob.want.size() || ordpos.size() != ord.want.size() || counts.size() != 11) {
+    if (fr.size() != starts.size() || tobpos.size() != tob.want.size() || ordpos.size() != ord.want.size() || counts.size() < 11 || counts.size() > 12) {
         std::fprintf(stderr, "%s: files do not belong together\n", dir.c_str());
         return 2;
     }
@@ -195,8 +195,9 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 400 || quiet < QUIET; i++) cycle();
 
     for (Stream* s : {&tob, &drop, &ord, &rej}) fail += !s->ok();
-    const uint32_t got[11] = {d.cnt_frm_good, d.cnt_frm_bad, d.cnt_msg, d.cnt_ign, d.cnt_gap, d.cnt_dup, d.cnt_hb, d.cnt_eos, d.cnt_trunc, d.cnt_drop, d.cnt_ord};
-    for (int i = 0; i < 11; i++)
+    counts.resize(12);                               // folders from before 2026-12-25 do not have the last one: 0
+    const uint32_t got[12] = {d.cnt_frm_good, d.cnt_frm_bad, d.cnt_msg, d.cnt_ign, d.cnt_gap, d.cnt_dup, d.cnt_hb, d.cnt_eos, d.cnt_trunc, d.cnt_drop, d.cnt_ord, d.cnt_far};
+    for (int i = 0; i < 12; i++)
         if (got[i] != counts[i]) { std::printf("FAIL counter %d: rtl=%u model=%u\n", i, got[i], counts[i]); fail++; }
     if (d.cnt_ovf) { std::printf("FAIL %u FIFO overflows\n", d.cnt_ovf); fail++; }
     if (d.cnt_fcs) { std::printf("FAIL %u frames counted as damaged\n", d.cnt_fcs); fail++; }
