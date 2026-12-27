@@ -52,12 +52,29 @@ enum : uint8_t {
     R_BAD_LEN = 1, R_BAD_SIDE, R_NOT_WATCHED, R_BAD_PRICE, R_BAD_QTY, R_COLLISION, R_DUP_REF, R_UNK_REF
 };
 
+struct PerStock {  // a price setting: assign one value for all stocks, or set them one by one
+    uint32_t v[N_SYM];
+    PerStock(uint32_t x) { for (uint32_t& y : v) y = x; }
+    uint32_t& operator[](size_t i) { return v[i]; }
+    uint32_t operator[](size_t i) const { return v[i]; }
+};
+// "123" for all stocks, or one value per stock with commas between them
+inline PerStock per_stock(const std::string& s) {
+    PerStock p(uint32_t(std::strtoull(s.c_str(), nullptr, 10)));
+    size_t at = s.find(',');
+    for (size_t i = 1; at != std::string::npos && i < size_t(N_SYM); i++, at = s.find(',', at + 1)) p[i] = uint32_t(std::strtoull(s.c_str() + at + 1, nullptr, 10));
+    return p;
+}
+
 struct Cfg {
-    uint32_t base_px = 1500000, buy_px = 1502500, qty = 100, tick = 100;
+    PerStock base_px = 1500000, buy_px = 1502500;
+    uint32_t qty = 100, tick = 100;
     bool en = true;
     // microprice signal and pre-trade risk limits, see model/itch50.py
     bool sig_en = false, kill = false;
-    uint32_t sig_edge = 8, max_qty = 0xFFFFFFFF, max_exp = 0xFFFFFFFF, col_lo = 0, col_hi = 0xFFFFFFFF;
+    bool x_guard = false;  // no order for a stock whose own book is locked or crossed
+    uint32_t sig_edge = 8, max_qty = 0xFFFFFFFF, max_exp = 0xFFFFFFFF;
+    PerStock col_lo = 0, col_hi = 0xFFFFFFFF;
     uint32_t tif = 0, min_qty = 0;
     uint8_t ouch[15] = {};  // token prefix 6, firm 4, display, capacity, intermarket sweep, cross type, customer type
     uint16_t md_dport = 26400, sport = 40000, o_dport = 9000;
@@ -176,10 +193,10 @@ private:
 
     void drop(uint8_t r, Sink& s) { k.drops++; s.on_drop(r); }
 
-    // level of a price, or -1
-    int level_of(uint32_t px) const {
-        if (px < c_.base_px) return -1;
-        const uint32_t d = px - c_.base_px;
+    // level of a price in the window of this stock, or -1
+    int level_of(uint32_t px, unsigned sym) const {
+        if (px < c_.base_px[sym]) return -1;
+        const uint32_t d = px - c_.base_px[sym];
         if (d % TICK) return -1;
         const uint32_t lv = d / TICK;
         return lv < uint32_t(N_LVL) ? int(lv) : -1;
@@ -234,7 +251,7 @@ private:
             int sym = -1;
             for (int i = 0; i < N_SYM; i++) if (c_.watch[i] == stock) { sym = i; break; }
             if (sym < 0) return drop(R_NOT_WATCHED, s);
-            const int lv = level_of(px);
+            const int lv = level_of(px, unsigned(sym));
             if (lv < 0) return drop(R_BAD_PRICE, s);
             if (shs == 0) return drop(R_BAD_QTY, s);
             Slot* sl;
@@ -255,12 +272,12 @@ private:
         // 'U' replace: the exchange has cancelled the old order in any case, so it goes even if the new one cannot be stored
         const uint64_t oldr = be64(m + 11), newr = be64(m + 19);
         const uint32_t shs = be32(m + 27), px = be32(m + 31);
-        const int lv = level_of(px);
         Slot* const o = find(oldr);
+        if (!o) return drop(R_UNK_REF, s);  // before the price is looked at: only the old order tells the stock, and with it the window
+        const int lv = level_of(px, o->sym);
         Slot* to = nullptr;
-        const uint8_t why = lv < 0 ? uint8_t(R_BAD_PRICE) : shs == 0 ? uint8_t(R_BAD_QTY) : !o ? uint8_t(R_UNK_REF) : place(newr, o, to);
+        const uint8_t why = lv < 0 ? uint8_t(R_BAD_PRICE) : shs == 0 ? uint8_t(R_BAD_QTY) : place(newr, o, to);
         if (why) drop(why, s);
-        if (!o) return;
         const uint8_t sym = o->sym, sd = o->side, olv = o->lvl;
         lvl_[sym][sd][olv] -= o->rem;
         set_mask(sym, sd, olv);
@@ -294,17 +311,17 @@ private:
     }
 
     uint8_t risk(uint8_t sym, uint32_t px) const {
-        return uint8_t((c_.qty == 0 || c_.qty > std::min(c_.max_qty, OUCH_MAX_QTY) ? 1 : 0) | (px < c_.col_lo || px > std::min(c_.col_hi, OUCH_MAX_PX) ? 2 : 0) |
+        return uint8_t((c_.qty == 0 || c_.qty > std::min(c_.max_qty, OUCH_MAX_QTY) ? 1 : 0) | (px < c_.col_lo[sym] || px > std::min(c_.col_hi[sym], OUCH_MAX_PX) ? 2 : 0) |
                        (uint64_t(exposure_[sym]) + c_.qty > c_.max_exp ? 4 : 0) | (c_.kill ? 8 : 0));
     }
 
     void post_update(uint8_t sym, Sink& s) {
         const uint64_t bm = mask_[sym][0], am = mask_[sym][1];
         const bool bv = bm != 0, av = am != 0;
-        const uint32_t bp = bv ? c_.base_px + (63 - __builtin_clzll(bm)) * TICK : 0;
-        const uint32_t ap = av ? c_.base_px + __builtin_ctzll(am) * TICK : 0;
+        const uint32_t bp = bv ? c_.base_px[sym] + (63 - __builtin_clzll(bm)) * TICK : 0;
+        const uint32_t ap = av ? c_.base_px[sym] + __builtin_ctzll(am) * TICK : 0;
         s.on_tob(sym, bv, bp, av, ap);
-        const bool cond = c_.en && trading_[sym] && av && ap <= c_.buy_px && (!c_.sig_en || (bv && signal(sym, bm, am)));
+        const bool cond = c_.en && trading_[sym] && av && ap <= c_.buy_px[sym] && !(c_.x_guard && bv && bp >= ap) && (!c_.sig_en || (bv && signal(sym, bm, am)));
         if (cond && !fired_[sym]) {
             fired_[sym] = true;  // a refused order uses up the trigger as well
             if (const uint8_t why = risk(sym, ap)) { k.rejects++; s.on_reject(sym, why); return; }
@@ -400,8 +417,9 @@ bool load(const std::string& dir, Vectors& v) {
             std::string k, val;
             is >> k >> val;
             auto num = [&] { return std::strtoull(val.c_str(), nullptr, 10); };
-            if (k == "base_px") v.cfg.base_px = num();
-            else if (k == "buy_px") v.cfg.buy_px = num();
+            if (k == "base_px") v.cfg.base_px = per_stock(val);
+            else if (k == "buy_px") v.cfg.buy_px = per_stock(val);
+            else if (k == "x_guard") v.cfg.x_guard = num();
             else if (k == "qty") v.cfg.qty = num();
             else if (k == "tick") v.cfg.tick = num();
             else if (k == "en") v.cfg.en = num();
@@ -409,8 +427,8 @@ bool load(const std::string& dir, Vectors& v) {
             else if (k == "sig_edge") v.cfg.sig_edge = num();
             else if (k == "max_qty") v.cfg.max_qty = num();
             else if (k == "max_exp") v.cfg.max_exp = num();
-            else if (k == "col_lo") v.cfg.col_lo = num();
-            else if (k == "col_hi") v.cfg.col_hi = num();
+            else if (k == "col_lo") v.cfg.col_lo = per_stock(val);
+            else if (k == "col_hi") v.cfg.col_hi = per_stock(val);
             else if (k == "kill") v.cfg.kill = num();
             else if (k == "md_dport") v.cfg.md_dport = num();
             else if (k == "dst_mac") v.cfg.dst_mac = num();

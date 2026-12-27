@@ -248,7 +248,10 @@ def test_limit_drops_do_not_tell_a_loss_from_a_foreign_message():
     assert (lost.drop, foreign.drop) == ([COLLISION, UNK_REF], [NOT_WATCHED, UNK_REF])
     left = same([frame(1, sell(1, 30)), frame(2, I.pack_replace(1, 2, 100, px(I.N_LVL)))])          # an order of a watched stock leaves the window
     never = same([frame(1, sell(1, 30)), frame(2, I.pack_replace(77, 2, 100, px(I.N_LVL)))])        # one of a foreign stock was never in it
-    assert (left.drop, left.n) == (never.drop, never.n) and left.best() != never.best()
+    assert (left.drop, never.drop) == ([BAD_PRICE], [UNK_REF]) and left.best() != never.best()      # until 2026-12-27 both were BAD_PRICE
+    left = same([frame(1, sell(1, 30)), frame(2, I.pack_replace(1, 2, 100, px(I.N_LVL))), frame(3, I.pack_replace(2, 3, 100, px(20)))])        # it comes back: lost
+    never = same([frame(1, sell(1, 30)), frame(2, I.pack_replace(77, 2, 100, px(I.N_LVL))), frame(3, I.pack_replace(2, 3, 100, px(20)))])     # never ours
+    assert (left.drop[1:], never.drop[1:]) == ([UNK_REF], [UNK_REF]) and left.best() == (None, None) and never.best() == (None, px(30))
 
 
 def test_limit_buys_on_a_crossed_book():

@@ -89,8 +89,9 @@ class Env:
         d.cfg_md_dport.value = c.md_dport
         d.cfg_session.value = int.from_bytes(c.session, "big")
         d.cfg_watch.value = sum(int.from_bytes(w, "big") << (64 * i) for i, w in enumerate(c.watch))
-        d.cfg_base_px.value = c.base_px
-        d.cfg_buy_px.value = c.buy_px
+        d.cfg_base_px.value = I.bus(c.base_px)
+        d.cfg_buy_px.value = I.bus(c.buy_px)
+        d.cfg_x_guard.value = c.x_guard
         d.cfg_qty.value = c.qty
         d.cfg_en.value = c.en
         d.cfg_trading.value = c.trading
@@ -128,8 +129,8 @@ class Env:
         d.cfg_sig_edge.value = c.sig_edge
         d.cfg_max_qty.value = c.max_qty
         d.cfg_max_exp.value = c.max_exp
-        d.cfg_col_lo.value = c.col_lo
-        d.cfg_col_hi.value = c.col_hi
+        d.cfg_col_lo.value = I.bus(c.col_lo)
+        d.cfg_col_hi.value = I.bus(c.col_hi)
         d.cfg_qty.value = c.qty
         d.risk_kill.value = c.kill
 
@@ -143,7 +144,8 @@ class Env:
         self.dut.risk_exp_clr.value = sum(1 << s for s in clear)
         for s in clear:
             self.model.clear_exposure(s)
-        for _ in range(300):                         # the collar table walks 64 levels, in the core clock domain
+        walk = test_book.WALK * (self.core_ps if ASYNC else self.net_ps) // self.net_ps + 10
+        for _ in range(walk):                        # the collar table walks all levels of all stocks, in the core clock domain
             await RisingEdge(self.dut.clk)
         self.dut.risk_exp_clr.value = 0
         for _ in range(10):
@@ -445,7 +447,7 @@ class Env:
 
 # --------------------------------------------------------------- shorthands
 def add(ref, side, shs, sym, lvl, cfg, mpid=False):
-    return I.pack_add(ref, side, shs, cfg.watch[sym], cfg.base_px + lvl * cfg.tick, mpid=mpid)
+    return I.pack_add(ref, side, shs, cfg.watch[sym], cfg.px(sym, lvl), mpid=mpid)
 
 
 def px(cfg, lvl):
@@ -1932,6 +1934,56 @@ async def test_replay_burst(dut):
     assert alone > 50
     dut._log.info(f"{len(frames)} frames, {len(lat)} book updates ({alone} alone in their frame), {len(env.orders)} orders; "
                   f"last byte -> book p50 {pct(lat, 50)}, p99 {pct(lat, 99)}, max {max(lat)} cycles")
+
+
+@cocotb.test()
+async def test_random_own(dut):
+    """Random traffic with a window, a threshold and a collar per stock and the guard against a locked or crossed book.  Prices of one stock often are
+    levels of another one.  Everything is compared with the model."""
+    env = Env(dut)
+    seeds = [int(s) for s in os.environ.get("ITCH_SEEDS", "1,2,3").split(",")]
+    n = int(os.environ.get("ITCH_FRAMES", "1500")) // 3
+    for seed in seeds:
+        orders = held = 0
+        for part, gen in enumerate((I.gen_traffic, I.gen_quotes, I.gen_traffic)):
+            rng = random.Random(seed * 10 + part)
+            cfg = test_book.own_cfg(rng, turn=((20, 30), (35, 45), (55, 63))[part], x_guard=int(part < 2), sig_en=int(part == 1), sig_edge=12)
+            if part == 2:
+                cfg.col_lo = [cfg.px(s, rng.randint(0, 20)) % 2**32 for s in range(I.N_SYM)]
+                cfg.col_hi = [min(x + rng.randint(5, 40) * 100, 2**32 - 1) for x in cfg.col_lo]
+            await env.start(cfg)
+            for f in gen(random.Random(seed * 10 + part), cfg, n):
+                await env.send_frame(f, rng, idle_in_frame=0.02, gap=rng.choice((0, 0, 1, 3)))
+            await env.drain()
+            env.check()
+            orders += len(env.orders)
+            held += sum(bool(cfg.x_guard and t[1] and t[3] and t[2] >= t[4] and t[4] <= cfg.buy_px[t[0]]) for t in env.tobs)
+        dut._log.info(f"seed {seed}: {orders} orders, {held} updates with a locked or crossed book at the threshold and the guard on")
+        assert n < 300 or (orders > 50 and held > 50)
+
+
+@cocotb.test()
+async def test_own_latency(dut):
+    """A window per stock and the guard take no cycle: from the last beat of the frame to the first beat of the order 4 cycles, for every stock, and the price
+    in the order is the one of the offer.  In one session a price of $200,000 or more in a stock's window is refused by the collar of its own."""
+    env = Env(dut)
+    base = [1_500_000 + 1_000_037 * s for s in range(I.N_SYM - 1)] + [1_999_999_900 - 500]
+    cfg = I.Cfg(base_px=base, buy_px=[b + 6300 for b in base], x_guard=1)
+    await env.start(cfg)
+    cycles, seq = [], 1
+    for s in range(I.N_SYM):
+        await env.send_frame(I.build_frame([add(100 + s, I.SIDE_B, 5, s, 3, cfg)], cfg, seq))
+        t = await env.send_frame(I.build_frame([add(200 + s, I.SIDE_S, 5, s, 4 + s % 2, cfg)], cfg, seq + 1), gap=20)
+        seq += 2
+        await env.drain()
+        cycles.append(round((env.order_first_t[-1] - t) / PERIOD_PS) - 1)
+    last = I.N_SYM - 1
+    await env.send_frame(I.build_frame([I.pack_delete(200 + last), add(300, I.SIDE_S, 5, last, 6, cfg)], cfg, seq))         # $200,000.00
+    await env.drain()
+    env.check()
+    assert [(cfg.watch.index(o["stock"]), o["price"]) for o in map(parse_ouch, env.orders)] == [(s, base[s] + (4 + s % 2) * 100) for s in range(I.N_SYM)]
+    assert env.rejects == [(last, I.RJ_COLLAR)]
+    assert ASYNC or cycles == [TTT] * I.N_SYM, cycles
 
 
 @cocotb.test()

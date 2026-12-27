@@ -39,6 +39,7 @@ def two_steps(m, dropped):
 
 SEEDS = [int(s) for s in os.environ.get("ITCH_SEEDS", "1,2,3").split(",")]
 N_MSG = int(os.environ.get("BOOK_MSGS", "6000"))
+WALK = 2 * I.N_SYM * 64 + 10                              # cycles until a changed threshold or collar is in force (docs/ITCH50.md)
 
 # forwarding paths and cache moves; every one has to be exercised (names of 1-bit signals in the RTL, see cover())
 COVER = {}
@@ -103,8 +104,7 @@ class Bench:
         d.in_len.value = 0
         d.in_data.value = 0
         d.in_ts.value = 0
-        d.cfg_base_px.value = cfg.base_px
-        d.cfg_buy_px.value = cfg.buy_px
+        self.prices()
         d.cfg_qty.value = cfg.qty
         d.cfg_en.value = cfg.en
         d.cfg_trading.value = cfg.trading
@@ -112,8 +112,7 @@ class Bench:
         d.cfg_sig_edge.value = cfg.sig_edge
         d.cfg_max_qty.value = cfg.max_qty
         d.cfg_max_exp.value = cfg.max_exp
-        d.cfg_col_lo.value = cfg.col_lo
-        d.cfg_col_hi.value = cfg.col_hi
+        d.cfg_x_guard.value = cfg.x_guard
         d.kill.value = 0
         d.exp_clr.value = 0
         d.cfg_watch.value = sum(int.from_bytes(w, "big") << (64 * i) for i, w in enumerate(cfg.watch))
@@ -126,8 +125,24 @@ class Bench:
                 break
         else:
             raise AssertionError("ready never asserted")
-        for _ in range(300):                              # price, collar and threshold tables
+        for _ in range(WALK):                             # threshold and collar table
             await RisingEdge(d.clk)
+
+    def prices(self):
+        d, c = self.d, self.cfg
+        d.cfg_base_px.value = I.bus(c.base_px)
+        d.cfg_buy_px.value = I.bus(c.buy_px)
+        d.cfg_col_lo.value = I.bus(c.col_lo)
+        d.cfg_col_hi.value = I.bus([min(x, I.OUCH_MAX_PX) for x in I.each(c.col_hi)])     # as mdp_itch_top does it
+
+    async def change(self, **kw):
+        """Other thresholds and collars without a reset; returns when they have to be in force."""
+        assert set(kw) <= {"buy_px", "col_lo", "col_hi"}
+        for k, v in kw.items():
+            setattr(self.cfg, k, v)
+        self.prices()
+        for _ in range(WALK):
+            await RisingEdge(self.d.clk)
 
     def offer(self, msg, ts=0):
         b = msg[:36]
@@ -159,7 +174,7 @@ class Bench:
             if int(d.rej_valid.value):
                 got.append(("rej", int(d.rej_sym.value), int(d.rej_reason.value)))
             if int(d.ord_valid.value):
-                got.append(("ord", int(d.ord_sym.value), int(d.ord_lvl.value), int(d.ord_qty.value), int(d.ord_ts.value)))
+                got.append(("ord", int(d.ord_sym.value), int(d.ord_base.value) + int(d.ord_lvl.value) * cfg.tick, int(d.ord_qty.value), int(d.ord_ts.value)))
             exp = want.pop(cyc, [])
             assert sorted(got) == sorted(exp), f"cycle {cyc}, around message {k}: rtl={got} model={exp}"
             trades = says.pop(cyc, trades)
@@ -211,9 +226,29 @@ class Bench:
             ev(done, ("rej", s, why))
         for f in m.orders_tx[n[3]:]:
             o = f[42:]
-            ev(done, ("ord", cfg.watch.index(o[20:28]), (I.be(o[28:32]) - cfg.base_px) // cfg.tick, I.be(o[16:20]), k))
+            ev(done, ("ord", cfg.watch.index(o[20:28]), I.be(o[28:32]), I.be(o[16:20]), k))
         if m.st["ignored"] != n[4]:
             ev(cyc + 3, ("ign",))
+
+
+def own_cfg(rng, turn=(20, 30), **kw):
+    """A window of its own for every stock: next to that of another stock or overlapping with it, on its price grid or not; anywhere; or so close to 2^32 that
+    the upper levels do not exist.  The threshold is at one of the levels `turn`, sometimes between two.  A name may be in the list twice, with two windows."""
+    base, buy = [], []
+    for i in range(I.N_SYM):
+        k = rng.random()
+        if i and k < 0.6:
+            b = rng.choice(base) + rng.randint(-65, 65) * 100 + rng.choice((0, 0, 1, 50, rng.randrange(100)))
+        elif k < 0.9:
+            b = rng.randrange(10**8)
+        else:
+            b = 2**32 - rng.randint(20, 70) * 100 + rng.randrange(100)
+        base.append(min(max(b, 0), 2**32 - 1))
+        buy.append(min(base[-1] + rng.randint(*turn) * 100 + rng.choice((0, 0, 99)), 2**32 - 1))
+    watch = list(I.STOCKS)
+    if rng.random() < 0.3:
+        watch[I.N_SYM - 1] = watch[0]
+    return I.Cfg(base_px=base, buy_px=buy, watch=watch, **kw)
 
 
 def hot_traffic(rng, cfg, n, sets=2, levels=8, syms=2, base=20, crossed=True, deep=False, halts=0.0):
@@ -223,7 +258,12 @@ def hot_traffic(rng, cfg, n, sets=2, levels=8, syms=2, base=20, crossed=True, de
     gm = I.Model(cfg)
     out, prev = [], 1
     refs = [s + k * I.N_SET + t * I.N_KEY for s in range(1, sets + 1) for k, t in ((0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (5, 0), (0, 5), (3, 1))]
-    px = lambda l: cfg.base_px + l * cfg.tick
+    own = not isinstance(cfg.base_px, int)
+
+    def px(l, s):                                                # of stock s; with a window per stock sometimes a price of another stock
+        if own and rng.random() < 0.06:
+            s = rng.randrange(I.N_SYM)
+        return cfg.px(s, l) % 2**32
     while len(out) < n:
         if halts and rng.random() < halts:
             out.append(I.gen_halt(rng, cfg, gm.trading, syms=syms))
@@ -242,21 +282,24 @@ def hot_traffic(rng, cfg, n, sets=2, levels=8, syms=2, base=20, crossed=True, de
         shs = rng.choice((1, 1, 2, 3, 100))
         k = rng.random()
         if (e is None and k < 0.85) or k < 0.08:
-            m = I.pack_add(ref, side, shs, cfg.watch[rng.randrange(syms)], px(lvl), mpid=rng.random() < 0.1)
+            s = rng.randrange(syms)
+            m = I.pack_add(ref, side, shs, cfg.watch[s], px(lvl, s), mpid=rng.random() < 0.1)
         elif k < 0.35:
             q = rng.choice((1, e[4], max(e[4] - 1, 1), e[4] + 1)) if e else 1
-            m = rng.choice((I.pack_exec(ref, q), I.pack_exec(ref, q, with_price=True, px=px(3)), I.pack_cancel(ref, q)))
+            m = rng.choice((I.pack_exec(ref, q), I.pack_exec(ref, q, with_price=True, px=px(3, 0)), I.pack_cancel(ref, q)))
         elif k < 0.55:
             m = I.pack_delete(ref)
         elif k < 0.92:
-            m = I.pack_replace(ref, rng.choice(refs), shs, px(lvl))
+            new = rng.choice(refs)
+            m = I.pack_replace(ref, new, shs, px(lvl, e[1] if e else 0))
         elif k < 0.94:
             m = I.pack_other(ord("S"))
         else:                                                    # refused, about an order in the table: must leave no trace, except that a replace removes it
-            m = rng.choice((I.pack_exec(ref, 0), I.pack_replace(ref, ref, 5, px(64)), I.pack_add(ref, 0x58, 1, cfg.watch[0], px(1)),
-                            I.pack_add(ref, side, 1, cfg.watch[0], px(64)), I.pack_add(ref, side, 0, cfg.watch[0], px(1)),
-                            I.pack_add(ref, side, 1, b"NOTHERE ", px(1)), I.pack_add(ref, side, 1, cfg.watch[0], px(1)) + b"\0",
-                            I.pack_delete(ref) + b"\0", I.pack_exec(ref, 1)[:-1], I.pack_replace(ref, ref, 5, px(1)) + b"\0"))
+            s = e[1] if e else 0
+            m = rng.choice((I.pack_exec(ref, 0), I.pack_replace(ref, ref, 5, px(64, s)), I.pack_add(ref, 0x58, 1, cfg.watch[0], px(1, 0)),
+                            I.pack_add(ref, side, 1, cfg.watch[0], px(64, 0)), I.pack_add(ref, side, 0, cfg.watch[0], px(1, 0)),
+                            I.pack_add(ref, side, 1, b"NOTHERE ", px(1, 0)), I.pack_add(ref, side, 1, cfg.watch[0], px(1, 0)) + b"\0",
+                            I.pack_delete(ref) + b"\0", I.pack_exec(ref, 1)[:-1], I.pack_replace(ref, ref, 5, px(1, s)) + b"\0"))
         prev = I.be(m[19:27]) if two_slots(m) else ref
         gm._message(m)
         out.append(m)
@@ -288,6 +331,126 @@ async def test_hazards_random(dut):
     need = 10 * len(SEEDS) * N_MSG // 6000
     low = {k: v for k, v in COVER.items() if v < need}
     assert len(COVER) == 24 and not low, f"paths hardly exercised: {low} of {sorted(COVER)}"
+
+
+@cocotb.test()
+async def test_own_random(dut):
+    """Dependent messages in every slot, a window, a threshold and a collar per stock, the guard on in half of the parts."""
+    b = Bench(dut)
+    seen = dict(orders=0, refused=0, held=0, bad_price=0)
+    for seed in SEEDS:
+        for part in range(6):
+            rng = random.Random(seed * 1000 + part)
+            cfg = own_cfg(rng, sig_en=int(part == 5), sig_edge=12, x_guard=int(part % 2 == 0), max_exp=rng.choice((4000, 0xFFFFFFFF)))
+            if part > 2:
+                cfg.col_lo = [cfg.px(s, rng.randint(0, 24)) % 2**32 for s in range(I.N_SYM)]
+                cfg.col_hi = [min(x + rng.randint(0, 20) * 100, 2**32 - 1) for x in cfg.col_lo]
+            await b.start(cfg)
+            idle = 0.3 if part == 1 else 0.0
+            msgs = hot_traffic(rng, cfg, N_MSG // 6, sets=(1, 6, 2, 10, 4, 6)[part], levels=(8, 20, 8, 30, 12, 8)[part], syms=(1, I.N_SYM, 2, I.N_SYM, 3, 2)[part], crossed=part != 5, deep=part % 2 == 1, halts=0.01)
+            await b.run(msgs, idle, rng)
+            m = b.model
+            seen["orders"] += len(m.orders_tx)
+            seen["refused"] += len(m.rejects)
+            seen["held"] += sum(bool(cfg.x_guard and t.bid_vld and t.ask_vld and t.bid_px >= t.ask_px and t.ask_px <= cfg.buy_px[t.sym]) for t in m.tobs)
+            seen["bad_price"] += m.drops.count(4)
+    dut._log.info(f"windows per stock: {seen}")
+    assert all(v > 20 * len(SEEDS) * N_MSG // 6000 for v in seen.values()), seen
+
+
+@cocotb.test()
+async def test_own_windows(dut):
+    """The same price is a level of one stock and none of another; written down by hand.  Stocks 0 and 1 overlap by half a window, stock 2 is half a tick off
+    the grid of stock 0, stock 3 ends above 2^32.  Then the name of stock 0 stands in the list again, with another window: the first one counts."""
+    b = Bench(dut)
+    A, top = 1_500_000, 2**32 - 3000
+    base = [A, A + 3200, A + 50, top] + [A] * (I.N_SYM - 4)
+    cfg = I.Cfg(base_px=base, buy_px=[A + 1000, A + 3200, A, top - 1] + [0] * (I.N_SYM - 4))
+    w, U = cfg.watch, I.pack_replace
+    add = lambda ref, s, p: I.pack_add(ref, S, 5, w[s], p)
+    # message, its reason if it is dropped, price of the order that it makes
+    steps = [(add(1, 0, A + 4000), 0, None), (add(2, 1, A + 4000), 0, None),            # level 40 of stock 0, 8 of stock 1
+             (add(3, 1, A), 4, None), (add(4, 0, A + 6400), 4, None),                   # only the other one has it
+             (U(2, 5, 5, A + 3200), 0, A + 3200),                                       # level 0 of stock 1
+             (U(1, 6, 5, A + 6400), 4, None),                                           # a level of stock 1, but order 1 was of stock 0
+             (U(77, 78, 5, A), 8, None), (U(77, 78, 5, 3), 8, None), (U(77, 78, 0, A), 8, None), (U(77, 77, 0, 3), 8, None),       # an unknown order has no window: always reason 8
+             (U(5, 7, 0, 3), 4, None),                                                  # the price is looked at before the size
+             (add(8, 0, A + 1000), 0, A + 1000), (add(9, 1, A + 3300), 0, None),
+             (add(10, 2, A + 100), 4, None), (add(10, 2, A + 50), 0, None), (add(11, 2, A + 6350), 0, None), (add(12, 2, A + 6450), 4, None),
+             (add(13, 3, 2**32 - 100), 0, None), (add(14, 3, 0), 4, None), (add(14, 3, 100), 4, None), (add(14, 3, top), 0, None), (add(15, 3, A), 4, None)]
+    for idle in (0.0, 0.6):
+        await b.start(cfg)
+        await b.run([m for m, _, _ in steps], idle, random.Random(5))
+        assert b.model.drops == [r for _, r, _ in steps if r]
+        assert [I.be(f[70:74]) for f in b.model.orders_tx] == [p for _, _, p in steps if p]
+    twice = I.Cfg(base_px=[A, A + 3200, A + 6400, A] + [A] * (I.N_SYM - 4), buy_px=[A + 500, 0, A + 9000, 0] + [0] * (I.N_SYM - 4), watch=[w[0], w[1], w[0], *w[3:]])
+    await b.start(twice)
+    await b.run([add(1, 0, A + 6400), add(1, 0, A + 6000), add(2, 0, A + 600), add(3, 0, A + 500), U(3, 4, 5, A + 6400)])
+    assert b.model.drops == [4, 4] and [I.be(f[70:74]) for f in b.model.orders_tx] == [A + 500] and {t.sym for t in b.model.tobs} == {0}
+
+
+@cocotb.test()
+async def test_own_limits(dut):
+    """Threshold and collar of every stock at every level: an offer alone in the book fires if it is at the threshold of its stock or below, and is refused
+    outside its collar.  The settings change without a reset, and have to be in force after the time that docs/ITCH50.md gives."""
+    b = Bench(dut)
+    rng = random.Random(17)
+    cfg = own_cfg(rng)
+    cfg.base_px = [min(x, 2**32 - 6400) for x in cfg.base_px]                         # every level exists
+    cfg.watch = list(I.STOCKS)
+    await b.start(cfg)
+    fired = refused = 0
+    for _ in range(5):
+        pick = lambda: [max(0, min(2**32 - 1, x + rng.randint(-1, 64) * 100 + rng.choice((-1, 0, 0, 1)))) for x in cfg.base_px]
+        await b.change(buy_px=pick(), col_lo=pick(), col_hi=pick())
+        n = len(b.model.orders_tx), len(b.model.rejects)
+        want, no, msgs = [], [], []
+        for l in range(64):
+            for s in range(I.N_SYM):
+                p = cfg.base_px[s] + l * 100
+                msgs += [I.pack_add(1 + s, S, 5, cfg.watch[s], p), I.pack_delete(1 + s)]
+                if p <= cfg.buy_px[s]:
+                    (want if cfg.col_lo[s] <= p <= min(cfg.col_hi[s], 1_999_999_900) else no).append((s, p))
+        await b.run(msgs)
+        assert [(cfg.watch.index(f[62:70]), I.be(f[70:74])) for f in b.model.orders_tx[n[0]:]] == want
+        assert b.model.rejects[n[1]:] == [(s, I.RJ_COLLAR) for s, _ in no]
+        fired, refused = fired + len(want), refused + len(no)
+    assert fired > 50 and refused > 50, (fired, refused)
+
+
+@cocotb.test()
+async def test_guard(dut):
+    """cfg_x_guard: no order while the stock's own best bid is at its best ask or above it.  Written down by hand, with the guard and without it."""
+    b = Bench(dut)
+    A = 1_500_000
+    w = I.STOCKS
+    add = lambda ref, side, l, s=0: I.pack_add(ref, side, 5, w[s], A + l * 100)
+    # message, level of its order with the guard, and without it.  Threshold: level 25
+    steps = [(add(1, B, 20), None, None),
+             (add(2, S, 15), None, 15),                                  # crossed by 5 levels
+             (I.pack_delete(1), 15, None),                               # nothing crosses any more: the trigger was not used up
+             (I.pack_delete(2), None, None),
+             (add(3, B, 10), None, None),
+             (add(4, S, 10), None, 10),                                  # locked
+             (add(5, S, 10), None, None),
+             (I.pack_replace(3, 6, 5, A + 900), 10, None),               # one level apart
+             (add(7, B, 63), None, None),                                # crossed by the whole window
+             (I.pack_cancel(7, 4), None, None),
+             (add(8, S, 5, 1), 5, 5),                                    # another stock, which has no bid at all
+             (I.pack_exec(7, 1), 10, None),                              # uncrossed again: a new order, as after a halt
+             (add(9, B, 0), None, None),
+             (add(10, S, 0), None, None),                                # locked at the lowest level; without the guard the trigger is still used up
+             (add(11, B, 0, 1), None, None)]
+    for guard in (1, 0):
+        for idle in (0.0, 0.6):
+            await b.start(I.Cfg(x_guard=guard))
+            await b.run([s[0] for s in steps], idle, random.Random(3))
+            got = [(I.be(f[70:74]) - A) // 100 for f in b.model.orders_tx]
+            assert got == [s[2 - guard] for s in steps if s[2 - guard] is not None] and not b.model.rejects, (guard, got)
+    # the guard goes before the limits: a book that is held back is not reported as refused, and uses up no exposure
+    await b.start(I.Cfg(x_guard=1, max_exp=100))
+    await b.run([m for _ in range(4) for m in (add(1, B, 20), add(2, S, 15), I.pack_delete(2), I.pack_delete(1))] + [add(3, S, 15), I.pack_delete(3), add(4, S, 15)])
+    assert len(b.model.orders_tx) == 1 and b.model.rejects == [(0, I.RJ_EXPOSURE)]
 
 
 @cocotb.test()

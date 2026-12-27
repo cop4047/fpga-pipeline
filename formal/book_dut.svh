@@ -6,8 +6,9 @@
     input logic clk, rst, in_valid,
     input logic [15:0]  in_len,
     input logic [287:0] in_data,
-    input logic         cfg_en, cfg_sig_en, kill,
-    input logic [31:0]  cfg_base_px, cfg_buy_px, cfg_qty, cfg_max_qty, cfg_max_exp, cfg_col_lo, cfg_col_hi,
+    input logic         cfg_en, cfg_sig_en, cfg_x_guard, kill,
+    input logic [31:0]  cfg_qty, cfg_max_qty, cfg_max_exp,
+    input logic [(1<<SYM_W)*32-1:0] cfg_base_px, cfg_buy_px, cfg_col_lo, cfg_col_hi,
     input logic [3:0]   cfg_sig_edge,
     input logic [(1<<SYM_W)-1:0]    cfg_trading, exp_clr,
     input logic [(1<<SYM_W)*64-1:0] cfg_watch,
@@ -31,7 +32,7 @@
 
     logic in_ready;
     mdp_itch_book #(.SYM_W(SYM_W), .LVL_W(LVL_W), .ORD_AW(ORD_AW), .WAY_W(WAY_W)) dut (
-        .*, .in_ts('0), .ready(), .busy(), .fire_px(), .fire_sig(), .fire_neg(), .ord_valid(), .ord_sym(), .ord_lvl(), .ord_qty(), .ord_ts(),
+        .*, .in_ts('0), .ready(), .busy(), .fire_px(), .fire_sig(), .fire_neg(), .ord_valid(), .ord_sym(), .ord_lvl(), .ord_base(), .ord_qty(), .ord_ts(),
         .rej_valid(), .rej_sym(), .rej_reason(), .trading(), .drop_valid(), .drop_reason(), .ign_valid(),
         .tob_valid(), .tob_sym(), .tob_bid_vld(), .tob_bid_px(), .tob_ask_vld(), .tob_ask_px());
 

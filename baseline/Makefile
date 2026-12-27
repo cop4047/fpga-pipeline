@@ -28,11 +28,19 @@ vectors_itch/halts/frames.bin: gen_itch_vectors.py ../model/itch50.py ../model/m
 vectors_itch/jumps/frames.bin: gen_itch_vectors.py ../model/itch50.py ../model/mdp_model.py
 	python3 gen_itch_vectors.py --jumps 0.1 --seed 3 --frames 10000 --out vectors_itch/jumps
 
+vectors_itch/own/frames.bin: gen_itch_vectors.py ../model/itch50.py ../model/mdp_model.py
+	python3 gen_itch_vectors.py --own --halts 0.01 --seed 4 --frames 10000 --out vectors_itch/own
+
+vectors_itch/ownsig/frames.bin: gen_itch_vectors.py ../model/itch50.py ../model/mdp_model.py
+	python3 gen_itch_vectors.py --own --signal --seed 5 --frames 5000 --out vectors_itch/ownsig
+
 # ITCH 5.0 / MoldUDP64 version
-itch-check: cpu_itch50 vectors_itch/frames.bin vectors_itch/halts/frames.bin vectors_itch/jumps/frames.bin
+itch-check: cpu_itch50 vectors_itch/frames.bin vectors_itch/halts/frames.bin vectors_itch/jumps/frames.bin vectors_itch/own/frames.bin vectors_itch/ownsig/frames.bin
 	./cpu_itch50 --check vectors_itch
 	./cpu_itch50 --check vectors_itch/halts
 	./cpu_itch50 --check vectors_itch/jumps
+	./cpu_itch50 --check vectors_itch/own
+	./cpu_itch50 --check vectors_itch/ownsig
 
 itch-bench: cpu_itch50 vectors_itch/frames.bin
 	./cpu_itch50 --bench vectors_itch --pin $(PIN) --passes $(PASSES)

@@ -271,7 +271,7 @@ class Checked(I.Model):
                 n["add_collision"] += self.drops[-1] in (I.R_COLLISION, I.R_DUP_REF)
         best = self.full.best(sym)
         right = self.tob[sym] == best
-        inside = best[0] and best[2] and self._level(best[1]) is not None and self._level(best[3]) is not None
+        inside = best[0] and best[2] and self._level(best[1], sym) is not None and self._level(best[3], sym) is not None
         n["bbo_right"] += right
         n["best_in_window"] += bool(inside)
         n["bbo_right_in_window"] += bool(inside and right)
@@ -285,23 +285,31 @@ def shift_price(m: bytes, off: int) -> bytes:
     return m[:at] + struct.pack(">I", max(0, I.be(m[at:at + 4]) - off)) + m[at + 4:]
 
 
-def cut_window(msgs: Iterable[bytes], cfg: I.Cfg, start_ns: int, count: int, shift: bool):
+def cut_window(msgs: Iterable[bytes], cfg: I.Cfg, start_ns: int, count: int, shift: bool, own: bool = False):
     """(opening book as Adds, [(ns, message)], price offset per symbol) for `count` messages of the full feed from start_ns.
 
     The opening book and the offsets use only messages before start_ns.  With `shift` every watched stock is moved by a whole
     number of ticks, so that its mid price at start_ns is the middle of the design's price window; sizes, order,
-    spreads and price changes stay as they are.  All 8 symbols share one base price in the design, so without it at most one fits."""
+    spreads and price changes stay as they are.  That is how eight stocks fit one common base price.
+    With `own` the prices stay as they are, and every stock gets a window of its own instead: base price, threshold and collar in `cfg` move by the same
+    number of ticks the other way, so the design has the same levels and the same orders to decide as with `shift`."""
     book, off = FullBook(cfg.watch), [0] * len(cfg.watch)
     opening: Optional[List[bytes]] = None
     out: List[TimedMsg] = []
     start = start_ns.to_bytes(6, "big")
     for m in msgs:
         if opening is None and m[5:11] >= start:
-            if shift:
+            if shift or own:
                 for s in range(len(cfg.watch)):
                     bv, bp, av, ap = book.best(s)
                     if bv and av:
-                        off[s] = ((bp + ap) // 2 - cfg.base_px) // cfg.tick * cfg.tick - I.N_LVL // 2 * cfg.tick
+                        off[s] = ((bp + ap) // 2 - I.at(cfg.base_px, s)) // cfg.tick * cfg.tick - I.N_LVL // 2 * cfg.tick
+                if own:
+                    moved = lambda v: [min(max(x + d, 0), 2**32 - 1) for x, d in zip(I.each(v), off)]
+                    cfg.base_px, cfg.buy_px = moved(cfg.base_px), moved(cfg.buy_px)
+                    if cfg.col_lo != 0 or cfg.col_hi != 0xFFFFFFFF:
+                        cfg.col_lo, cfg.col_hi = moved(cfg.col_lo), moved(cfg.col_hi)
+                    off = [0] * len(off)
             opening = [shift_price(a, off[book.sym[a[24:32]]]) for a in book.as_adds(start_ns)]
         sym = book.apply(m)
         if opening is not None:
@@ -362,7 +370,7 @@ def gen_burst(rng: random.Random, cfg: I.Cfg, count: int, *, others: int = 40, w
             ref += rng.randint(1, 4)
             lv, q = level(side), shares()
             live[ref] = [side, lv, q]
-            out.append((t, I.pack_add(ref, I.SIDE_S if side else I.SIDE_B, q, names[sym], cfg.base_px + lv * cfg.tick,
+            out.append((t, I.pack_add(ref, I.SIDE_S if side else I.SIDE_B, q, names[sym], cfg.px(sym if sym < nw else 0, lv),
                                       mpid=rng.random() < 0.02, ts=t)))
             continue
         side = rng.randrange(2)
@@ -376,7 +384,7 @@ def gen_burst(rng: random.Random, cfg: I.Cfg, count: int, *, others: int = 40, w
             lv, q = level(o[0]), shares()
             del live[k]
             live[ref] = [o[0], lv, q]
-            out.append((t, I.pack_replace(k, ref, q, cfg.base_px + lv * cfg.tick, ts=t)))
+            out.append((t, I.pack_replace(k, ref, q, cfg.px(sym if sym < nw else 0, lv), ts=t)))
         elif kind == "D":
             del live[k]
             out.append((t, I.pack_delete(k, ts=t)))
@@ -386,13 +394,22 @@ def gen_burst(rng: random.Random, cfg: I.Cfg, count: int, *, others: int = 40, w
             if o[2] == 0:
                 del live[k]
             out.append((t, I.pack_cancel(k, q, ts=t) if kind == "X" else
-                        I.pack_exec(k, q, with_price=kind == "C", px=cfg.base_px + o[1] * cfg.tick, ts=t)))
+                        I.pack_exec(k, q, with_price=kind == "C", px=cfg.px(sym if sym < nw else 0, o[1]), ts=t)))
     return out
 
 
 # ---------------------------------------------------------------- vector files
 CFG_KEYS = ("base_px", "buy_px", "qty", "en", "md_dport", "dst_mac", "src_mac", "src_ip", "dst_ip", "sport", "o_dport", "tick",
-            "sig_en", "sig_edge", "max_qty", "max_exp", "col_lo", "col_hi", "kill", "tif", "min_qty", "trading")
+            "sig_en", "sig_edge", "x_guard", "max_qty", "max_exp", "col_lo", "col_hi", "kill", "tif", "min_qty", "trading")
+
+
+def cfg_text(v: I.PerStock) -> str:
+    """One number for all stocks, or one per stock with commas between them."""
+    return str(int(v)) if isinstance(v, int) else ",".join(map(str, I.each(v)))
+
+
+def cfg_value(s: str) -> I.PerStock:
+    return [int(x) for x in s.split(",")] if "," in s else int(s)
 
 
 def write_vectors(out: str, cfg: I.Cfg, frames: List[bytes], m: I.Model) -> None:
@@ -403,7 +420,7 @@ def write_vectors(out: str, cfg: I.Cfg, frames: List[bytes], m: I.Model) -> None
             fh.write(struct.pack("<I", len(f)) + f)
     with open(os.path.join(out, "expected.txt"), "w") as fh:
         for k in CFG_KEYS:
-            fh.write(f"CFG {k} {getattr(cfg, k)}\n")
+            fh.write(f"CFG {k} {cfg_text(getattr(cfg, k))}\n")
         fh.write(f"CFG session {cfg.session.hex()}\n")
         ouch = cfg.tok_prefix + cfg.firm + cfg.display + cfg.capacity + cfg.iso + cfg.cross + cfg.customer
         fh.write(f"CFG ouch {ouch.hex()}\n")

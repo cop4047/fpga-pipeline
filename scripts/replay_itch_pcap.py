@@ -34,7 +34,7 @@ def hms(s: str) -> int:
 
 
 def make_cfg(a) -> I.Cfg:
-    cfg = I.Cfg(sig_en=int(a.sig_edge > 0), sig_edge=a.sig_edge or 8, base_px=a.base_px)
+    cfg = I.Cfg(sig_en=int(a.sig_edge > 0), sig_edge=a.sig_edge or 8, base_px=a.base_px, x_guard=int(a.guard))
     cfg.buy_px = cfg.base_px + a.buy_level * cfg.tick
     if a.watch:
         names = a.watch.split(",")
@@ -64,13 +64,14 @@ def finish(a, cfg, frames, starts, n_open, info):
 
 def cmd_itch(a):
     cfg, t0 = make_cfg(a), time.time()
-    opening, msgs, off = R.cut_window(R.read_itch(a.file), cfg, hms(a.start), a.count, not a.no_shift)
+    opening, msgs, off = R.cut_window(R.read_itch(a.file), cfg, hms(a.start), a.count, not a.no_shift and not a.own_base, a.own_base)
     of, os_ = R.packetise([(0, m) for m in opening], cfg, 1, 0)
     t = (os_[-1] + R.beats(of[-1]) if of else 0) + 1000
     f, s = R.packetise(msgs, cfg, 1 + len(opening), t)
     finish(a, cfg, of + f, os_ + s, len(of), dict(
         source="Nasdaq daily file " + os.path.basename(a.file), start=a.start, opening_orders=len(opening),
-        price_shift_usd={w.decode().strip(): x / 10000 for w, x in zip(cfg.watch, off)}, read_s=round(time.time() - t0)))
+        price_shift_usd={w.decode().strip(): x / 10000 for w, x in zip(cfg.watch, off)},
+        base_usd={w.decode().strip(): x / 10000 for w, x in zip(cfg.watch, I.each(cfg.base_px))}, read_s=round(time.time() - t0)))
 
 
 def cmd_gen(a):
@@ -129,10 +130,12 @@ def main():
     com.add_argument("--base-px", type=int, default=1_500_000, help="price of level 0, in 1/10000 dollar")
     com.add_argument("--buy-level", type=int, default=32, help="fire when the best ask is at or below this level (0..63)")
     com.add_argument("--sig-edge", type=int, default=0, help="1..15: also require the microprice signal")
+    com.add_argument("--guard", action="store_true", help="no order for a stock whose own book is locked or crossed")
     p = sub.add_parser("itch", parents=[com])
     p.add_argument("file")
     p.add_argument("--start", default="09:30:00", help="exchange time hh:mm:ss[.fraction]")
-    p.add_argument("--no-shift", action="store_true", help="keep the prices (then at most one stock fits the price window)")
+    p.add_argument("--no-shift", action="store_true", help="keep the prices and one base price (then at most one stock fits the price window)")
+    p.add_argument("--own-base", action="store_true", help="keep the prices and give every stock its own base price and threshold")
     p.set_defaults(f=cmd_itch)
     p = sub.add_parser("pcap", parents=[com])
     p.add_argument("file")

@@ -53,8 +53,8 @@ module mdp_itch_top #(
     input  logic [15:0] cfg_md_dport,
     input  logic [79:0] cfg_session,
     input  logic [(1<<SYM_W)*64-1:0] cfg_watch,
-    input  logic [31:0] cfg_base_px,
-    input  logic [31:0] cfg_buy_px,
+    input  logic [(1<<SYM_W)*32-1:0] cfg_base_px,   // stock i at [32*i +: 32]: lowest price of its window of 2^LVL_W ticks
+    input  logic [(1<<SYM_W)*32-1:0] cfg_buy_px,    // the same way: the trigger buys at this price or below
     input  logic [31:0] cfg_qty,
     input  logic        cfg_en,
     // Does stock i trade when the reset ends?  0: no order before a Trading Action message in the feed says so, which is right for a start before the
@@ -62,10 +62,11 @@ module mdp_itch_top #(
     input  logic [(1<<SYM_W)-1:0] cfg_trading,
     input  logic        cfg_sig_en,     // microprice signal and risk limits: see mdp_itch_book
     input  logic [3:0]  cfg_sig_edge,
+    input  logic        cfg_x_guard,    // 1: no order for a stock whose own book is locked or crossed
     input  logic [31:0] cfg_max_qty,
     input  logic [31:0] cfg_max_exp,
-    input  logic [31:0] cfg_col_lo,
-    input  logic [31:0] cfg_col_hi,
+    input  logic [(1<<SYM_W)*32-1:0] cfg_col_lo,    // price collar per stock
+    input  logic [(1<<SYM_W)*32-1:0] cfg_col_hi,
     // live risk controls (network domain, may change while running)
     input  logic        risk_kill,      // while high: no new order is decided, queued ones are discarded
     input  logic [(1<<SYM_W)-1:0] risk_exp_clr,   // rising edge: clear the open exposure of symbol i
@@ -255,10 +256,12 @@ module mdp_itch_top #(
     // Limits of the OUCH 4.2 message, enforced whatever the host configures: shares must be below 1,000,000, and a
     // price of $200,000 or more would be executed as a MARKET order.  They tighten the risk gate's own limits.
     localparam logic [31:0] OUCH_MAX_QTY = 32'd999_999, OUCH_MAX_PX = 32'd1_999_999_900;
-    logic [31:0] max_qty_q, col_hi_q;
+    logic [31:0] max_qty_q;
+    logic [N_SYM-1:0][31:0] col_hi_q;
     always_ff @(posedge clk_c) begin
         max_qty_q <= (cfg_max_qty > OUCH_MAX_QTY) ? OUCH_MAX_QTY : cfg_max_qty;
-        col_hi_q  <= (cfg_col_hi  > OUCH_MAX_PX)  ? OUCH_MAX_PX  : cfg_col_hi;
+        for (int i = 0; i < N_SYM; i++)
+            col_hi_q[i] <= (cfg_col_hi[32*i +: 32] > OUCH_MAX_PX) ? OUCH_MAX_PX : cfg_col_hi[32*i +: 32];
     end
 
     logic        fire_px, fire_sig, fire_neg, ord_valid, ign_valid;
@@ -267,7 +270,7 @@ module mdp_itch_top #(
     /* verilator lint_on UNUSEDSIGNAL */
     logic [15:0] ord_sym;
     logic [LVL_W-1:0] ord_lvl;
-    logic [31:0] ord_qty;
+    logic [31:0] ord_qty, ord_base;
     logic [TS_W-1:0] ord_ts;
 
     mdp_itch_book #(.SYM_W(SYM_W), .LVL_W(LVL_W), .ORD_AW(ORD_AW), .WAY_W(WAY_W), .TICK(TICK), .TS_W(TS_W)) u_book (
@@ -277,12 +280,12 @@ module mdp_itch_top #(
         .in_ready(book_in_ready), .ready(o_ready), .busy(book_busy),
         .cfg_base_px(cfg_base_px), .cfg_buy_px(cfg_buy_px),
         .cfg_qty(cfg_qty), .cfg_en(cfg_en), .cfg_trading(cfg_trading), .cfg_watch(cfg_watch),
-        .cfg_sig_en(cfg_sig_en), .cfg_sig_edge(cfg_sig_edge),
+        .cfg_sig_en(cfg_sig_en), .cfg_sig_edge(cfg_sig_edge), .cfg_x_guard(cfg_x_guard),
         .cfg_max_qty(max_qty_q), .cfg_max_exp(cfg_max_exp), .cfg_col_lo(cfg_col_lo), .cfg_col_hi(col_hi_q),
         .kill(kill_c), .exp_clr(clr_c),
         .rej_valid(tap_rej_valid), .rej_sym(tap_rej_sym), .rej_reason(tap_rej_reason), .trading(tap_trading),
         .fire_px(fire_px), .fire_sig(fire_sig), .fire_neg(fire_neg),
-        .ord_valid(ord_valid), .ord_sym(ord_sym), .ord_lvl(ord_lvl), .ord_qty(ord_qty), .ord_ts(ord_ts),
+        .ord_valid(ord_valid), .ord_sym(ord_sym), .ord_lvl(ord_lvl), .ord_base(ord_base), .ord_qty(ord_qty), .ord_ts(ord_ts),
         .drop_valid(tap_drop_valid), .drop_reason(tap_drop_reason), .ign_valid(ign_valid),
         .tob_valid(tap_tob_valid), .tob_sym(tap_tob_sym),
         .tob_bid_vld(tap_tob_bid_vld), .tob_bid_px(tap_tob_bid_px),
@@ -298,7 +301,7 @@ module mdp_itch_top #(
     // No depth holds an endless one: cnt_ovf counts what is lost.
     // The word holds price and size as the risk gate approved them, not an index that would be looked up again later.
     localparam int OWD = 80 + TS_W;
-    wire [31:0]     ord_px   = cfg_base_px + 32'(ord_lvl) * 32'(TICK);
+    wire [31:0]     ord_px   = ord_base + 32'(ord_lvl) * 32'(TICK);
     wire [OWD-1:0]  ord_word = {ord_ts, ord_sym, ord_px, ord_qty};
 
     logic           oq_empty, oq_rd, oq_ovf;

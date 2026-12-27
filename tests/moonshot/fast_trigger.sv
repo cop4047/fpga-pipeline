@@ -30,9 +30,9 @@ module fast_trigger #(
     input  logic [15:0]        len_in,
     input  logic [287:0]       m_in,         // first 36 bytes, byte 0 on top
     input  logic               en,
-    input  logic [31:0]        base_px,
+    input  logic [N_SYM*32-1:0] base_px,     // stock i at [32*i +: 32]
     input  logic [N_SYM*64-1:0] watch,
-    input  logic [N_LVL-1:0]   thr_mask, col_mask,
+    input  logic [2*N_LVL-1:0] lim [0:N_SYM-1],       // per stock: {level is inside the collar, level is at or below the threshold}
     input  logic [N_SYM-1:0]   fired, exp_ok,
     input  logic               kill, qty_bad,
     // the sets of the first and the second reference in the order table, {valid, tag, symbol, side} of every place
@@ -74,13 +74,15 @@ module fast_trigger #(
     assign idx1 = ref1[ORD_AW-1:0];
     assign idx2 = ref2[ORD_AW-1:0];
 
-    // price -> level
+    // price -> level, in the window of the stock
+    logic [SYM_W-1:0] sym;
     logic             px_ok;
     logic [LVL_W-1:0] lvl;
+    wire [31:0]       base = base_px[32*sym +: 32];
     always_comb begin
         px_ok = 1'b0;
         lvl   = '0;
-        for (int k = 0; k < N_LVL; k++) if ({1'b0, px} == {1'b0, base_px} + 33'(k * TICK)) begin px_ok = 1'b1; lvl = LVL_W'(k); end
+        for (int k = 0; k < N_LVL; k++) if ({1'b0, px} == {1'b0, base} + 33'(k * TICK)) begin px_ok = 1'b1; lvl = LVL_W'(k); end
     end
     logic             hit;
     logic [SYM_W-1:0] a_sym;
@@ -117,10 +119,11 @@ module fast_trigger #(
 
     wire add_ok = af && hit && (m[135:128] == 8'h53 || (BREAK == 3 && m[135:128] == 8'h42)) && (room1 || BREAK == 2);
     wire rep_ok = u && hit1 && old.side && room2;
-    wire [SYM_W-1:0] sym = u ? old.sym : a_sym;
+    assign sym = u ? old.sym : a_sym;
+    wire [2*N_LVL-1:0] row = lim[sym];
     wire armed  = !((BREAK != 1 && w_fin && w_sym == sym) ? w_cond : fired[sym]);
-    wire go     = v && en && (add_ok || rep_ok) && px_ok && shs != 0 && thr_mask[lvl] && armed;
-    wire pass   = !kill && exp_ok[sym] && col_mask[lvl] && !qty_bad;
+    wire go     = v && en && (add_ok || rep_ok) && px_ok && shs != 0 && row[{1'b0, lvl}] && armed;
+    wire pass   = !kill && exp_ok[sym] && row[{1'b1, lvl}] && !qty_bad;
 
     typedef struct packed {
         logic             fire, rej;

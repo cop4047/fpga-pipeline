@@ -40,9 +40,9 @@ void print(const char* who, const CheckSink& s, const Counters& k) {
 
 void run_cpp(const Keys& k, const std::vector<Frame>& frames) {
     Cfg c;
-    c.base_px = uint32_t(num(k, "base_px")); c.buy_px = uint32_t(num(k, "buy_px")); c.qty = uint32_t(num(k, "qty")); c.en = num(k, "en");
+    c.base_px = per_stock(k.at("base_px")); c.buy_px = per_stock(k.at("buy_px")); c.x_guard = num(k, "x_guard"); c.qty = uint32_t(num(k, "qty")); c.en = num(k, "en");
     c.sig_en = num(k, "sig_en"); c.sig_edge = uint32_t(num(k, "sig_edge")); c.max_qty = uint32_t(num(k, "max_qty")); c.max_exp = uint32_t(num(k, "max_exp"));
-    c.col_lo = uint32_t(num(k, "col_lo")); c.col_hi = uint32_t(num(k, "col_hi")); c.kill = num(k, "kill"); c.md_dport = uint16_t(num(k, "md_dport"));
+    c.col_lo = per_stock(k.at("col_lo")); c.col_hi = per_stock(k.at("col_hi")); c.kill = num(k, "kill"); c.md_dport = uint16_t(num(k, "md_dport"));
     c.dst_mac = num(k, "dst_mac"); c.src_mac = num(k, "src_mac"); c.src_ip = uint32_t(num(k, "src_ip")); c.dst_ip = uint32_t(num(k, "dst_ip"));
     c.sport = uint16_t(num(k, "sport")); c.o_dport = uint16_t(num(k, "o_dport")); c.tif = uint32_t(num(k, "tif")); c.min_qty = uint32_t(num(k, "min_qty"));
     c.trading = uint32_t(num(k, "trading"));
@@ -70,9 +70,10 @@ struct Rtl {
     int quiet = 0;
 
     void configure(const Keys& k) {
-        d.cfg_md_dport = SData(num(k, "md_dport")); d.cfg_base_px = IData(num(k, "base_px")); d.cfg_buy_px = IData(num(k, "buy_px")); d.cfg_qty = IData(num(k, "qty"));
+        const auto prices = [&](auto& port, const char* n) { const PerStock p = per_stock(k.at(n)); for (size_t i = 0; i < size_t(N_SYM); i++) port[i] = p[i]; };
+        d.cfg_md_dport = SData(num(k, "md_dport")); prices(d.cfg_base_px, "base_px"); prices(d.cfg_buy_px, "buy_px"); d.cfg_x_guard = num(k, "x_guard") != 0; d.cfg_qty = IData(num(k, "qty"));
         d.cfg_en = num(k, "en") != 0; d.cfg_sig_en = num(k, "sig_en") != 0; d.cfg_sig_edge = CData(num(k, "sig_edge")); d.cfg_max_qty = IData(num(k, "max_qty"));
-        d.cfg_max_exp = IData(num(k, "max_exp")); d.cfg_col_lo = IData(num(k, "col_lo")); d.cfg_col_hi = IData(num(k, "col_hi")); d.risk_kill = num(k, "kill") != 0;
+        d.cfg_max_exp = IData(num(k, "max_exp")); prices(d.cfg_col_lo, "col_lo"); prices(d.cfg_col_hi, "col_hi"); d.risk_kill = num(k, "kill") != 0;
         d.cfg_dst_mac = num(k, "dst_mac"); d.cfg_src_mac = num(k, "src_mac"); d.cfg_src_ip = IData(num(k, "src_ip")); d.cfg_dst_ip = IData(num(k, "dst_ip"));
         d.cfg_sport = SData(num(k, "sport")); d.cfg_odport = SData(num(k, "o_dport")); d.cfg_tif = IData(num(k, "tif")); d.cfg_min_qty = IData(num(k, "min_qty"));
         d.cfg_trading = CData(num(k, "trading"));

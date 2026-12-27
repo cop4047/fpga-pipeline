@@ -85,7 +85,8 @@ struct Exchange {                                                            // 
     }
     uint64_t mask(int s, int side) const {                                   // the levels of the design's price window at which somebody has an order
         uint64_t x = 0;
-        for (auto it = book[s][side].lower_bound(c.base_px); it != book[s][side].end() && it->first < c.base_px + N_LVL * TICK; ++it) if ((it->first - c.base_px) % TICK == 0) x |= 1ull << (it->first - c.base_px) / TICK;
+        const uint32_t base = c.base_px[size_t(s)];
+        for (auto it = book[s][side].lower_bound(base); it != book[s][side].end() && it->first < base + N_LVL * TICK; ++it) if ((it->first - base) % TICK == 0) x |= 1ull << (it->first - base) / TICK;
         return x;
     }
 };
@@ -184,7 +185,7 @@ int main_(const std::string& how, const std::string& dir, size_t part, size_t pa
                 off += !(top == Top(end->mask_[s][0], end->mask_[s][1]));
                 ghost_top += ask_gone || (top.bid < 64 && !(bids[s] >> top.bid & 1));
                 // nobody offers at the limit or below, but the design thinks so: the trigger is used up, and the next offer brings no order
-                stuck += ask_gone && v.cfg.base_px + uint32_t(top.ask) * TICK <= v.cfg.buy_px && (x.book[s][1].empty() || x.book[s][1].begin()->first > v.cfg.buy_px);
+                stuck += ask_gone && v.cfg.base_px[size_t(s)] + uint32_t(top.ask) * TICK <= v.cfg.buy_px[size_t(s)] && (x.book[s][1].empty() || x.book[s][1].begin()->first > v.cfg.buy_px[size_t(s)]);
             }
             std::printf("%zu %zu %zu %llu %llu %llu %llu %llu %zu %zu %zu %zu %zu %llu %llu %llu %llu\n", i, first[i + 1] - first[i], steps.size() - first[i + 1], (unsigned long long)own, (unsigned long long)(steps.back().at - t0), (unsigned long long)wrong,
                         (unsigned long long)gone, (unsigned long long)last, ghosts, holes, off, ghost_top, stuck, (unsigned long long)orders, (unsigned long long)missing, (unsigned long long)more, (unsigned long long)empty);
