@@ -16,6 +16,7 @@ fixed, so that the marker gets removed.
 | 9 | Trading halts are ignored | orders for a stock that does not trade; the one due after the halt is missing | `make -C tests/shared small` (xfail), `make -C tests/shared halts` |
 | 10 | Bursts shorter than documented lose orders | 213 orders should fit, 207 do; with two clocks 206 instead of 212. Every loss is counted | `make -C tests/random burst` (xfail) |
 | 11 | After one lost packet the book keeps orders that are gone, until a reset | of the losses on real messages that touch the design's book, 49.5 % leave such an order behind and 18.9 % a wrong best price. Outside only a count of gaps shows it | `make -C tests/mold cases` (xfail), `make -C tests/mold loss` |
+| 12 | Two clocks: after a very short reset an order from before the reset leaves again | needs a pulse of 2 ns or less on `rst`; one clock cycle is enough to be safe. The one-clock build is not affected | `make -C tests/reset` |
 
 **1. Target part.** All post-route results are for `xc7k70tfbg676-2`. In the FBG676 package a -2 Kintex-7 transceiver reaches 6.6 Gb/s; 10GBASE-R needs 10.3125 (AMD DS182 v2.16, table 56, read in a
 [mirror copy](https://yibeiic-shop.oss-cn-hangzhou.aliyuncs.com/media/store/1/file/20250403/1743664873861207.pdf)). The same table allows 10.3125 Gb/s in the FBG484 package, in which the data sheet also
@@ -97,8 +98,38 @@ To see how much that matters, each packet of the eight real windows that moves t
   buffer in which the packets behind a gap wait for a moment.
 - Not tried: several packets lost in a row. How often one is lost is not known here.
 
+**12. A short reset with two clocks.** Backlog A5 asked what the two-clock FIFO has to assume for its proof. One answer is a reset that is long enough: both sides together, and each clock has three edges after the
+first one of the other clock. With two, the statement is false. `mdp_rst_sync` only guarantees two edges, and nothing in the port list of `mdp_itch_top` says that `rst` has a minimum length; it says "asynchronous
+when ASYNC_CORE = 1". [PTP_CDC.md](PTP_CDC.md) does ask for "a few cycles of the slower clock", but in the section on the FIFO.
+
+In the test the design has sent three orders and is idle. Then `rst` is high for a moment, at 16 different times, and nothing comes in any more [simulation, clocks of 6.4 and 4.0 ns]:
+
+| Pulse | Starts after which an order left |
+|---|---|
+| 0.5 ns | 5 of 16 |
+| 1 ns | 4 of 16 |
+| 2 ns | 1 of 16 |
+| 6.4 ns (one cycle of the network clock) and 12.8 ns, also with core clocks of 3, 8 and 10 ns | none |
+
+- It is always one order, and its frame is bit for bit the first one sent since the reset before, token included. The read side of the order queue still sees the old write pointer when its own reset ends, so the queue does
+  not look empty, and what lies in its first place is sent. The transmitter's token counter
+  starts again as well. If the host has changed `cfg_tok_prefix` by then, as it has to after a reset, the old order leaves under a new token.
+- `cnt_ord` stays 0. From outside the design has sent nothing.
+- The assertion "frame started without an order" in `mdp_itch_top` sees it. No test had tried a reset shorter than a cycle on the two-clock build.
+- A model of both reset synchronisers with the FIFO says the same without fixed clocks: a pulse that covers one edge of each clock can still bring out a word that was never written; with two edges none came out in
+  40 steps of the model, at clock ratios of up to 5 to 1. That is a bounded search, not a proof.
+
 ## Checked without a finding
 
+- **Proofs for the FIFOs and for the forwarding** (backlog A5): no fault in the logic; the one thing the design does not provide is finding 12. `make -C formal check built`. Unlike the points below this covers every
+  input and every length of time. What is proved, what is assumed and what is left out is in [formal/README.md](../formal/README.md).
+  - The three FIFOs at the sizes that are built: every word once, unchanged and in order, flags and counts right, and in the hold FIFO no word of a packet that is not known to be good.
+  - The order book: with any traffic, a message in every cycle included, each step works on the order table, the level totals and the four best levels as if every step in front of it were finished. So best bid and ask,
+    their sizes, the size total and the spread that the trigger reads are those after this very message. Proved at the smallest size, and at the built size for the order table, the level totals and
+    the cached levels of stock 0.
+  - Would they notice a wrong design? 47 faults, planted one at a time: 21 in the FIFOs, 12 in the order table, 4 in the level totals, 10 in the cached book. All 47 are found (`make -C formal faults`), those in the
+    FIFOs by the ports alone.
+  - Not covered: trigger, risk limits, decoding, framer, transmitter. A second opinion from `agy` was not to be had (quota).
 - **Random traffic through RTL, C++ port and Python model** (backlog A3): no difference. `make -C tests/random random` sends 8.3 million messages through three sizes of the design and compares every book update,
   refusal, risk reject, order frame and counter of the RTL with the C++ port and with a reference written for this test from ITCH50.md. With one clock the cycle of each result counts as well, and which orders a full
   queue loses. The Python model repeats 900,000 of the messages. 152 million more with other seeds: no difference either [simulation].

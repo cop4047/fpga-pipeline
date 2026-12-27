@@ -3,7 +3,7 @@
 #   make lint       Verilator -Wall lint of the RTL
 #   make mutation   inject bugs one at a time, check the TB catches them  ~2 min
 #   make sta        open-source timing PROXY for mdp_top (yosys sta, cell delays only) ~30 s
-#   make formal     SAT proof of mdp_book's carry-free arithmetic rewrites  ~1 s
+#   make formal     SAT proof of mdp_book's carry-free arithmetic rewrites  ~1 s;  make -C formal check  FIFOs and forwarding of the ITCH book, 7 min
 #   make yosys      open-source synthesis (resource ESTIMATE, not Vivado) ~25 s
 #   make vivado     OOC synth+impl, reports in syn/out   (needs Vivado on PATH)
 #   make sweep      Fmax sweep                           (needs Vivado, after make vivado)

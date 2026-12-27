@@ -165,7 +165,7 @@ tb_itch/    cocotb tests, mutation_test.py, replay/replay.cpp (Verilator harness
 baseline/   C++ programs, checked bit for bit against the models
 scripts/    replay_itch_pcap.py, regress.sh, evidence.py
 syn/        Vivado and Yosys scripts, constraints, crossing check;  runs/  raw reports of every logged run
-formal/     SAT proof of the arithmetic rewrites in the ITCH-lite book
+formal/     proofs for the FIFOs and for the forwarding in the order book (README.md there); arithmetic rewrites in the ITCH-lite book
 ```
 
 | Document | Content |
