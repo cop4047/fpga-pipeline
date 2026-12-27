@@ -3,7 +3,7 @@
 - [x] A2: List truncations and assumptions the C++ and Python models share with the RTL.
 - [x] A3: Randomised differential tests: collisions, full table, unknown refs, replaces, back-to-back same-level hits.
 - [x] A4: Test MoldUDP64 gaps, duplicates, heartbeats, end of session and malformed lengths.
-- [ ] A5: Formal proofs for FIFOs and forwarding, with assumptions and cover points.
+- [x] A5: Formal proofs for FIFOs and forwarding, with assumptions and cover points.
 - [ ] A6: Trace every claim in README.md to a log or test.
 - [ ] R1: docs/research/RELATED.md: related work, citing only papers opened, with links.
 - [ ] R2: docs/research/QUESTION.md: test whether the cost and tail-latency benefit of stall-free forwarding is a defensible research question.
