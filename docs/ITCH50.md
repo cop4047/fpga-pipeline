@@ -21,9 +21,12 @@ message block = length[2] + message[length]     (blocks are packed back-to-back)
   62 mod 8 = 6, and every message after it starts at an arbitrary byte offset.
 - `count = 0` is a heartbeat, `count = 0xFFFF` is end of session. Neither carries
   messages; both carry the next expected sequence number.
-- Gap handling: the design tracks the expected sequence number. On a gap it
+- Gap handling: the design tracks the expected sequence number, which is 1 after a reset. On a gap it
   raises a counter and flag (it cannot recover; a real system requests a
   retransmission out of band). Duplicates (seq below expected) are skipped.
+- A packet that starts 128 or more messages ahead (`FAR_W` = 7) is not used and counts in `cnt_far`, until the next packet agrees with it: it starts at the
+  number behind the first one's last message, or fewer than 128 further, and has a message. So one wrong number costs nothing, and a real loss that long costs one more packet.
+  Why, and what it does not catch: [FIXES.md](FIXES.md), 5.
 - Damaged frames: the MAC reports a wrong checksum or a line error on `s_tuser`, together with
   the last beat. Such a frame counts as never received; see [Damaged frames](#damaged-frames).
 
@@ -101,17 +104,18 @@ How it works:
   to: the word in progress or the next one. All bytes are stored one cycle after their beat.
 - A block is only reported when the tracker sees its last byte arrive. A truncated block
   therefore never completes and is dropped at the end of the frame.
-- Sequence handling: a 64-bit expected-sequence register, a two-stage compare after beat 7,
-  a count of leading duplicates to discard, and a gap/resync pulse. The register moves once per frame,
+- Sequence handling: a 64-bit expected-sequence register, a second one for the number that waits for a packet that agrees, a two-stage compare after beat 7,
+  a count of leading messages to discard, and a gap/resync pulse. The registers move once per frame,
   two cycles after its last beat, and only if the frame was intact.
 
 Checks (all against `model/itch50.py`):
 
 | Check | Result |
 |---|---|
-| Messages (length + first 40 bytes) and 7 counters, 11 tests: directed, random, damaged frames, short frames in every order | pass |
+| Messages (length + first 40 bytes) and 9 counters, 13 tests: directed, random, damaged frames, short frames in every order, numbers that are too high | pass |
+| Rule for the sequence numbers, on its own (`make itch-seq-states`): with a window of 4 every state with every small packet, 1,824,768 steps; random 64-bit numbers | pass |
 | Random traffic: 12,000 frames back to back with no idle cycles; 6,000 frames with heavy idle (30% of cycles) | pass |
-| Mutation testing: 38 injected framer bugs | 37 killed; 1 equivalent (documented in `tb_itch/mutation_test.py`) |
+| Mutation testing: 60 injected framer bugs | 59 killed; 1 equivalent (documented in `tb_itch/mutation_test.py`) |
 | Verilator `-Wall` | clean |
 
 Added latency: the message is presented **exactly 1 cycle after the beat that holds its last
@@ -198,13 +202,14 @@ Results (simulation, Icarus + cocotb, bit-exact against `model/itch50.py`):
 | Check | Result |
 |---|---|
 | Book on its own (`make itch-book`) | 13 tests, one message offered in every cycle: 18,000 random messages that mostly depend on the ones just in front, every result checked in its exact cycle; emptying 64 levels one per cycle; exposure limit when a symbol fires every second cycle; replaces that cannot be stored; sets of the order table filled up and refilled (by hand); slots per message type; all 16,384 places of the order table and all 1,024 {symbol, side, level} totals in use, looked up, replaced, removed, and cleared by a reset; a level total one bit short of its full width; prices that differ from a level's price in a single bit; trading halts right in front of and behind the message that fires, with all 256 state bytes and every wrong bit of the name; resets of one to three cycles right behind every kind of message |
-| Full-pipeline tests | 35 tests (some apply to one clock configuration only): directed trigger / drops / replace / width and boundary cases / base near 2^32 / duplicate watchlist names / threshold sweep / base-price sweep / book cycle counts / latency / burst and overload / line-rate bursts of 1,000 to 2,000 messages / damaged frames, also as the only cause of an order / largest frames back to back / microprice boundary / risk limits / live kill switch / OUCH field decode / order queue and overflow / densest order burst / short kill pulse / trading halts / latency histogram, plus constrained-random (3 seeds x 1,500 frames, about 24 k messages, 8 drop reasons all exercised) |
+| Full-pipeline tests | 40 tests (some apply to one clock configuration only): directed trigger / drops / replace / width and boundary cases / base near 2^32 / duplicate watchlist names / threshold sweep / base-price sweep / book cycle counts / latency / burst and overload / line-rate bursts of 1,000 to 2,000 messages / damaged frames, also as the only cause of an order / largest frames back to back / microprice boundary / risk limits / live kill switch / OUCH field decode / order queue and overflow / densest order burst / a MAC that is not always ready, stands still, or keeps to the wire / kill switch behind such a MAC / short kill pulse / sequence numbers far too high / trading halts / latency histogram, plus constrained-random (3 seeds x 1,500 frames, about 24 k messages, 8 drop reasons all exercised) |
 | Scoreboards | top-of-book events, drop reasons in order, exact bytes of every order frame, 13 counters; on one clock also the exact cycle in which the book takes each message |
 | Mutation testing, book and risk gate | 154 injected bugs: 154 killed |
 | Mutation testing, trading halts | 28 injected bugs: 28 killed |
 | Mutation testing, forwarding paths and cached levels | 186 injected bugs: 186 killed |
 | Mutation testing, OUCH transmitter, order queue and early start | 40 injected bugs: 40 killed |
-| Mutation testing, framer | 38 injected bugs: 37 killed, 1 equivalent |
+| Mutation testing, framer | 60 injected bugs: 59 killed, 1 equivalent |
+| Mutation testing, TX FIFO and its wiring | 30 injected bugs, the original one included: 30 killed |
 | Mutation testing, hold FIFO and the way of the verdict to the book | 35 injected bugs, the original one included: 35 killed |
 | Verilator `-Wall` | clean |
 | Yosys xc7 estimate (whole ITCH design, before the 5-cycle book and the signal) | about 4,300 LUT, 3,000 FF, 3 x RAMB36 + 1 x RAMB18, 116 distributed-RAM cells (estimate only) |
@@ -248,8 +253,8 @@ the two best sizes add up to 2^24 shares or more, or E = 0. With `cfg_sig_en = 0
 - **A refused trigger is used up.** It does not fire later when the limit is lifted or the kill switch is released;
   the condition has to go false and true again.
 - **The kill switch acts twice**, in the book and at the order transmitter. Orders already waiting in the order FIFO are
-  discarded and counted in `cnt_kill`. A frame already on the wire is finished, never cut.
-- **The kill holds itself until the order FIFO is empty.** Discarding takes one cycle per order, up to 128. A shorter pulse still
+  discarded and counted in `cnt_kill`, and so are whole frames that wait in the TX FIFO. A frame whose first beat is on `m_axis` is finished, never cut.
+- **The kill holds itself until the order FIFO and the TX FIFO are empty.** Discarding takes one cycle per order, up to 128, and one per beat in the TX FIFO, once the MAC has taken the frame that has begun. A shorter pulse still
   discards all of them, and the book refuses new triggers (reason bit 3) until then (`test_kill_pulse`).
 - Exposure is **gross shares sent**. There is no inbound path for fills, cancels or rejects, so it only goes down when the
   host clears it, and orders discarded by the kill switch stay counted.
@@ -319,8 +324,16 @@ microprice signal, every 5.25 (two 21-byte Deletes). Bursts wait in the 128-entr
 beat. That holds any burst of up to 213 orders without a loss, 212 with two clocks (`test_order_burst`). A longer one at that rate still overflows: the
 newest order is lost, counted in `cnt_ovf`, and stays counted in the exposure. The last order of a full queue leaves about 10 us after its message.
 
-**The MAC has to do the rest.** The output has no `tready`. On a 10 Gb/s wire a 91-byte frame takes 115 byte times (preamble, checksum and
-inter-frame gap included) = 14.4 cycles, not 12, so the MAC must buffer about 2.4 cycles (19 bytes) for every queued frame: about 4 KB for 213.
+**TX FIFO** (`rtl/mdp_tx_fifo.sv`). On a 10 Gb/s wire a 91-byte frame takes 115 byte times (preamble, checksum and inter-frame gap included) = 14.4 cycles, not 12, so a MAC that does not
+buffer cannot take every beat of a burst. It says so on `m_tready`, and the beats wait in a FIFO of 64 places. The rules:
+
+- While the FIFO is empty the beats pass by it in the same cycle: no latency as long as the MAC is ready.
+- A frame starts only if all of its 12 beats fit. Otherwise its order waits in the order FIFO. Behind a MAC that stands still 5 frames and 128 orders are kept; the next one is lost and counted in `cnt_ovf`.
+- `m_tvalid` never waits for `m_tready`, and an offered beat does not change until it is taken, as AXI-Stream asks.
+- The measured latency ends one cycle before the MAC takes the first beat, so a wait in the FIFO counts.
+
+Into a MAC that keeps to the wire, the same dense burst may be 197 orders long (`test_mac_at_wire_rate`), against 213 into one that buffers. Like the 213 this holds for the way in which that test cuts the
+burst into packets; others lose orders a little earlier ([AUDIT.md](AUDIT.md), finding 10).
 
 ## Hardware timestamps and clock crossing (step 4)
 

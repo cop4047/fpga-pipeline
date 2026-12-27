@@ -38,6 +38,7 @@ domain in both builds, so nothing of an undecided packet crosses a clock. The st
 * **Egress** = RTC value in the cycle in which `mdp_ouch_tx` starts the frame. (The
   edge that ends that cycle launches beat 0 of the order frame on `m_axis`. The order and its stamp are read one
   cycle later, so the RTC value is held for one cycle before the subtraction.)
+* If the MAC does not take that beat at once, egress is the cycle before the one in which it does (since 2026-12-27; `mdp_tx_fifo` carries the stamp along).
 * **Latency** = egress − ingress (modulo 2^40, so a wrapped clock still subtracts correctly)
   = *capture edge of the last market-data byte → launch edge of the first order beat*.
   It excludes the MAC/PCS/PHY on both sides.

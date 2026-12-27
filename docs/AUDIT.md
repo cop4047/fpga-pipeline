@@ -8,11 +8,11 @@ fixed, so that the marker gets removed.
 | 1 | The target part cannot carry 10GBASE-R | rules out every board with it; the timing of the logic stays valid | `pytest tests/test_repo.py -k 10g` (xfail) |
 | 2 | *Fixed in 953f436.* In a fresh clone `make ptp-sim` ran a design from October, not the RTL | | `pytest tests/test_repo.py -k compiled` now guards it |
 | 3 | *Fixed on 2026-12-24, see [FIXES.md](FIXES.md).* A frame with a wrong checksum still sent an order | | `make -C tests/moonshot badfcs` now guards it |
-| 4 | Orders vanish when the MAC is not ready | documented requirement, but the loss is silent | `make -C tests/moonshot direct` |
+| 4 | *Fixed on 2026-12-27, see [FIXES.md](FIXES.md), 6.* Orders vanished when the MAC was not ready | | `make -C tests/moonshot direct` now guards it |
 | 5 | *Fixed in 958001a.* The README contradicted its own table on 222 MHz | | |
 | 6 | The planned Alveo U50 is discontinued | plan | [AMD XCN26004](https://docs.amd.com/v/u/en-US/XCN26004) |
 | 7 | The L2 book keeps levels that the exchange has removed and never sees some that it has | on real messages 83 of the 266 orders due never leave and 45 leave late; 31 of the 214 sent are surplus or above the best ask | `make -C tests/l2 limits`, `make -C tests/l2 real` |
-| 8 | One packet with too high a sequence number silences the design | nothing gets through until the feed reaches that number or a reset | `make -C tests/shared small` (xfail) |
+| 8 | *Fixed on 2026-12-27, see [FIXES.md](FIXES.md), 5.* One packet with too high a sequence number silenced the design | | `make -C tests/shared small` now guards it |
 | 9 | Trading halts are ignored | orders for a stock that does not trade; the one due after the halt is missing | `make -C tests/shared small` (xfail), `make -C tests/shared halts` |
 | 10 | Bursts shorter than documented lose orders | 213 orders should fit, 207 do; with two clocks 206 instead of 212. Every loss is counted | `make -C tests/random burst` (xfail) |
 | 11 | After one lost packet the book keeps orders that are gone, until a reset | of the losses on real messages that touch the design's book, 49.5 % leave such an order behind and 18.9 % a wrong best price. Outside only a count of gaps shows it | `make -C tests/mold cases` (xfail), `make -C tests/mold loss` |
@@ -26,9 +26,9 @@ lists the XC7K70T, with Vivado 2017.1 or newer.
 the wrong order as well. On the eight real windows the MAC's verdict came in the same beat as the message's last byte for 210 of 214 orders [model; packets rebuilt from timestamps]; for the other 4 the order started
 before the verdict existed. Since the fix every message waits for the verdict: 202 of these orders leave as before, 8 leave 1 to 12 cycles later, and those 4 about 1 µs later [simulation].
 
-**4. No `tready` on `m_axis`.** `docs/ITCH50.md` asks for a MAC that takes 12 beats in a row and buffers. With one that does not, 28 of 35 orders in bursts lost their first beats, 63 in all [simulation].
+**4. No `tready` on `m_axis`**, as the audit found it. `docs/ITCH50.md` asked for a MAC that takes 12 beats in a row and buffers. With one that does not, 28 of 35 orders in bursts lost their first beats, 63 in all [simulation].
 They leave with a *valid* checksum and pieces of the IP header as destination address: nobody receives them, while the design counts them as sent and adds them to the exposure. A 64-beat FIFO that is bypassed while
-empty cures it without an extra cycle (`tb_txfifo` in `tests/moonshot/w2w_top.sv`).
+empty cures it without an extra cycle. It stood in `tests/moonshot/w2w_top.sv` at that time; since the fix one is in the design.
 
 **7. The L2 book on real messages.** The three causes and the 27.6 % are in [OVERNIGHT_SUMMARY.md](OVERNIGHT_SUMMARY.md): ghost orders, collisions, the price window. New is what they do to sizes, depth and orders.
 On the same eight windows, after each of the 150,258 messages that change the exchange's book of a watched stock, the RTL's book against one without limits [simulation, every count repeated with the Python model
@@ -47,7 +47,7 @@ On the same eight windows, after each of the 150,258 messages that change the ex
 - `limits` shows four small cases: after one replace out of the window an empty level stays the best ask, and two later offers under the threshold bring no order; with the microprice on, the design buys
   where nothing is for sale; a collision hides the best offer even when it is the last one left; an order that a replace moves into the window is not seen.
 
-**8. Sequence number.** The framer takes any number above the expected one for the new truth. One flipped bit in a packet's number is enough, in data or in a heartbeat: in the test 2 becomes 2 + 2^40, and five
+**8. Sequence number**, as the audit found it. The framer takes any number above the expected one for the new truth. One flipped bit in a packet's number is enough, in data or in a heartbeat: in the test 2 becomes 2 + 2^40, and five
 intact packets after it are thrown away as duplicates, together with the order that was due [simulation; RTL, C++ and model agree]. It lasts until the feed reaches the wrong
 number, which for the upper bits is never. Then only a reset helps, and it empties the book. From outside, `cnt_dup` counts up while `cnt_msg` stands still. The checksum would give the packet away, but its
 verdict has no input (finding 3).

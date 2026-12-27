@@ -6,7 +6,7 @@ and each assumption was checked on a real Nasdaq file.
 
 **Two bugs that all three share were not known before** ([audit](../AUDIT.md), findings 8 and 9):
 
-1. **One packet with too high a sequence number silences the design.** The packets after it are thrown away as duplicates until the feed reaches that number or the design is reset.
+1. *Fixed on 2026-12-27 ([FIXES.md](../FIXES.md), 5).* **One packet with too high a sequence number silenced the design.** The packets after it were thrown away as duplicates until the feed reached that number or the design was reset.
 2. *Fixed on 2026-12-24 ([FIXES.md](../FIXES.md), 4).* **Trading halts were ignored.** Orders left for a stock that did not trade, and the order that was due after the halt did not.
 
 The other assumptions are limits. Some hold on the real file without a single exception (message lengths, time order, unique order references). Others often fail there: for
@@ -40,8 +40,8 @@ All other bits are read, including all 64 of the sequence number and of the orde
 | | All three assume | What goes wrong otherwise | On real data | Known | Test |
 |---|---|---|---|---|---|
 | | **Packets** | | the file has none | | |
-| 1 | The first packet starts the day | After a late start the book lacks everything before, and no counter says so | | no | `limit_start_in_the_middle_of_the_day` |
-| 2 | A higher sequence number is right | **Finding 8** | | no | `bug_one_wrong_sequence_number` |
+| 1 | The day starts with message 1 (until 2026-12-27: with the first packet that comes) | After a late start the book lacks everything before. Since the fix `cnt_far` and `cnt_gap` say so, and the first packet is lost as well | | no | `limit_start_in_the_middle_of_the_day` |
+| 2 | A higher sequence number is right: wrong, fixed on 2026-12-27, a second packet has to agree if it is 128 or more ahead | A wrong number less than 128 ahead is still believed, and so are two that agree | | no | `one_wrong_sequence_number`, `limit_a_slightly_wrong_number_is_believed`, `limit_two_wrong_numbers_that_agree` |
 | 3 | A packet comes in order or not at all | One that comes late counts as a duplicate, its messages are lost. The second feed line (B) can therefore not fill a gap of the first | | partly | `limit_packet_that_arrives_late` |
 | 4 | After a gap the book is still good enough | Orders leave on a book with holes. The counter counts gaps, not missing messages | windows: after 49.5 % of the losses that touch the design's book it keeps an order that is gone, AUDIT, finding 11 | partly | `limit_trades_on_with_messages_missing` |
 | 5 | One session per reset | A new session is refused; with the new name set, its numbers count as duplicates. The end of a session clears nothing | | no | `limit_new_session_and_end_of_session` |
@@ -73,7 +73,7 @@ Where the rules sit:
 
 | | Model (`model/itch50.py`) | C++ (`baseline/cpu_itch50.cpp`) | RTL |
 |---|---|---|---|
-| 1 to 7 | `process_frame` | `Pipeline::frame` | `mdp_itch_frame.sv`: `ok_q`, `gt_q`, `lt_q`, `skip_q`, `MIN_BLOCK` |
+| 1 to 7 | `process_frame` | `Pipeline::frame` | `mdp_itch_frame.sv`: `ok_q`, `gap_q`, `old_q`, `far_q`, `skip_q`, `MIN_BLOCK` |
 | 8 to 11 | `_message`, `_reduce` | `message`, `reduce`, `trading_action` | `mdp_itch_book.sv`: `len_c`, `dec_drop`, `dec_reason`, `trading` |
 | 12, 13 | `_level` | `level_of` | `mdp_itch_book.sv`: `lvl_tab` |
 | 14 to 16 | `tbl` | `tbl_` | `mdp_itch_book.sv`: `ord_mem`, `dec_reason` |
@@ -82,7 +82,7 @@ Where the rules sit:
 
 ## 3. The two bugs
 
-**One wrong sequence number.** MoldUDP64's own example of a receiver (page 6) keeps its expected number, asks for the missing packets and waits. This design takes any higher number for the new
+**One wrong sequence number**, as it was found; fixed since. MoldUDP64's own example of a receiver (page 6) keeps its expected number, asks for the missing packets and waits. This design takes any higher number for the new
 truth. In the test one bit is flipped, so that 2 becomes 2 + 2^40, in a packet with data or in a heartbeat. Five intact packets with the right numbers follow. All five are thrown away, and
 the order that was due does not leave [simulation].
 
@@ -91,7 +91,7 @@ the order that was due does not leave [simulation].
 - Only a reset ends it earlier, and that empties the book as well.
 - From outside, `cnt_dup` counts up while `cnt_msg` stands still.
 - Since the fix of finding 3 ([FIXES.md](../FIXES.md), 1) a packet that was damaged on the way no longer does this: the checksum gives it away. An intact packet with a wrong number still does. How often one arrives is not known.
-- A cure to try, not built: take the new number only when the next packet continues it.
+- The cure, built on 2026-12-27: take a number that is far ahead only when the next packet continues it ([FIXES.md](../FIXES.md), 5).
 
 **Halts**, as they were found; fixed since. ITCH reports a halt or pause with a Trading Action message (page 8). OUCH 4.2 has a reject reason for orders sent then: "There is currently a trading halt so no orders can be accepted in
 this stock at this time" (page 14).
@@ -111,8 +111,7 @@ The three-way comparison cannot check these either, because there is nothing to 
 
 - **RTL only**: two queues that can overflow (64 messages, 128 orders; counted), the moment at which the kill switch and the clearing of the exposure take effect, time stamps of 40 bits that wrap after 4.29 s,
   and the sum of the best sizes kept modulo 2^24 (a comment in the code shows why that is safe).
-- **Model only**: its sequence number does not wrap at 2^64. RTL and C++ accept the packet after the wrap, the model calls it a duplicate (`bug_model_sequence_number_beyond_64_bits`). No feed
-  gets there, but the model is meant to be the reference.
+- **Model only**: nothing any more. Its sequence number did not wrap at 2^64 as it does in RTL and C++; since 2026-12-27 it does (`sequence_number_beyond_64_bits`).
 
 ## 5. Attempts to prove this wrong
 

@@ -16,10 +16,10 @@ Otherwise it waits for the end of the packet, because the checksum that proves t
 ```
             network clock, 156.25 MHz, 64 bit                                      one clock, or the book on its own core clock (ASYNC_CORE=1)
 
- s_axis --> mdp_itch_frame --> hold FIFO -----> mdp_itch_book -----------------> order FIFO --> mdp_ouch_tx --> m_axis
- + MAC's    Eth/IPv4/UDP       128 places,      order table, level totals,       128 places,    91-byte frame
- verdict    MoldUDP64 seq.     until the MAC    4 best levels per side cached,   bypassed       with OUCH 4.2 'O'
-            messages at any    has judged       microprice, risk gate            when empty          ^
+ s_axis --> mdp_itch_frame --> hold FIFO -----> mdp_itch_book -----------------> order FIFO --> mdp_ouch_tx --> TX FIFO --> m_axis
+ + MAC's    Eth/IPv4/UDP       128 places,      order table, level totals,       128 places,    91-byte frame   64 beats,
+ verdict    MoldUDP64 seq.     until the MAC    4 best levels per side cached,   bypassed       with OUCH 4.2    bypassed
+            messages at any    has judged       microprice, risk gate            when empty          ^           when empty
             byte offset        the packet            |                                               |
                  ^                                   +---- fire decision, one clock only ------------+
                  |                                         (the constant header starts before the order is registered)
@@ -41,6 +41,8 @@ Otherwise it waits for the end of the packet, because the checksum that proves t
 | Removing the best level needs a search | the four best levels per side are cached; the search runs behind the decision |
 | The order frame needs the order | its first 42 bytes do not: the frame starts on the decision, and nothing is sent on speculation or aborted |
 | Orders can be decided faster than they can be sent | 128-place queue, sized from the densest traffic the wire can carry |
+| The MAC may not be ready, a frame must not be cut | 64-beat FIFO that is bypassed while empty; a frame starts only if all of it fits |
+| A wrong sequence number must not silence the design | one that is far ahead counts only when a second packet agrees |
 | Two clocks | Gray-coded FIFOs; every crossing has a bound and is checked after routing |
 
 Risk gate: order size, price collar, shares sent per symbol, kill switch. Protocol rules and all design decisions: [docs/ITCH50.md](docs/ITCH50.md).
@@ -119,8 +121,8 @@ Method, p99.9 and the synthetic bursts: [docs/OVERNIGHT_SUMMARY.md](docs/OVERNIG
 2. **One price window** of 64 ticks from one base price for all 8 symbols. For the replay each stock's prices were shifted into it.
 3. **No session.** OUCH goes out as a bare UDP payload: no SoupBinTCP or UFO, no login, and answers from the exchange are not read. So exposure counts shares sent, not positions.
 4. **The MAC must report damaged frames** on `s_tuser` together with the last beat, and `s_tuser` must be connected.
-5. **No back-pressure.** Overflow is counted, not prevented. Queued frames leave faster than a 10 Gb/s wire takes them, so the MAC has to buffer about 19 bytes per queued frame.
-6. **Sequence gaps** are detected, not repaired; a lost message about a trading halt is not noticed. And one intact packet with a far too high sequence number silences the design ([AUDIT.md](docs/AUDIT.md), finding 8).
+5. **Overflow is counted, not prevented.** The MAC may hold the design back with `m_tready`, but the feed cannot be stopped: with 133 orders waiting the next one is lost. And queued orders have no age limit.
+6. **Sequence gaps** are detected, not repaired; a lost message about a trading halt is not noticed. A wrong sequence number less than 128 ahead is still believed until the feed has caught up ([FIXES.md](docs/FIXES.md), 5).
 7. **Verification is against models written for this project**, plus replay. A shared misreading of the specification would pass. Three did, and they were only found with real messages and by an audit ([FIXES.md](docs/FIXES.md), 2 to 4).
 8. **Out-of-context timing**: no pins, no MAC, no clock skew estimate. With two clocks, configuration and counters cross without synchronisers and must be constrained by whoever connects them.
 
@@ -131,7 +133,7 @@ Linux or WSL2 with Icarus Verilog, Verilator, a C++20 compiler and Python (`pip 
 ```bash
 make itch-pipe                                # whole pipeline, one clock
 make ptp-sim                                  # clock and FIFO unit tests, then the pipeline with one and with two clocks
-make itch-sim itch-book itch-hist             # framer, book (one message per cycle), histogram
+make itch-sim itch-book itch-hist itch-txfifo # framer, book (one message per cycle), histogram, TX FIFO
 make itch-pipe SYM_W=2 ORD_AW=10              # another size: 4 symbols, 4,096 orders
 make itch-lint                                # Verilator -Wall, both clock configurations
 make replay-gen replay-run                    # synthetic burst through RTL and C++: bit-exact check and percentiles
@@ -157,7 +159,7 @@ Then `syn\run_sweep_par.bat 34-short-name` for the other clock targets. All vari
 ## Repository
 
 ```
-rtl/        mdp_itch_top, mdp_itch_frame, mdp_itch_unit, mdp_pkt_fifo (hold FIFO), mdp_itch_book, mdp_ouch_tx, mdp_fifo
+rtl/        mdp_itch_top, mdp_itch_frame, mdp_itch_unit, mdp_pkt_fifo (hold FIFO), mdp_itch_book, mdp_ouch_tx, mdp_tx_fifo, mdp_fifo
             timestamps and clock crossing: mdp_ptp_rtc, mdp_lat_stats, mdp_lat_hist, mdp_async_fifo, mdp_sync2, mdp_rst_sync
             ITCH-lite (first version): mdp_top, mdp_hdr_parse, mdp_msg_asm, mdp_book, mdp_order_tx
 model/      itch50.py (golden model), itch_replay.py (file readers, packetiser, unlimited reference book), mdp_model.py (ITCH-lite)
@@ -180,7 +182,7 @@ formal/     proofs for the FIFOs and for the forwarding in the order book (READM
 
 ## Next steps
 
-1. **The open audit finding 8**: one intact packet with a far too high sequence number silences the design. Then the book: a base price per symbol, and no order while its own best prices are crossed, as after a halt.
+1. **The book**: a base price per symbol, and no order while its own best prices are crossed, as after a halt.
 2. **Hardware**: a 10G MAC and a board with 10G transceivers, then latency measured with the on-chip clock.
 3. **Timing reserve** in the refill of the fourth-best level, which limits the two-clock build; a U50 run.
 

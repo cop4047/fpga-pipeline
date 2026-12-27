@@ -271,8 +271,7 @@ source build_u50.tcl                  ;# reports in syn/runs/u50-322
 
 ## Open points, most important first
 
-1. **One intact packet with a far too high sequence number silences the design** until the feed reaches that number or a reset ([AUDIT.md](AUDIT.md), finding 8).
-2. One base price per symbol and a window that follows the market: now the main reason why the book is wrong. And more places in the order table for the busiest funds.
-3. Order bursts: up to 213 orders at the densest rate are held without a loss (220 before messages waited for the checksum), a longer burst still loses some, and queued orders are up to 10 us old. There is no age limit on a queued order.
-4. 250 MHz was met by less than the placement noise: +0.070 ns with one clock, +0.001 ns for the core with two (item 10), both with an older RTL. Those two builds have to be repeated. Today's RTL with the default flow meets 156.25 MHz with +0.212 ns and misses 200, 222 and 250 MHz by 0.036, 0.257 and 0.759 ns.
-5. Sequence gaps are detected but not repaired; no OUCH session; no hardware.
+1. One base price per symbol and a window that follows the market: now the main reason why the book is wrong. And more places in the order table for the busiest funds.
+2. Order bursts: up to 213 orders at the densest rate are held without a loss (220 before messages waited for the checksum; 197 if the MAC keeps to the wire and does not buffer), a longer burst still loses some, and queued orders are up to 10 us old. There is no age limit on a queued order.
+3. 250 MHz was met by less than the placement noise: +0.070 ns with one clock, +0.001 ns for the core with two (item 10), both with an older RTL. Those two builds have to be repeated. Run 34 (fixes 5 and 6) with the default flow meets 156.25 MHz with +0.304 ns and 200 MHz with +0.042 ns, and misses 222 and 250 MHz by 0.209 and 0.820 ns.
+4. Sequence gaps are detected but not repaired, and a wrong sequence number less than 128 ahead is still believed; no OUCH session; no hardware.

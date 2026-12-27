@@ -247,3 +247,46 @@ term: all of them fail.
 - Halts of a single market (type `h`) and the phases of the day are not handled: before 9:30 and after 16:00 a stock counts as trading.
 - `cfg_trading` must be connected. Left open it is 0 after synthesis, and a stock sends nothing before its first Trading Action.
 - The build with two clocks and the high-effort flow have not been repeated.
+
+## 5. One wrong sequence number no longer silences the design (audit finding 8, 2026-12-27)
+
+The framer took any number above the expected one for the new truth. One flipped bit, 2 becoming 2 + 2^40, turned every later packet into a duplicate until a reset.
+
+**The rule now.** After a reset message 1 is expected, and the expected number never goes back. A packet that starts 128 or more messages ahead (`FAR_W` = 7) is not used and counts in `cnt_far`. It leaves only the
+number behind its last message. If the next packet that is not an old one starts there, or fewer than 128 further on, and has a message, two agree and the design goes along. Below 128 a gap is believed at once, as before.
+
+**Why 128.** A packet of 1,514 bytes has room for 103 messages, so the packet behind a single lost one is never "far". A heartbeat cannot confirm: it ends where it starts, so a copy of the same wrong one would fit.
+
+**What it costs.** No cycle: the tick-to-trade latency is unchanged. A real loss of 128 or more messages costs one more packet, and so does a start in the middle of the day.
+
+| Check [simulation] | Outcome |
+|---|---|
+| The rule alone with a window of 4: every state with every small packet (`make itch-seq-states`) | 1,824,768 steps, all as the rule says |
+| 6 million random packets with all 64 bits of the number, windows of 4 and 128 | no difference |
+| Framer against a receiver written from Nasdaq's specification (`make -C tests/mold packets line`): single packets, pairs, triples, resets, 680,000 random ones | no difference in RTL, C++ port and Python model |
+| `test_wrong_sequence_number` on the whole pipeline, one and two clocks, and 4 stocks | the order that was silenced leaves |
+| 60 planted faults in the framer | 59 caught, 1 changes nothing |
+
+**Limits.** A wrong number less than 128 ahead is still believed until the feed has caught up, and so are two wrong ones that agree. Lost messages are counted, not fetched again (finding 11 stays open).
+
+## 6. Orders no longer vanish when the MAC is not ready (audit finding 4, 2026-12-27)
+
+`m_axis` had no `tready`. A MAC that did not take a beat lost it, and the design counted the order as sent.
+
+**The rule now.** `rtl/mdp_tx_fifo.sv`, 64 beats, sits between the order transmitter and `m_axis`. While it is empty a beat passes by it in the same cycle. A frame starts only if all of its 12 beats fit; otherwise its order waits in the
+order queue. So no frame is cut, and what is lost is lost in the order queue, where `cnt_ovf` counts it. The kill switch takes out whole frames that have not begun on `m_axis`; one that has begun is finished.
+
+**What it costs** [post-route, default flow, `syn/runs/34-tx-fifo`]. No cycle while the MAC is ready. 16,439 LUTs and 11,322 flip-flops, against 15,974 and 11,143 in run 33. Slack +0.304 ns at 156.25 MHz and +0.042 ns at 200 MHz;
+**222 and 250 MHz are missed** by 0.209 and 0.820 ns. The placement noise is about 0.5 ns, so the small gains against run 33 mean nothing.
+
+| Check [simulation] | Outcome |
+|---|---|
+| `test_mac_not_ready`, `test_mac_stopped`, `test_kill_behind_a_slow_mac`: a MAC with random pauses, one that stands still, the kill switch behind both | every frame whole and in order, or counted |
+| `test_mac_at_wire_rate`: a MAC that takes one frame per 14.4 cycles | 197 orders at the densest rate without a loss, the 198th is lost and counted (213 into a MAC that buffers) |
+| `make -C tests/moonshot direct`: the bursts of the finding, into a third-party 10GBASE-R MAC that is not always ready | no beat lost |
+| 34 planted faults in the FIFO, its wiring and its assertions, the original bug among them | all 34 caught |
+
+**Limits.** `m_tready` must be connected: left open it is 0 after synthesis and no order leaves. The feed cannot be stopped, so behind a MAC that stands still 5 frames and 128 orders are kept and the next order is lost. Queued orders have no age limit.
+
+*Fixes 5 and 6 together:* the pipeline suite (40 tests) passed with one clock, two clocks and in the small size, the framer suite (13) and the TX FIFO suite (3) as well. Of the planted faults, the forwarding suite was interrupted after 5 of its
+186 and was still open when this was committed.
