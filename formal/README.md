@@ -46,7 +46,7 @@ As built: 8 stocks, 64 levels, 4,096 sets of 4 orders. The smallest the design a
 | `make check` | all proofs hold; all 34 cover points reached: 17 for the FIFOs and the framer, 17 for the book | 7 min |
 | `make built`, order table and level totals | hold | 9 min |
 | `make built`, cached book, stock 0 | 573 of 573 facts hold | 12 min |
-| `make faults` | 47 of 47 found | 8 min |
+| `make faults` | 47 of 47 found | 9 min |
 
 ## Would they notice a wrong design?
 
