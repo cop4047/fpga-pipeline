@@ -1,8 +1,8 @@
 // mdp_itch_top -- ITCH 5.0 / MoldUDP64 market-data -> order pipeline, with a PTP-style
 // hardware timestamp clock and an optional clock-domain crossing into the core.
 //
-//   s_axis -> mdp_itch_frame -> hold FIFO -> mdp_itch_book -> order FIFO -> mdp_ouch_tx -> m_axis
-//   |_______ network clock `clk` _______|  |__ core clock __|  |______ network clock `clk` ______|
+//   s_axis -> mdp_itch_frame -> hold FIFO -> mdp_itch_book -> order FIFO -> mdp_ouch_tx -> TX FIFO -> m_axis
+//   |_______ network clock `clk` _______|  |__ core clock __|  |____________ network clock `clk` ___________|
 //
 // ASYNC_CORE = 0  everything runs on `clk`; both FIFOs are synchronous and bypassed when
 //                 empty, so an idle pipeline adds no queueing delay (the v3 behaviour;
@@ -18,12 +18,15 @@
 // damaged frame changes nothing but cnt_fcs: no book update, no order, no sequence number.  A message waits for the end of its packet and
 // for the messages in front of it, and for nothing else: alone in its packet it goes to the book as fast as without the hold FIFO.
 //
+// The MAC may refuse a beat (m_tready).  The TX FIFO catches it, and is bypassed while the MAC keeps up, so it costs no cycle.  A frame starts only if
+// it fits as a whole: a MAC that is not ready makes orders wait in the order FIFO, and what is lost there is counted.
+//
 // Timestamps: one free-running real-time clock (mdp_ptp_rtc) lives in the network domain.
 // Each message is stamped when its last byte is presented on s_axis; the stamp rides with the
 // message through the book into the order request and across both FIFOs as ordinary data,
-// so no timestamp ever needs a clock crossing.  When the order transmitter starts a frame,
-// the latency is (clock at that edge) - (stamp), both from the same clock, and is
-// accumulated by mdp_lat_stats.  Latency therefore includes the CDC cost, in real time.
+// so no timestamp ever needs a clock crossing.  When the MAC takes the first beat of an order,
+// the latency is (clock at the edge that launched it) - (stamp), both from the same clock, and is
+// accumulated by mdp_lat_stats.  Latency therefore includes the CDC cost and the wait for the MAC, in real time.
 //
 // Static configuration (cfg_*) is quasi-static: written while the pipeline is idle and
 // read in whichever domain uses it, without synchronisers (constrain as false paths).
@@ -38,6 +41,7 @@ module mdp_itch_top #(
     parameter int MSGQ_AW    = 7,        // 128 messages waiting for the verdict on their frame: see the hold FIFO below
     parameter int XMSG_AW    = 5,        // two clocks: 32 places in the message crossing
     parameter int ORDQ_AW    = 7,        // 128 waiting orders; what that is enough for: see the order FIFO below
+    parameter int TXQ_AW     = 6,        // 64 beats of order frames that the MAC has not taken: five frames
     parameter int ASYNC_CORE = 0,
     parameter int FAR_W      = 7,        // a packet 2^FAR_W or more messages ahead is not used before the next one confirms it: see mdp_itch_frame
     parameter int TS_W       = 40       // timestamp = rtc[63 -: TS_W]: 32 bits of ns + 8 fractional bits
@@ -95,11 +99,12 @@ module mdp_itch_top #(
     input  logic        s_tvalid,
     input  logic        s_tlast,
     input  logic        s_tuser,        // read with s_tlast: 1 = the MAC found the frame damaged (wrong checksum, line error)
-    // orders out (AXI-Stream)
+    // orders out (AXI-Stream).  m_tready has to be connected: left open it is 0 after synthesis, and no order ever leaves
     output logic [63:0] m_tdata,
     output logic [7:0]  m_tkeep,
     output logic        m_tvalid,
     output logic        m_tlast,
+    input  logic        m_tready,
     // observability taps (also what the testbench scoreboards against); core domain
     output logic        tap_tob_valid,
     output logic [15:0] tap_tob_sym,
@@ -142,10 +147,11 @@ module mdp_itch_top #(
     output logic [31:0] cnt_ord,
     output logic [31:0] cnt_ovf,
     output logic [31:0] cnt_rej,         // orders refused by the risk gate in the book
-    output logic [31:0] cnt_kill,        // orders already queued when the kill switch discarded them
+    output logic [31:0] cnt_kill,        // orders already queued, here or as a frame in the TX FIFO, when the kill switch discarded them
     output logic        o_ready,         // RAM init sweep done; safe to send traffic
     output logic [MSGQ_AW:0] dbg_msgq_count,
-    output logic [ORDQ_AW:0] dbg_ordq_count
+    output logic [ORDQ_AW:0] dbg_ordq_count,
+    output logic [TXQ_AW:0]  dbg_txq_count      // beats that wait for the MAC
 );
     // ---- clocks and resets ------------------------------------------------------
     wire  clk_c = (ASYNC_CORE != 0) ? clk_core : clk;       // clock of the book / core domain
@@ -163,12 +169,13 @@ module mdp_itch_top #(
     // The bits are independent of each other, so they may arrive in different cycles.
     // The queue is discarded at one order per cycle.  A pulse on risk_kill shorter than that must not let the rest of a
     // burst out as stale orders, so the kill holds itself, in the book too, until the queue is empty.  (Two clocks: orders
-    // still inside the crossing are not seen here, so risk_kill has to be held for about 20 network clocks.)
+    // still inside the crossing are not seen here, so risk_kill has to be held for about 20 network clocks.)  The same holds for whole frames
+    // that wait for the MAC in the TX FIFO.
     localparam int N_SYM = 1 << SYM_W;
     logic             kill_n, kill_c, tx_req_valid;
     logic [N_SYM-1:0] clr_n, clr_c;
     always_ff @(posedge clk) begin
-        kill_n <= risk_kill || (kill_n && tx_req_valid);      // stays in force until no order is waiting
+        kill_n <= risk_kill || (kill_n && (tx_req_valid || dbg_txq_count != '0));      // stays in force until no order is waiting
         clr_n  <= risk_exp_clr;
     end
     if (ASYNC_CORE != 0) begin : g_risk
@@ -298,13 +305,15 @@ module mdp_itch_top #(
     logic [OWD-1:0] oq_data;
     // The transmitter takes an order one cycle after it started the frame (tx_take).  The kill switch also acts here, at
     // the last point before the wire: no waiting order starts a frame, and each one is taken and discarded.  A frame
-    // that has already started is finished, never cut, so tx_take goes first.
+    // that has already started is finished, never cut, so tx_take goes first.  (If it waits in the TX FIFO, that one takes it out.)
     logic           tx_take;
     wire            tx_drop = kill_n && !tx_take;
     wire            oq_take = tx_take || tx_drop;
     // One clock only: start on the decision itself.  No kill_n here: the book sees the same bit and does not fire.
-    wire            tx_fire_px  = (ASYNC_CORE == 0) && fire_px;
-    wire            tx_fire_sig = (ASYNC_CORE == 0) && fire_sig;
+    // tx_room: the TX FIFO has places for a whole frame.  Without them the order is written to the order FIFO like any other.
+    logic           tx_room;
+    wire            tx_fire_px  = (ASYNC_CORE == 0) && tx_room && fire_px;
+    wire            tx_fire_sig = (ASYNC_CORE == 0) && tx_room && fire_sig;
     logic [OWD-1:0] tx_req_word;
 
     /* verilator lint_off PINCONNECTEMPTY */
@@ -336,29 +345,45 @@ module mdp_itch_top #(
     /* verilator lint_on PINCONNECTEMPTY */
 
     // ---- order transmitter (network domain) -----------------------------------------
+    logic [63:0]     tx_tdata;
+    logic [7:0]      tx_tkeep;
+    logic            tx_tvalid, tx_tlast, tx_first, tx_dropped;
+    logic [TS_W-1:0] tx_stamp;
     mdp_ouch_tx #(.SYM_W(SYM_W)) u_tx (
         .clk(clk), .rst(rst_n),
-        
-        .fire_px(tx_fire_px), .fire_sig(tx_fire_sig), .fire_neg(fire_neg), .start(tx_req_valid && !kill_n), .take(tx_take), .req_data(tx_req_word[79:0]),
+        .fire_px(tx_fire_px), .fire_sig(tx_fire_sig), .fire_neg(fire_neg), .start(tx_req_valid && !kill_n && tx_room), .take(tx_take), .req_data(tx_req_word[79:0]),
         .cfg_dst_mac(cfg_dst_mac), .cfg_src_mac(cfg_src_mac),
         .cfg_src_ip(cfg_src_ip), .cfg_dst_ip(cfg_dst_ip),
         .cfg_sport(cfg_sport), .cfg_odport(cfg_odport), .cfg_ip_csum(cfg_ip_csum), .cfg_watch(cfg_watch),
         .cfg_tok_prefix(cfg_tok_prefix), .cfg_tif(cfg_tif), .cfg_firm(cfg_firm), .cfg_display(cfg_display),
         .cfg_capacity(cfg_capacity), .cfg_iso(cfg_iso), .cfg_min_qty(cfg_min_qty), .cfg_cross(cfg_cross),
         .cfg_customer(cfg_customer),
-        .m_tdata(m_tdata), .m_tkeep(m_tkeep), .m_tvalid(m_tvalid), .m_tlast(m_tlast)
+        .m_tdata(tx_tdata), .m_tkeep(tx_tkeep), .m_tvalid(tx_tvalid), .m_tlast(tx_tlast)
+    );
+
+    // ---- TX FIFO: beats that the MAC has not taken ------------------------------------
+    // On a 10 Gb/s wire a 91-byte frame takes 14.4 cycles with preamble, checksum and gap, and only 12 here.  So behind a MAC that keeps to the wire
+    // every queued frame leaves 2.4 beats more in this FIFO, until orders wait in the order FIFO instead.
+    mdp_tx_fifo #(.AW(TXQ_AW), .SW(TS_W)) u_txq (
+        .clk(clk), .rst(rst_n), .kill(kill_n),
+        .s_tdata(tx_tdata), .s_tkeep(tx_tkeep), .s_tvalid(tx_tvalid), .s_tlast(tx_tlast), .s_first(tx_take), .s_stamp(tx_req_word[OWD-1:80]),
+        .room(tx_room),
+        .m_tdata(m_tdata), .m_tkeep(m_tkeep), .m_tvalid(m_tvalid), .m_tlast(m_tlast), .m_tready(m_tready),
+        .m_first(tx_first), .m_stamp(tx_stamp), .dropped(tx_dropped), .count(dbg_txq_count)
     );
 
     // ---- hardware latency: egress time - ingress stamp, same clock ---------------------
     // Egress is the clock value in the cycle whose closing edge launches beat 0.  The order and its stamp are only at
     // hand one cycle later (tx_take), so the clock value is kept for one cycle; `fire` never reaches this logic.
+    // If the MAC does not take beat 0 at once, the cycles until it does count as well: egress is one cycle before that one.  An order that the kill
+    // switch takes out of the TX FIFO has no latency.
     // Ingress is stamped in the cycle the message's last byte is presented (the edge that follows captures it), so
     // the difference is exactly "capture edge of the last input byte -> launch edge of the first output beat".
     logic [TS_W-1:0] ts_prev;
     always_ff @(posedge clk) ts_prev <= ts_now;
     mdp_lat_stats #(.W(TS_W)) u_lat (
         .clk(clk), .rst(rst_n), .clear(stat_clear),
-        .valid(tx_take), .lat(ts_prev - tx_req_word[OWD-1:80]),
+        .valid(tx_first), .lat(ts_prev - tx_stamp),
         .o_valid(lat_valid), .o_lat(lat_value),
         .s_last(lat_last), .s_min(lat_min), .s_max(lat_max), .s_sum(lat_sum), .s_cnt(lat_cnt)
     );
@@ -398,7 +423,7 @@ module mdp_itch_top #(
             cnt_msg <= cnt_msg + 32'(ev_msg);
             if (ev_trunc)       cnt_trunc    <= cnt_trunc    + 32'd1;
             if (f_abort)        cnt_fcs      <= cnt_fcs      + 32'd1;
-            if (tx_req_valid && tx_drop) cnt_kill <= cnt_kill + 32'd1;
+            cnt_kill <= cnt_kill + 32'(tx_req_valid && tx_drop) + 32'(tx_dropped);
             if (good_q)         cnt_ovf_n    <= cnt_ovf_n    + 32'(lost_q) + 32'(mq_ovf);
         end
     end

@@ -25,11 +25,11 @@ OLD_IS = "RTL of 2026-12-23, before the four fixes in docs/FIXES.md; these build
 # suites that have to be in docs/regression.txt, with the text for the table
 SUITES = (("pipe1", "pipeline, one clock"), ("pipe2", "pipeline, two clocks"), ("pipe_s", "pipeline, 4 symbols and 4,096 orders"),
           ("book", "book"), ("book_s", "book, 4 symbols and 4,096 orders"), ("framer", "framer"), ("hist", "histogram"), ("units", "RTC"),
-          ("fifo", "async FIFO"), ("sfifo", "one-clock FIFO"), ("pfifo", "hold FIFO"), ("lite", "ITCH-lite"), ("rtest", "replay tools"))
-MUTATION = (("book and risk gate", ("book",)), ("trading halts", ("halt",)), ("forwarding and cached levels", ("hazard",)), ("OUCH transmitter and order queue", ("ouch",)),
+          ("fifo", "async FIFO"), ("sfifo", "one-clock FIFO"), ("pfifo", "hold FIFO"), ("txfifo", "TX FIFO"), ("lite", "ITCH-lite"), ("rtest", "replay tools"))
+MUTATION = (("book and risk gate", ("book",)), ("trading halts", ("halt",)), ("forwarding and cached levels", ("hazard",)), ("OUCH transmitter and order queue", ("ouch",)), ("TX FIFO", ("txfifo",)),
             ("framer", ("framer",)), ("damaged frames and hold FIFO", ("pfifo", "hold")), ("table sizes", ("size",)), ("histogram", ("hist",)),
             ("timestamps, clock, CDC", ("rtc", "fifo", "ts-framer", "ts-pipe", "cdc-pipe")),
-            ("assertions in the RTL", ("inv-sfifo", "inv-fifo", "inv-pfifo", "inv-book", "inv-pipe", "inv-cdc")))
+            ("assertions in the RTL", ("inv-sfifo", "inv-fifo", "inv-pfifo", "inv-txfifo", "inv-book", "inv-pipe", "inv-cdc")))
 
 
 def read(*p):
@@ -101,6 +101,11 @@ def sim_table(log):
     for n, _, lost, peak, wait in bursts:
         rows.append([f"{n} orders at the densest rate the wire allows", f"{'**0 lost**' if lost == '0' else lost + ' lost, all counted'}; "
                      f"peak queue {peak} of 128, last order after {int(wait) / 1000:.2f} us"])
+    wire = re.findall(r"^wire rate, (\d+) orders: (\d+) sent, (\d+) lost, .*? last order waited (\d+) ns", log, re.M)
+    if [lost == "0" for _, _, lost, _ in wire] != [True, True, False]:
+        raise SystemExit("evidence: order bursts into a MAC at wire rate missing in docs/regression.txt")
+    n, _, _, wait = wire[1]
+    rows.append([f"The same into a MAC that keeps to the 10 Gb/s wire, one frame per 14.4 cycles: {n} orders", f"**0 lost**, last order after {int(wait) / 1000:.2f} us; one more is one too many"])
     return table(["RTL simulation, 156.25 MHz", "Result"], rows)
 
 
@@ -144,6 +149,7 @@ def verification_table(log):
             raise SystemExit(f"evidence: suite {key} did not pass: {line}")
         cells.append(f"{name} {m.group(2)}")
     need(r"^(lint) exit=0 ", log, "lint")
+    need(r"^(seqs) exit=0 ", log, "states of the sequence rule")
     replay = need(r"^replay-real (\d+) of (\d+) sets", log, "real replay")
     if replay[0] != replay[1]:
         raise SystemExit("evidence: a replay set differs")

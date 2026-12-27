@@ -39,41 +39,41 @@ ALL = [("single", 0, 1), ("first", 0, 1), ("resets", 0, 1), ("pairs", 0, 1), ("t
 LINES = [("run", s, 30000) for s in range(1, 9)]
 
 SAME = {"unit not cleared at frame end (equivalent)": "changes nothing, see tb_itch/mutation_test.py",
-        "length read of which only the first byte is there": "changes nothing: the packet ends there and is counted as cut either way"}
+        "length read of which only the first byte is there": "changes nothing: the packet ends there and is counted as cut either way",
+        "reset: a packet that ended right before it still counts": "changes nothing since the first number is 1: all that it would add up has been reset to 0"}
 
-GT, LT = "gt_q   <= (seq_q > exp_q);", "lt_q   <= (seq_q < exp_q);"
-CLAMP = "(diff_q > 64'h1FFFF) ? 17'h1FFFF : diff_q[16:0];"
-MOVE = "exp_q     <= ((!has_exp_q || gt_q) ? seq_q : exp_q) + 64'(n_msg_q);"
+GT, LT = "gap_q  <= !ahead[64] && (ahead[63:0] != '0);", "old_q  <= ahead[64];"
+MANY = "many_q <= (ahead[64:16] != '1);"
+MOVE = "else        exp_q  <= seq_e;"
+GAP = "ev_gap    <= gap_q && !unused;"
 CUT = "ev_trunc <= !s_tuser && (trunc_done_q || dead || (in_blk && (left_nz_n || pend_set || infl_n)));"
 FRAMER = [
     # the number of a packet
-    (F, GT, "gt_q   <= (seq_q >= exp_q);", "number: a packet in order is a gap"),
-    (F, GT, "gt_q   <= (seq_q > exp_q + 64'd1);", "number: one lost message is no gap"),
-    (F, GT, "gt_q   <= (seq_q[31:0] > exp_q[31:0]);", "gap: 32 bits compared"),
-    (F, GT, "gt_q   <= (seq_q[47:0] > exp_q[47:0]);", "gap: 48 bits compared"),
-    (F, LT, "lt_q   <= (seq_q <= exp_q);", "number: the first message of a packet in order is old"),
-    (F, LT, "lt_q   <= (seq_q[31:0] < exp_q[31:0]);", "old: 32 bits compared"),
-    (F, LT, "lt_q   <= (seq_q[47:0] < exp_q[47:0]);", "old: 48 bits compared"),
-    (F, "diff_q <= exp_q - seq_q;", "diff_q <= {32'd0, exp_q[31:0] - seq_q[31:0]};", "old: distance of 32 bits"),
-    (F, CLAMP, "diff_q[16:0];", "old: a packet more than 131,071 behind can be new"),
-    (F, CLAMP, "(diff_q[31:0] > 32'h1FFFF) ? 17'h1FFFF : diff_q[16:0];", "old: a packet more than 2^32 behind can be new"),
-    (F, CLAMP, "(diff_q >= 64'h1FFFF) ? 17'h00000 : diff_q[16:0];", "old: a packet at least 131,071 behind is new"),
-    (F, MOVE, "exp_q     <= ((!has_exp_q || gt_q) ? seq_q : exp_q) + 64'(n_msg_q) + 64'(n_dup_q);", "next number: old messages move it as well"),
-    (F, MOVE, "begin exp_q <= (!has_exp_q || gt_q) ? seq_q : exp_q; exp_q[31:0] <= ((!has_exp_q || gt_q) ? seq_q[31:0] : exp_q[31:0]) + 32'(n_msg_q); end", "next number: no carry out of 32 bits"),
-    (F, MOVE, "exp_q     <= ((!has_exp_q || gt_q) ? seq_q : exp_q) + 64'(n_msg_q[7:0]);", "next number: at most 255 messages in a packet"),
-    (F, MOVE, "exp_q     <= ((!has_exp_q || (gt_q && !eos_q)) ? seq_q : exp_q) + 64'(n_msg_q);", "next number: not taken from an end of session"),
-    (F, MOVE, "exp_q     <= ((!has_exp_q || gt_q || hb_q) ? seq_q : exp_q) + 64'(n_msg_q);", "next number: an old heartbeat moves it back"),
-    (F, MOVE, "if (ev_good || !gt_q || n_msg_q != 16'd0 || hb_q || eos_q || !has_exp_q) exp_q <= ((!has_exp_q || gt_q) ? seq_q : exp_q) + 64'(n_msg_q);",
+    (F, GT, "gap_q  <= !ahead[64];", "number: a packet in order is a gap"),
+    (F, GT, "gap_q  <= !ahead[64] && (ahead[63:1] != '0);", "number: one lost message is no gap"),
+    (F, GT, "gap_q  <= (seq_q[31:0] > exp_q[31:0]);", "gap: 32 bits compared"),
+    (F, GT, "gap_q  <= (seq_q[47:0] > exp_q[47:0]);", "gap: 48 bits compared"),
+    (F, LT, "old_q  <= (seq_q <= exp_q);", "number: the first message of a packet in order is old"),
+    (F, LT, "old_q  <= (seq_q[31:0] < exp_q[31:0]);", "old: 32 bits compared"),
+    (F, LT, "old_q  <= (seq_q[47:0] < exp_q[47:0]);", "old: 48 bits compared"),
+    (F, MANY, "many_q <= 1'b0;", "old: a packet more than 131,071 behind can be new"),
+    (F, MANY, "many_q <= (ahead[31:16] != '1);", "old: a packet more than 2^32 behind can be new"),
+    (F, "low_q  <= ahead[16:0];", "low_q  <= {2'b11, ahead[14:0]};", "old: distance of 15 bits"),
+    (F, MOVE, "else        exp_q  <= seq_e + 64'(n_dup_q);", "next number: old messages move it as well"),
+    (F, MOVE, "else begin exp_q <= gap_q ? seq_q : exp_q; exp_q[31:0] <= seq_e[31:0]; end", "next number: no carry out of 32 bits"),
+    (F, MOVE, "else        exp_q  <= seq_e - 64'({n_msg_q[15:8], 8'd0});", "next number: at most 255 messages in a packet"),
+    (F, MOVE, "else if (!eos_q) exp_q <= seq_e;", "next number: not taken from an end of session"),
+    (F, MOVE, "else        exp_q  <= hb_q ? seq_q : seq_e;", "next number: an old heartbeat moves it back"),
+    (F, MOVE, "else if (n_msg_q != 16'd0 || hb_q || eos_q) exp_q <= seq_e;",
      "next number: not taken from a packet cut before its first message"),
-    (F, "exp_q <= 64'd0; has_exp_q <= 1'b0;", "exp_q <= 64'd0;", "reset: next number kept"),
+    (F, "exp_q <= 64'd1; cand_q <= 64'd0;", "cand_q <= 64'd0;", "reset: next number kept"),
     (F, "fin_q <= 1'b0; fin_ok_q <= 1'b0;", "fin_q <= 1'b0;", "reset: a packet that ended right before it still counts"),
     (F, "n_msg_q <= 16'd0; n_dup_q <= 16'd0;\n", "n_dup_q <= 16'd0;\n", "reset: messages in front of it counted with the next packet"),
     (F, "bidx <= 4'd0; prv <= 64'd0;", "prv <= 64'd0;", "reset: place in the packet kept"),
     (F, "pend_q <= 1'b0; infl_q <= 1'b0;\n            nbc_q", "pend_q <= 1'b0;\n            nbc_q", "reset: a message that has begun goes on"),
     (F, "endu_q <= 1'b0; trunc_done_q <= 1'b0; hi_q", "trunc_done_q <= 1'b0; hi_q", "reset: the two units out of step"),
-    (F, "has_exp_q <= 1'b1;", "has_exp_q <= has_exp_q || !(hb_q || eos_q);", "first packet: a heartbeat does not count"),
-    (F, "ev_gap    <= has_exp_q && gt_q;", "ev_gap    <= has_exp_q && gt_q && !eos_q;", "gap that an end of session shows not counted"),
-    (F, "ev_gap    <= has_exp_q && gt_q;", "ev_gap    <= has_exp_q && gt_q && n_msg_q != 16'd0;", "gap only counted with a message behind it"),
+    (F, GAP, "ev_gap    <= gap_q && !unused && !eos_q;", "gap that an end of session shows not counted"),
+    (F, GAP, "ev_gap    <= gap_q && !unused && n_msg_q != 16'd0;", "gap only counted with a message behind it"),
     (F, "fin_ok_q <= ev_good;", "fin_ok_q <= ev_good || ev_bad;", "a packet for somebody else counts"),
     (F, "sync1_q <= good7;", "sync1_q <= good7 && data7;", "number of a heartbeat not compared"),
     (F, "seq_hi_q <= {lane(s_tdata, 3'd4), ", "seq_hi_q <= {8'd0, ", "highest byte of the number not read"),
@@ -106,6 +106,8 @@ FRAMER = [
 ]
 WIRES = [(TOP, old, new, label) for old, new, label in (
     ("if (ev_gap)         cnt_gap ", "if (ev_gap && !ev_hb) cnt_gap ", "cnt_gap: not for a heartbeat"),
+    ("if (ev_far)         cnt_far ", "if (ev_far && !ev_gap && ev_trunc) cnt_far ", "cnt_far: never"),
+    (".ev_gap(ev_gap), .ev_far(ev_far)", ".ev_gap(ev_far), .ev_far(ev_gap)", "gap and far ahead swapped"),
     ("if (ev_gap)         cnt_gap ", "if (ev_gap && ev_dup == 0 && ev_msg != 0) cnt_gap ", "cnt_gap: only with a message"),
     ("cnt_dup <= cnt_dup + 32'(ev_dup);", "cnt_dup <= cnt_dup + 32'(ev_dup != 16'd0);", "cnt_dup: packets, not messages"),
     ("cnt_dup <= cnt_dup + 32'(ev_dup);", "cnt_dup <= cnt_dup + 32'(ev_dup[4:0]);", "cnt_dup: at most 31 in a packet"),
@@ -114,39 +116,51 @@ WIRES = [(TOP, old, new, label) for old, new, label in (
     ("if (ev_eos)         cnt_eos ", "if (ev_eos || ev_hb) cnt_eos ", "cnt_eos: heartbeats, too"),
     ("if (ev_bad)         cnt_frm_bad", "if (ev_bad || f_abort) cnt_frm_bad", "cnt_frm_bad: damaged ones, too"),
     (".ev_hb(ev_hb), .ev_eos(ev_eos)", ".ev_hb(ev_eos), .ev_eos(ev_hb)", "heartbeat and end of session swapped"),
-    (".ev_gap(ev_gap), .ev_trunc(ev_trunc)", ".ev_gap(ev_trunc), .ev_trunc(ev_gap)", "gap and cut swapped"),
+    (".ev_far(ev_far), .ev_trunc(ev_trunc)", ".ev_far(ev_trunc), .ev_trunc(ev_far)", "far ahead and cut swapped"),
     (".s_tlast(s_tlast), .s_tuser(s_tuser),\n        .ts_now", ".s_tlast(s_tlast), .s_tuser(1'b0),\n        .ts_now", "damaged packets count as intact"),
 )]
-HEARTBEAT = "else if (seq > expected_) { k.gaps++; expected_ = seq; }"
-DATA = "if (seq > expected_) { k.gaps++; expected_ = seq; }\n        size_t pos"
+AHEAD = "if (seq != expected_) { k.gaps++; expected_ = seq; }"
+CONFIRM = "if (!whole || !cand_vld_ || seq < cand_ || seq - cand_ >= FAR) {"
 PORT = [
-    (DATA, "if (seq >= expected_) { k.gaps++; expected_ = seq; }\n        size_t pos", "a packet in order is a gap"),
-    (DATA, "if (seq > expected_) k.gaps++;\n        size_t pos", "next number not taken from a packet cut before its first message"),
-    (HEARTBEAT, "else if (seq > expected_) expected_ = seq;", "gap that a heartbeat shows not counted"),
-    (HEARTBEAT, "else if (seq != expected_) { k.gaps++; expected_ = seq; }", "an old heartbeat moves the number back"),
-    (HEARTBEAT, "else if (seq > expected_) k.gaps++;", "next number not taken from a heartbeat"),
-    ("if (!has_exp_) { expected_ = seq; has_exp_ = true; }\n            else", "if (!has_exp_) {}\n            else", "first packet: a heartbeat does not count"),
+    (AHEAD, "{ k.gaps++; expected_ = seq; }", "a packet in order is a gap"),
+    (AHEAD, "if (seq != expected_) { k.gaps++; if (no_msgs || f[BLOCKS_OFF + 1] >= MIN_BLOCK) expected_ = seq; }", "next number not taken from a packet cut before its first message"),
+    (AHEAD, "if (seq != expected_) { k.gaps += !no_msgs; expected_ = seq; }", "gap that a heartbeat shows not counted"),
+    (AHEAD, "if (seq != expected_) { k.gaps++; if (!no_msgs) expected_ = seq; }", "next number not taken from a heartbeat"),
+    ("if (no_msgs) { (count", "if (no_msgs) { expected_ = seq; (count", "an old heartbeat moves the number back"),
+    ("if (seq - expected_ >= FAR) {", "if (false) {", "any number is believed"),
+    ("if (seq - expected_ >= FAR) {", "if (seq - expected_ > FAR) {", "far ahead: one message more allowed"),
+    ("if (seq - expected_ >= FAR) {", "if (uint32_t(seq - expected_) >= FAR) {", "far ahead: 32 bits compared"),
+    (CONFIRM, "if (!cand_vld_ || seq < cand_ || seq - cand_ >= FAR) {", "a heartbeat confirms"),
+    (CONFIRM, "if (!whole || seq < cand_ || seq - cand_ >= FAR) {", "a number that has been forgotten still confirms"),
+    (CONFIRM, "if (!whole || !cand_vld_ || seq != cand_) {", "second packet has to follow without a loss"),
+    ("cand_ = seq + whole;", "cand_ = seq;", "a copy of the same packet confirms"),
+    ("k.trunc += !no_msgs && whole < count;", "", "far ahead: cut packet not counted"),
     ("if (seq + i < expected_)", "if (seq < expected_)", "a packet that is partly old is old"),
     ("if (seq + i < expected_)", "if (seq + i + 1 < expected_)", "the last old message is new"),
     ("if (seq + i < expected_)", "if (uint32_t(seq + i) < uint32_t(expected_))", "old: 32 bits compared"),
-    ("if (count == EOS_COUNT || count == 0) {", "if (count == 0) {", "messages in an end of session"),
-    ("if (ln < MIN_BLOCK || pos + 2 + ln > n)", "if (pos + 2 + ln > n)", "short messages accepted"),
-    ("if (ln < MIN_BLOCK || pos + 2 + ln > n)", "if (ln < MIN_BLOCK || pos + 1 + ln > n)", "last byte of a message may be missing"),
+    ("no_msgs = count == EOS_COUNT || count == 0;", "no_msgs = count == 0;", "messages in an end of session"),
+    ("if (ln < MIN_BLOCK || pos + 2 + ln > n) {", "if (pos + 2 + ln > n) {", "short messages accepted"),
+    ("if (ln < MIN_BLOCK || pos + 2 + ln > n) {", "if (ln < MIN_BLOCK || pos + 1 + ln > n) {", "last byte of a message may be missing"),
+    ("if (ln < MIN_BLOCK || pos + 2 + ln > n) return i;", "if (pos + 2 + ln > n) return i;", "far ahead: short messages counted"),
     ("if (pos + 2 > n) { k.trunc++; return; }", "if (pos + 2 > n) return;", "too high a count not noticed"),
     ("if (n < BLOCKS_OFF)", "if (n < BLOCKS_OFF - 1)", "61 bytes are enough"),
     ("std::memcmp(f + 42, c_.session, 10)", "std::memcmp(f + 42, c_.session, 9)", "last character of the session not compared"),
     ("f[14] == 0x45", "(f[14] & 15) == 5", "IP version not compared"),
 ]
 MODEL = [
-    ("elif seq > self.expected:\n                self.st[\"gaps\"] += 1\n", "elif seq > self.expected:\n", "gap that a heartbeat shows not counted"),
-    ("elif seq > self.expected:", "elif seq != self.expected:", "an old heartbeat moves the number back"),
-    ("            self.st[\"gaps\"] += 1\n            self.expected = seq\n        pos", "            self.st[\"gaps\"] += 1\n        pos", "next number not taken from a packet cut before its first message"),
-    ("if self.expected is None:\n                self.expected = seq\n            elif", "if self.expected is None:\n                pass\n            elif", "first packet: a heartbeat does not count"),
-    ("if seq + k < self.expected:", "if seq + k + 1 < self.expected:", "the last old message is new"),
-    ("if count == EOS_COUNT or count == 0:", "if count == 0:", "messages in an end of session"),
-    ("if ln < MIN_BLOCK or pos + 2 + ln > n:", "if pos + 2 + ln > n:", "short messages accepted"),
-    ("if ln < MIN_BLOCK or pos + 2 + ln > n:", "if ln < MIN_BLOCK or pos + 1 + ln > n:", "last byte of a message may be missing"),
-    ("if pos + 2 > n:\n                self.st[\"trunc\"] += 1\n", "if pos + 2 > n:\n", "too high a count not noticed"),
+    ("self.st[\"gaps\"] += ahead > 0", "self.st[\"gaps\"] += ahead > 0 and has_msgs", "gap that a heartbeat shows not counted"),
+    ("(max(seq, self.expected) + len", "((max(seq, self.expected) if has_msgs else seq) + len", "an old heartbeat moves the number back"),
+    ("(max(seq, self.expected) + len", "((max(seq, self.expected) if blocks or not has_msgs else self.expected) + len", "next number not taken from a packet cut before its first message"),
+    ("used = max(-ahead, 0)", "used = max(-ahead - 1, 0)", "the last old message is new"),
+    ("has_msgs = count not in (0, EOS_COUNT)", "has_msgs = count != 0", "messages in an end of session"),
+    ("or ln < MIN_BLOCK or pos + 2 + ln > n:", "or pos + 2 + ln > n:", "short messages accepted"),
+    ("or ln < MIN_BLOCK or pos + 2 + ln > n:", "or ln < MIN_BLOCK or pos + 1 + ln > n:", "last byte of a message may be missing"),
+    ("                self.st[\"trunc\"] += 1\n                break", "                self.st[\"trunc\"] += pos + 2 <= n\n                break", "too high a count not noticed"),
+    ("if ahead >= c.far and not confirmed:", "if False:", "any number is believed"),
+    ("if ahead >= c.far and not confirmed:", "if ahead > c.far and not confirmed:", "far ahead: one message more allowed"),
+    ("self.cand < c.far and len(blocks) > 0", "self.cand < c.far", "a heartbeat confirms"),
+    ("self.cand = (seq + len(blocks)) % 2**64", "self.cand = seq", "a copy of the same packet confirms"),
+    ("        if ahead >= 0:\n            self.cand = None\n", "", "never forgotten"),
     ("f[42:52] == c.session", "f[42:51] == c.session[:9]", "last character of the session not compared"),
 ]
 

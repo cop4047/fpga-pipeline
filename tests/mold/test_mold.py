@@ -4,7 +4,7 @@ Every case goes through the RTL, the C++ port and the Python model (tests/shared
 where the design is stricter, and against the exchange's book.  packets.cpp and line.cpp go through far more of them, but there it is harder to see what is being asked.
 
 test_bug_*    strict xfail, a finding of docs/AUDIT.md: green while the bug is there, red once it is fixed
-Late packets, short blocks, a new session and finding 8 are in tests/shared/test_shared.py.
+Late packets, short blocks, a new session and wrong sequence numbers (finding 8) are in tests/shared/test_shared.py.
 """
 import os
 import re
@@ -36,14 +36,17 @@ def test_a_loss_shows_with_the_next_packet_of_any_kind(kind):
 @pytest.mark.parametrize("kind", KINDS)
 def test_an_old_number_never_moves_the_design_back(kind):
     r = same([frame(100, sell(1, 30), SYSTEM), KINDS[kind](90), frame(102, sell(2, 28))])
-    assert seen(r) == (3, 0, kind == "data", 0) and r.best() == (None, px(28))
+    assert seen(r) == (3, 1, kind == "data", 0) and r.best() == (None, px(28))      # the gap: messages 1 to 99
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_the_first_packet_of_any_kind_sets_the_number(kind):
+def test_a_late_start_needs_two_packets(kind):
+    """The day begins with message 1.  A first packet of any kind that is far from it shows a place, and the first message there or behind it is used."""
     n = kind == "data"
     r = same([KINDS[kind](500), frame(500 + n, sell(1, 30)), frame(499, sell(2, 20))])
-    assert seen(r) == (1 + n, 0, 1, 0) and r.best() == (None, px(30))
+    assert seen(r) == (1, 1, 1, 0) and r.n["far"] == 1 and r.best() == (None, px(30))
+    r = same([KINDS[kind](100), frame(100 + n, sell(1, 30)), frame(99, sell(2, 20))])               # near: a gap, and used at once
+    assert seen(r) == (1 + n, 1, 1, 0) and r.n["far"] == 0 and r.best() == (None, px(30))
 
 
 def test_the_same_messages_cut_into_other_packets():

@@ -20,6 +20,8 @@ go units  make -C tb_itch TOP=rtc
 go fifo   make -C tb_itch TOP=fifo
 go sfifo  make -C tb_itch TOP=sfifo
 go pfifo  make -C tb_itch TOP=pfifo
+go txfifo make -C tb_itch TOP=txfifo
+go seqs   make itch-seq-states
 go hist   make itch-hist
 go framer make itch-sim
 go book   make itch-book
@@ -33,6 +35,7 @@ go cppchk make -C baseline itch-check
 go replay make replay-gen replay-run
 wait
 grep -ohE '[0-9]+ orders in [0-9]+ cycles.*last order waited [0-9]+ ns' "$W/log/pipe1.txt" | sed 's/^/burst /'
+grep -ohE 'wire rate, [0-9]+ orders: .*waited [0-9]+ ns' "$W/log/pipe1.txt"
 [ "${1:-}" = -m ] || exit 0
 mk mut; cd "$W/mut" || exit 1
 # the two-clock pipeline alone takes over half an hour when the machine is busy: the 1,800 s default would make a verdict impossible
@@ -40,5 +43,5 @@ export MUTATION_TIMEOUT=${MUTATION_TIMEOUT:-6000}
 m() { j=$1; shift; for s in "$@"; do t=$SECONDS
     python3 tb_itch/mutation_test.py --suite "$s" -j "$j" > "$W/log/mut_$s.txt" 2>&1
     echo "mut_$s exit=$? $((SECONDS-t))s $(tail -1 "$W/log/mut_$s.txt")"; done; }
-m 10 hazard & m 10 book & m 8 halt framer rtc fifo pfifo ts-framer hist inv-sfifo inv-fifo inv-pfifo inv-book size inv-pipe inv-cdc ts-pipe cdc-pipe hold ouch &
+m 10 hazard & m 10 book & m 8 halt framer rtc fifo pfifo ts-framer hist inv-sfifo inv-fifo inv-pfifo inv-txfifo inv-book size inv-pipe inv-cdc ts-pipe cdc-pipe hold ouch txfifo &
 wait

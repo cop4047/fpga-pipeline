@@ -13,11 +13,12 @@ mutation -- inspect it).
     python3 tb_itch/mutation_test.py --suite rtc      hardware clock           (tb_itch/test_rtc.py)
     python3 tb_itch/mutation_test.py --suite fifo     async FIFO / CDC         (tb_itch/test_async_fifo.py)
     python3 tb_itch/mutation_test.py --suite pfifo    hold FIFO: words hidden until their packet is good   (tb_itch/test_pkt_fifo.py)
+    python3 tb_itch/mutation_test.py --suite txfifo   TX FIFO between the transmitter and the MAC, and its wiring   (tb_itch/test_tx_fifo.py, then test_pipeline.py)
     python3 tb_itch/mutation_test.py --suite hold     damaged frames in the whole pipeline, the original bug included
     python3 tb_itch/mutation_test.py --suite ts-framer  timestamp capture in the framer
     python3 tb_itch/mutation_test.py --suite ts-pipe    timestamp path + latency statistics, one clock
     python3 tb_itch/mutation_test.py --suite cdc-pipe   clock-crossing wiring of the whole pipeline (ASYNC=1)
-    python3 tb_itch/mutation_test.py --suite inv-sfifo | inv-fifo | inv-pfifo | inv-book | inv-pipe | inv-cdc    the assertions in the RTL (see INV_*)
+    python3 tb_itch/mutation_test.py --suite inv-sfifo | inv-fifo | inv-pfifo | inv-txfifo | inv-book | inv-pipe | inv-cdc    the assertions in the RTL (see INV_*)
     python3 tb_itch/mutation_test.py -k label-substring
     -k '=label' selects one mutant by its exact label
     -j N runs N mutants at the same time (each works in its own temporary copy)
@@ -49,7 +50,7 @@ FRAMER_MUTANTS = [
     ("mdp_itch_frame.sv", "infl_n = learn_ok || (", "infl_n = learn || (", "dead block still in flight"),
     ("mdp_itch_frame.sv", "(left_nz_n || pend_set || infl_n)", "(left_nz_n || pend_set)", "unfinished last block not counted"),
     ("mdp_itch_frame.sv", "skip_q <= !skip_any ? 17'd0", "skip_q <= 1'b1 ? 17'd0", "duplicates not skipped"),
-    ("mdp_itch_frame.sv", "((!has_exp_q || gt_q) ? seq_q : exp_q)", "(!has_exp_q ? seq_q : exp_q)", "gap does not resync"),
+    ("mdp_itch_frame.sv", "(gap_q ? seq_q : exp_q)", "(1'b0 ? seq_q : exp_q)", "gap does not resync"),
     ("mdp_itch_frame.sv", "ok_q && ({s_tdata[39:32], s_tdata[47:40]} == cfg_dport)", "ok_q", "UDP port check removed"),
     ("mdp_itch_frame.sv", "== cfg_session[31:0]);", "== cfg_session[31:0] || 1'b1);", "session low check removed"),
     ("mdp_itch_frame.sv", "(!s_tlast || s_tkeep[5])", "(!s_tlast || s_tkeep[6])", "62-byte minimum off by one"),
@@ -81,9 +82,32 @@ FRAMER_MUTANTS = [
     ("mdp_itch_frame.sv", "ev_trunc <= !s_tuser && (", "ev_trunc <= (", "cut-off damaged frame counted as truncated"),
     ("mdp_itch_frame.sv", "n_msg_q <= fin_q ? 16'd0", "n_msg_q <= fin_ok_q ? 16'd0", "messages of a damaged frame counted with the next one"),
     ("mdp_itch_frame.sv", "n_dup_q <= fin_q ? 16'd0", "n_dup_q <= fin_ok_q ? 16'd0", "duplicates of a damaged frame counted with the next one"),
-    ("mdp_itch_frame.sv", "exp_q) + 64'(n_msg_q);", "exp_q) + 64'(n_msg_q != 16'd0);", "sequence number advances by one per frame"),
-    ("mdp_itch_frame.sv", "ev_gap    <= has_exp_q && gt_q;", "ev_gap    <= gt_q;", "gap reported in front of the first frame"),
-    ("mdp_itch_frame.sv", "ev_hb     <= hb_q;", "ev_hb     <= hb_q && !gt_q;", "heartbeat that shows a gap not counted"),
+    ("mdp_itch_frame.sv", "64'(far_q ? n_dup_q : n_msg_q);", "64'((far_q ? n_dup_q : n_msg_q) != 16'd0);", "sequence number advances by one per frame"),
+    ("mdp_itch_frame.sv", "ev_hb     <= hb_q  && !unused;", "ev_hb     <= hb_q  && !unused && !gap_q;", "heartbeat that shows a gap not counted"),
+    # --- numbers that are too high
+    ("mdp_itch_frame.sv", "far_q  <= far && !fits;", "far_q  <= 1'b0;", "any number is believed: finding 8 of docs/AUDIT.md"),
+    ("mdp_itch_frame.sv", "far_q  <= far && !fits;", "far_q  <= far;", "a second packet never confirms"),
+    ("mdp_itch_frame.sv", "parameter int FAR_W = 7 ", "parameter int FAR_W = 6 ", "window half as large"),
+    ("mdp_itch_frame.sv", "parameter int FAR_W = 7 ", "parameter int FAR_W = 8 ", "window twice as large"),
+    ("mdp_itch_frame.sv", "(ahead[63:FAR_W] != '0)", "(ahead[31:FAR_W] != '0)", "distance to the expected number: 32 bits compared"),
+    ("mdp_itch_frame.sv", "(ahead[63:FAR_W] != '0)", "(ahead[62:FAR_W] != '0)", "distance to the expected number: highest bit not compared"),
+    ("mdp_itch_frame.sv", "(after[63:FAR_W] == '0)", "(after[31:FAR_W] == '0)", "distance to the other number: 32 bits compared"),
+    ("mdp_itch_frame.sv", "(after[63:FAR_W] == '0)", "(after == 64'd0)", "second packet has to follow without a loss"),
+    ("mdp_itch_frame.sv", "fits   = cand_vld_q && ", "fits   = ", "a number that has been forgotten still confirms"),
+    ("mdp_itch_frame.sv", "unused = far_q || (conf_q && n_msg_q == 16'd0);", "unused = far_q;", "a heartbeat confirms"),
+    ("mdp_itch_frame.sv", "unused = far_q || (conf_q && n_msg_q == 16'd0);", "unused = far_q || conf_q;", "a second packet hands its messages over and does not move the number"),
+    ("mdp_itch_frame.sv", "64'(far_q ? n_dup_q : n_msg_q);", "64'(n_msg_q);", "a copy of the same packet confirms"),
+    ("mdp_itch_frame.sv", "if (!old_q) cand_vld_q <= unused;", "cand_vld_q <= unused;", "an old packet in between makes the design forget"),
+    ("mdp_itch_frame.sv", "if (!old_q) cand_vld_q <= unused;", "if (unused) cand_vld_q <= 1'b1;", "never forgotten"),
+    ("mdp_itch_frame.sv", "if (unused) cand_q <= seq_e;", "if (unused && !cand_vld_q) cand_q <= seq_e;", "only the first of several numbers is kept"),
+    ("mdp_itch_frame.sv", "skip_any = old_q || far_q;", "skip_any = old_q;", "messages of a packet far ahead handed over"),
+    ("mdp_itch_frame.sv", "ev_dup    <= far_q ? 16'd0 : n_dup_q;", "ev_dup    <= n_dup_q;", "messages of a packet far ahead counted as duplicates"),
+    ("mdp_itch_frame.sv", "ev_gap    <= gap_q && !unused;", "ev_gap    <= gap_q;", "a packet far ahead counted as a gap"),
+    ("mdp_itch_frame.sv", "ev_hb     <= hb_q  && !unused;", "ev_hb     <= hb_q;", "a heartbeat far ahead counted"),
+    ("mdp_itch_frame.sv", "ev_eos    <= eos_q && !unused;", "ev_eos    <= eos_q;", "an end of session far ahead counted"),
+    ("mdp_itch_frame.sv", "ev_far    <= unused;", "ev_far    <= far_q;", "heartbeat that agrees with the number not counted as unused"),
+    ("mdp_itch_frame.sv", "exp_q <= 64'd1; cand_q <= 64'd0; cand_vld_q <= 1'b0;", "exp_q <= 64'd1;", "reset: the other number kept"),
+    ("mdp_itch_frame.sv", "exp_q <= 64'd1;", "exp_q <= 64'd0;", "the first message of the day has number 0"),
 ]
 
 
@@ -248,8 +272,8 @@ BOOK_MUTANTS = [
     (BOOK, "wire pass  = (rj_c == 4'd0);", "wire pass  = 1'b1;", "risk: refused order sent anyway"),
     (BOOK, "if (fin_sym[i]) fired[i]", "if (fin_sym[i] && pass) fired[i]", "risk: refused trigger fires later"),
     (TOP, "wire            oq_take = tx_take || tx_drop;", "wire            oq_take = tx_take;", "kill: queued orders wait instead of being discarded"),
-    (TOP, ".start(tx_req_valid && !kill_n)", ".start(tx_req_valid)", "kill: transmitter still starts queued orders"),
-    (TOP, "if (tx_req_valid && tx_drop) cnt_kill", "if (tx_drop) cnt_kill", "kill: discard counter runs freely"),
+    (TOP, ".start(tx_req_valid && !kill_n && tx_room)", ".start(tx_req_valid && tx_room)", "kill: transmitter still starts queued orders"),
+    (TOP, "32'(tx_req_valid && tx_drop)", "32'(tx_drop)", "kill: discard counter runs freely"),
     (BOOK, "(LVL_W'(k) <= thr_lvl);", "(LVL_W'(k) < thr_lvl);", "trigger: < instead of <="),
     (BOOK, "wire               thr_ok   = (32'(thr_cand) * 32'(TICK) <= thr_diff_q);", "wire               thr_ok   = (32'(thr_cand) * 32'(TICK) < thr_diff_q);", "threshold search off by one"),
     (BOOK, "thr_never <= !thr_ge_q;", "thr_never <= 1'b0;", "threshold below window not handled"),
@@ -544,8 +568,8 @@ STATS = "mdp_lat_stats.sv"
 TS_PIPE_MUTANTS = [
     (BOOK, "raw_ts  <= in_ts;", "raw_ts  <= '0;", "book drops the stamp"),
     (BOOK, "ord_ts       <= w_ts;", "ord_ts       <= a_ts;", "order carries the NEXT message's stamp"),
-    (TOP, ".lat(ts_prev - tx_req_word[OWD-1:80])", ".lat(tx_req_word[OWD-1:80] - ts_prev)", "latency sign reversed"),
-    (TOP, ".valid(tx_take), .lat(", ".valid(tx_req_valid), .lat(", "latency counted every waiting cycle"),
+    (TOP, ".lat(ts_prev - tx_stamp)", ".lat(tx_stamp - ts_prev)", "latency sign reversed"),
+    (TOP, ".valid(tx_first), .lat(", ".valid(tx_req_valid), .lat(", "latency counted every waiting cycle"),
     (TOP, "wire [TS_W-1:0] ts_now = ptp_time[63 -: TS_W];", "wire [TS_W-1:0] ts_now = ptp_time[55 -: TS_W];", "timestamp from the wrong clock bits"),
     (TOP, "wire [OWD-1:0]  ord_word = {ord_ts, ord_sym, ord_px, ord_qty};", "wire [OWD-1:0]  ord_word = {ts_now, ord_sym, ord_px, ord_qty};", "order stamped at issue time, not ingress time"),
     (TOP, "assign f_word = {f_ts, f_len, f_data[319:32]};", "assign f_word = {f_ts[TS_W-1:1], 1'b0, f_len, f_data[319:32]};", "message FIFO drops the stamp LSB"),
@@ -680,12 +704,12 @@ OUCH_MUTANTS = [
     (OUCH, "16'd77,", "16'd44,", "old IPv4 length"),
     (OUCH, "16'd57,", "16'd24,", "old UDP length"),
     (OUCH, "cfg_watch[64*o_sym +: 64];", "cfg_watch[63:0];", "always the first stock"),
-    (TOP, "(ASYNC_CORE == 0) && fire_px;", "1'b0;", "no early start on price (one cycle slower)"),
-    (TOP, "(ASYNC_CORE == 0) && fire_sig;", "1'b0;", "no early start on microprice (one cycle slower)"),
+    (TOP, "(ASYNC_CORE == 0) && tx_room && fire_px;", "1'b0;", "no early start on price (one cycle slower)"),
+    (TOP, "(ASYNC_CORE == 0) && tx_room && fire_sig;", "1'b0;", "no early start on microprice (one cycle slower)"),
     (TOP, "wire            tx_drop = kill_n && !tx_take;", "wire            tx_drop = kill_n;", "kill in the first beat counted as a discard"),
     (TOP, "ORDQ_AW    = 7,", "ORDQ_AW    = 6,", "order FIFO half as deep"),
-    (TOP, "kill_n <= risk_kill || (kill_n && tx_req_valid);", "kill_n <= risk_kill;", "short kill leaves stale orders in the queue"),
-    (TOP, "kill_n <= risk_kill || (kill_n && tx_req_valid);", "kill_n <= risk_kill || kill_n;", "kill never ends"),
+    (TOP, "(kill_n && (tx_req_valid || dbg_txq_count != '0));", "1'b0;", "short kill leaves stale orders in the queue"),
+    (TOP, "(kill_n && (tx_req_valid || dbg_txq_count != '0));", "kill_n;", "kill never ends"),
     (TOP, "assign {kill_c, clr_c} = {kill_n, clr_n};", "logic rk_q; always_ff @(posedge clk) rk_q <= risk_kill; assign {kill_c, clr_c} = {rk_q, clr_n};", "book fires while the queue is being discarded"),
     (OUCH, "wire idle = (cnt == 4'd0);", "wire idle = (cnt == 4'd0) && !m_tlast;", "idle beat between queued frames"),
     (TOP, "ts_prev <= ts_now;", "ts_prev <= ptp_time[62 -: TS_W];", "egress stamp from the wrong bits"),
@@ -772,6 +796,50 @@ INV_CDC_MUTANTS = [
     (BOOK, "ord_rd_en   = accept || dx_first;", "ord_rd_en   = 1'b1;", "order table read while the FIFO word still changes", "order table enabled while its address changes"),
 ]
 
+# The FIFO between the transmitter and the MAC: the module, then its wiring in the top level.
+TXFIFO = "mdp_tx_fifo.sv"
+TXFIFO_MUTANTS = [
+    (TXFIFO, "(m_tready || dump_q);", "1'b1;", "the MAC's tready ignored: finding 4 of docs/AUDIT.md"),
+    (TXFIFO, ".wr_en(s_tvalid && !(empty && go))", ".wr_en(s_tvalid && !empty)", "beat not taken in the bypass is lost"),
+    (TXFIFO, ".wr_en(s_tvalid && !(empty && go))", ".wr_en(s_tvalid)", "beat taken in the bypass is sent twice"),
+    (TXFIFO, ".wr_en(s_tvalid && !(empty && go))", ".wr_en(s_tvalid && !go)", "beats that come while others leave are lost"),
+    (TXFIFO, "empty ? s_word : head;", "s_tvalid ? s_word : head;", "a new beat overtakes the stored ones"),
+    (TXFIFO, "wire any  = s_tvalid || !empty;", "wire any  = !empty;", "no bypass"),
+    (TXFIFO, "assign m_tvalid = any && !dump_q;", "assign m_tvalid = any && !dump_q && m_tready;", "tvalid waits for tready"),
+    (TXFIFO, "assign m_tvalid = any && !dump_q;", "assign m_tvalid = any;", "beats that are taken out are shown"),
+    (TXFIFO, "if (between) dump_q <= kill;", "dump_q <= kill;", "kill cuts a frame"),
+    (TXFIFO, "if (between) dump_q <= kill;", "if (between) dump_q <= 1'b0;", "kill does not reach the stored frames"),
+    (TXFIFO, "if (between) dump_q <= kill;", "if (between) dump_q <= dump_q || kill;", "kill never ends"),
+    (TXFIFO, "between = !any || (go && last);", "between = !any || last;", "kill cuts a frame whose last beat waits"),
+    (TXFIFO, "between = !any || (go && last);", "between = !any || (go && last) || (m_tvalid && first && !m_tready);", "kill takes back a first beat that was shown"),
+    (TXFIFO, "between = !any || (go && last);", "between = go && last;", "kill in an idle cycle not seen"),
+    (TXFIFO, "- FRAME - 2)", "- FRAME - 1)", "one place less kept free"),
+    (TXFIFO, "- FRAME - 2)", "- FRAME - 3)", "one place more kept free"),
+    (TXFIFO, "- FRAME - 2)", "- 2)", "frame starts without places for all of its beats"),
+    (TXFIFO, "assign m_first  = m_tvalid && m_tready && first;", "assign m_first  = m_tvalid && first;", "first beat reported before it is taken"),
+    (TXFIFO, "assign m_first  = m_tvalid && m_tready && first;", "assign m_first  = go && first;", "frames that are taken out counted as sent"),
+    (TXFIFO, "assign dropped  = any && dump_q && last;", "assign dropped  = any && dump_q && first && last;", "frames that are taken out not counted"),
+    (TXFIFO, "assign dropped  = any && dump_q && last;", "assign dropped  = any && dump_q;", "every beat that is taken out counted"),
+    (TOP, ".m_tready(m_tready)", ".m_tready(1'b1)", "top: the MAC's tready ignored: finding 4 of docs/AUDIT.md"),
+    (TOP, "wire            tx_fire_px  = (ASYNC_CORE == 0) && tx_room && fire_px;", "wire            tx_fire_px  = (ASYNC_CORE == 0) && fire_px;", "top: early start on price without places for the frame"),
+    (TOP, "wire            tx_fire_sig = (ASYNC_CORE == 0) && tx_room && fire_sig;", "wire            tx_fire_sig = (ASYNC_CORE == 0) && fire_sig;", "top: early start on microprice without places for the frame"),
+    (TOP, ".start(tx_req_valid && !kill_n && tx_room)", ".start(tx_req_valid && !kill_n)", "top: queued order started without places for the frame"),
+    (TOP, "(tx_req_valid || dbg_txq_count != '0)", "tx_req_valid", "top: short kill leaves stale frames in the TX FIFO"),
+    (TOP, ".rst(rst_n), .kill(kill_n),", ".rst(rst_n), .kill(1'b0),", "top: kill switch not wired to the TX FIFO"),
+    (TOP, " + 32'(tx_dropped);", ";", "top: frames taken out of the TX FIFO not counted"),
+    (TOP, ".lat(ts_prev - tx_stamp)", ".lat(ts_prev - tx_req_word[OWD-1:80])", "top: latency of a frame that waited uses the stamp of another order"),
+    (TOP, ".valid(tx_first), .lat(", ".valid(tx_take), .lat(", "top: latency without the time in front of the MAC"),
+]
+# its assertions: whatever the bench sees as well, they have to say it
+INV_TXFIFO_MUTANTS = [
+    (TXFIFO, "- FRAME - 2)", "- 2)", "frame starts without places for all of its beats", "mdp_tx_fifo: a beat of an order is lost|mdp_fifo: dropped write"),
+    (TXFIFO, "empty ? s_word : head;", "s_tvalid ? s_word : head;", "a new beat overtakes the stored ones", "mdp_tx_fifo: "),
+    (TXFIFO, "if (between) dump_q <= kill;", "dump_q <= kill;", "kill cuts a frame", "mdp_tx_fifo: "),
+    (TXFIFO, ".wr_en(s_tvalid && !(empty && go))", ".wr_en(s_tvalid)", "beat taken in the bypass is sent twice", "mdp_tx_fifo: "),
+]
+
+TX_TESTS = ["TOP=pipeline", "COCOTB_TEST_FILTER=test_[mk][ai][cl]"]       # those that look at the TX FIFO, before the complete regression
+
 # suite -> (mutants, make arguments of each regression to run until one fails, strict: the pattern must occur exactly once)
 SUITES = {
     "framer": (FRAMER_MUTANTS, [[]], False),
@@ -787,6 +855,8 @@ SUITES = {
     "inv-book": (INV_BOOK_MUTANTS, [["TOP=book"]], True),
     "inv-cdc": (INV_CDC_MUTANTS, [["TOP=pipeline", "ASYNC=1"]], True),
     "inv-pipe": (INV_PIPE_MUTANTS, [["TOP=pipeline"]], True),
+    "inv-txfifo": (INV_TXFIFO_MUTANTS, [TX_TESTS], True),
+    "txfifo": (TXFIFO_MUTANTS, [["TOP=txfifo"], TX_TESTS, ["TOP=pipeline"]], True),
     "rtc": (RTC_MUTANTS, [["TOP=rtc"]], True),
     "fifo": (FIFO_MUTANTS, [["TOP=fifo"]], True),
     "pfifo": (PFIFO_MUTANTS, [["TOP=pfifo"]], True),

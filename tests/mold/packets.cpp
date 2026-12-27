@@ -55,10 +55,10 @@ struct Bench {
     Nothing sink;
     std::vector<Seen> open;                                                  // messages of the frame that is not judged yet
     std::deque<Want> want;
-    std::array<uint32_t, 8> ev{};
+    std::array<uint32_t, 9> ev{};
     std::deque<Past> past;
     uint64_t packets = 0, sequences = 0;
-    uint64_t cover[3][4][3] = {}, foreign = 0, damaged = 0;                  // see mold::Kind
+    uint64_t cover[3][6][3] = {}, foreign = 0, damaged = 0;                  // see mold::Kind
     std::ofstream file;                                                      // for the Python model: length and bytes of every intact frame; at every reset and at the
     uint32_t crc = ~0u;                                                      // end a length of 0, the counters since the last one, and a checksum of the messages handed on
 
@@ -103,8 +103,8 @@ struct Bench {
             for (size_t i = 0; i < 40; i++) s.b[i] = uint8_t(d.m_data[9 - i / 4] >> (24 - 8 * (i % 4)));
             open.push_back(s);
         }
-        const std::array<uint32_t, 8> e{d.ev_good, d.ev_bad, d.ev_hb, d.ev_eos, d.ev_gap, d.ev_trunc, d.ev_msg, d.ev_dup};
-        for (size_t i = 0; i < 8; i++) ev[i] += e[i];
+        const std::array<uint32_t, 9> e{d.ev_good, d.ev_bad, d.ev_hb, d.ev_eos, d.ev_gap, d.ev_trunc, d.ev_msg, d.ev_dup, d.ev_far};
+        for (size_t i = 0; i < 9; i++) ev[i] += e[i];
         if (!d.m_commit && !d.m_abort) {
             if (!want.empty() && want.front().at <= now) fail("no verdict on a frame");
             return;
@@ -150,7 +150,7 @@ struct Bench {
     void send(const Bytes& f, bool bad, long before = 0, int holes = 0, bool null_beat = false) {    // holes: idle cycles inside, in percent.  null_beat: a last beat without a byte
         idle(before);
         const mold::Packet p = mold::read(f.data(), f.size(), PORT_NO, SESSION);
-        past.push_back({f, bad, rx.next ? std::to_string(*rx.next) : "none"});
+        past.push_back({f, bad, std::to_string(rx.next) + (rx.shown ? " or " + std::to_string(*rx.shown) : "")});
         if (past.size() > 4) past.pop_front();
         Want w{0, !bad, f, {}, {}};
         if (bad) damaged++;
@@ -187,11 +187,11 @@ struct Bench {
         idle(4);
         if (!want.empty() || !open.empty()) fail("messages or a verdict are missing");
         const auto& n = rx.n;
-        const std::array<uint32_t, 8> e{n.good, n.bad, n.heartbeats, n.ends, n.gaps, n.cut, n.fresh, n.again};
+        const std::array<uint32_t, 9> e{n.good, n.bad, n.heartbeats, n.ends, n.gaps, n.cut, n.fresh, n.again, n.far};
         const Counters& k = port->k;
-        const std::array<uint32_t, 8> c{k.frm_good, k.frm_bad, k.heartbeats, k.eos, k.gaps, k.trunc, k.msgs, k.dups};
-        static const char* name[8] = {"good frames", "bad frames", "heartbeats", "ends of session", "gaps", "cut packets", "new messages", "repeated messages"};
-        for (size_t i = 0; i < 8; i++) {
+        const std::array<uint32_t, 9> c{k.frm_good, k.frm_bad, k.heartbeats, k.eos, k.gaps, k.trunc, k.msgs, k.dups, k.far};
+        static const char* name[9] = {"good frames", "bad frames", "heartbeats", "ends of session", "gaps", "cut packets", "new messages", "repeated messages", "packets far ahead"};
+        for (size_t i = 0; i < 9; i++) {
             if (ev[i] != e[i]) fail("RTL: %u %s, expected %u", ev[i], name[i], e[i]);
             if (c[i] != e[i]) fail("C++: %u %s, expected %u", c[i], name[i], e[i]);
         }
@@ -205,7 +205,7 @@ struct Bench {
     }
     void record_end() {
         const auto& n = rx.n;
-        for (const uint32_t x : {0u, n.good, n.bad, n.fresh, n.gaps, n.again, n.heartbeats, n.ends, n.cut, ~crc}) word(x);
+        for (const uint32_t x : {0u, n.good, n.bad, n.fresh, n.gaps, n.again, n.heartbeats, n.ends, n.cut, n.far, ~crc}) word(x);
         crc = ~0u;
     }
 
@@ -226,13 +226,20 @@ struct Bench {
         f.resize(mold::HEADERS + size);
         return f;
     }
-    uint64_t next() const { return rx.next.value_or(1'000'000); }
+    uint64_t next() const { return rx.next; }
+    uint64_t shown() const { return rx.shown.value_or(rx.next); }
     // Two messages, of which one should be old and one new: any other idea of the next number shows
     void probe() {
         send(packet(next() - 1, 2, {12, 12}, 28), false);
         settle();
     }
-    void begin(uint64_t number) { reset(); send(packet(number, 0, {}, 0), false); check(); }
+    void begin(uint64_t number) {                                            // two packets that agree, however large the number is
+        reset();
+        send(packet(number - 2, 1, {12}, 14), false);
+        send(packet(number - 1, 1, {12}, 14), false);
+        check();
+        if (rx.next != number) fail("the bench: the next number is %llu, not %llu", (unsigned long long)rx.next, (unsigned long long)number);
+    }
 };
 
 int single(int part, int parts) {
@@ -243,7 +250,7 @@ int single(int part, int parts) {
         const unsigned n = unsigned(lens.size());
         for (size_t size = from; size <= to; size++)
             for (const unsigned count : {n - 1, n, n + 1, 0u, 0xFFFFu, 0xFFFEu})
-                for (const int64_t rel : {-4, -3, -2, -1, 0, 1, 1000}) {
+                for (const int64_t rel : {-4, -3, -2, -1, 0, 1, 127, 1000}) {
                     if (count + 1 == 0 || nr++ % parts != part) continue;    // n = 0: there is no count of -1
                     b.send(b.packet(b.next() + uint64_t(rel), count, lens, size), false, 0, 0, size % 2 == 0);
                     b.probe();
@@ -260,24 +267,27 @@ int single(int part, int parts) {
 }
 
 // A letter of the alphabets: made for the number that is expected when its turn comes
-struct Letter { int64_t rel; unsigned count; std::vector<int> lens; size_t size; int spoil; };                   // spoil: 1 port, 2 session; or -1: only `size` bytes of the frame are there
+// spoil: 1 port, 2 session; or -1: only `size` bytes of the frame are there.  far: the number counts from the place that a packet far ahead has shown
+struct Letter { int64_t rel; unsigned count; std::vector<int> lens; size_t size; int spoil; bool far = false; };
 std::vector<Letter> alphabet(bool large) {
     std::vector<Letter> a;
-    for (const size_t cut : {1, 8, 9, 56, 61}) a.push_back({0, 0, {}, cut, -1});     // less than the headers
-    for (const int spoil : {1, 2}) a.push_back({0, 1, {12}, 14, spoil});
+    for (const size_t cut : {1, 8, 9, 56, 61}) a.push_back({0, 0, {}, cut, -1, false});     // less than the headers
+    for (const int spoil : {1, 2}) a.push_back({0, 1, {12}, 14, spoil, false});
     struct Shape { unsigned count; std::vector<int> lens; size_t size; };
     std::vector<Shape> shapes{{0, {}, 0}, {0xFFFF, {}, 0}, {1, {12}, 14}, {2, {12}, 14}, {1, {12}, 13}, {1, {5}, 7}, {2, {12, 12}, 28}, {2, {12, 5}, 21}, {3, {12, 13, 19}, 50}};
-    std::vector<int64_t> rels{-131072, -2, -1, 0, 1};
+    std::vector<int64_t> rels{-131072, -2, -1, 0, 1, 128}, shown{0};
     if (large) {
         for (const Shape& s : std::vector<Shape>{{0, {12}, 14}, {0xFFFF, {12}, 14}, {1, {}, 0}, {1, {}, 1}, {1, {12}, 2}, {1, {13}, 15}, {1, {17}, 19}, {1, {18}, 20}, {1, {19}, 21}, {1, {40}, 42}, {1, {41}, 50},
              {1, {12, 12}, 28}, {2, {12, 40}, 56}, {2, {17, 12}, 33}, {2, {12, 12}, 27}, {3, {12, 12}, 29}, {2, {0, 12}, 16}, {4, {12, 12, 12, 12}, 56}, {5, {36, 19, 31, 23, 35}, 154}, {3, {12, 12, 65535}, 60}}) shapes.push_back(s);
-        for (const int64_t rel : {-200000, -131073, -131071, -65536, -5, -4, -3, 2, 70000}) rels.push_back(rel);
+        for (const int64_t rel : {-200000, -131073, -131071, -65536, -5, -4, -3, 2, 127, 70000}) rels.push_back(rel);
+        for (const int64_t rel : {-1, 127, 128}) shown.push_back(rel);
     }
-    for (const Shape& s : shapes) for (const int64_t rel : rels) a.push_back({rel, s.count, s.lens, s.size, 0});
+    for (const Shape& s : shapes) for (const int64_t rel : rels) a.push_back({rel, s.count, s.lens, s.size, 0, false});
+    for (const Shape& s : shapes) for (const int64_t rel : shown) a.push_back({rel, s.count, s.lens, s.size, 0, true});
     return a;
 }
 Bytes write(Bench& b, const Letter& l) {
-    Bytes f = b.packet(b.next() + uint64_t(l.rel), l.count, l.lens.data(), l.lens.size(), l.spoil < 0 ? 0 : l.size);
+    Bytes f = b.packet((l.far ? b.shown() : b.next()) + uint64_t(l.rel), l.count, l.lens.data(), l.lens.size(), l.spoil < 0 ? 0 : l.size);
     if (l.spoil < 0) f.resize(l.size);
     if (l.spoil == 1) f[37] ^= 1;
     if (l.spoil == 2) f[51] ^= 1;
@@ -296,14 +306,14 @@ int sequences(const std::string& what, int part, int parts) {
         x /= gaps;
         if (what == "first") b.reset();
         for (size_t k = 0; k < n; k++, x /= a.size()) b.send(write(b, a[x % a.size()]), bad >> k & 1, k ? long(before) : 0);
-        if (b.rx.next) b.probe(); else b.settle();
+        b.probe();
     }
     std::printf("%s %llu of %zu letters, %ld cycles", what.c_str(), (unsigned long long)b.sequences, a.size(), b.now);
     return 0;
 }
 
 int resets(int part, int parts) {
-    const std::vector<Letter> a = alphabet(true), then{{0, 0, {}, 0, 0}, {0, 1, {12}, 14, 0}, {0, 2, {12, 19}, 35, 0}};
+    const std::vector<Letter> a = alphabet(true), then{{0, 0, {}, 0, 0, false}, {0, 1, {12}, 14, 0, false}, {0, 2, {12, 19}, 35, 0, false}};
     Bench b(uint64_t(part + 1) * 13);
     long nr = 0, done = 0;
     for (const Letter& l : a)
@@ -346,7 +356,24 @@ int numbers() {
                 b.begin(e);
                 b.send(b.packet(s, n < 0 ? mold::END : unsigned(n), {12, 13, 14}, 45), false);
                 b.probe();
+                b.send(b.packet(s + 1, 2, {12, 13}, 29), false);     // once more close to that number: now a packet far ahead is confirmed
+                b.probe();
             }
+    for (const uint64_t s : at) {                                    // a reset between the two that would agree
+        b.begin(1);
+        b.send(b.packet(s, 3, {12, 13, 14}, 45), false);
+        b.probe();
+        b.reset();
+        b.send(b.packet(s + 3, 2, {12, 13}, 29), false);
+        b.probe();
+    }
+    for (const uint64_t s : at)                                      // two numbers that are far ahead: is all of their distance looked at?
+        for (const uint64_t t : at) {
+            b.begin(1);
+            b.send(b.packet(s, 3, {12, 13, 14}, 45), false);
+            b.send(b.packet(t, 2, {12, 13}, 29), false);
+            b.probe();
+        }
     std::printf("numbers %llu, %zu different ones, %ld cycles", (unsigned long long)b.sequences, at.size(), b.now);
     return 0;
 }
@@ -380,8 +407,8 @@ int noise(uint64_t seed, long frames, const std::string& path) {
         }
         const size_t size = r.p(80) ? want : r.p(50) ? r.n(want + 1) : want + r.n(20);
         if (r.p(4)) count = r.p(70) ? 0 : mold::END;
-        const uint64_t e = b.rx.next.value_or(1 + r.n(5) + (r.p(20) ? (1ull << (10 + r.n(50))) : 0));
-        const uint64_t number = r.p(70) ? e : r.p(60) ? e - std::min<uint64_t>(e, 1 + r.n(r.p(70) ? 8 : 200)) : r.p(20) ? e - std::min<uint64_t>(e, r() >> (4 + r.n(59))) : e + 1 + r.n(r.p(70) ? 5 : 1ull << (5 + r.n(30)));
+        const uint64_t e = b.rx.shown && r.p(50) ? *b.rx.shown : b.rx.next;
+        const uint64_t number = r.p(70) ? e : r.p(60) ? e - std::min<uint64_t>(e, 1 + r.n(r.p(70) ? 8 : 200)) : r.p(20) ? e - std::min<uint64_t>(e, r() >> (4 + r.n(59))) : r.p(30) ? e + 124 + r.n(8) : e + 1 + r.n(r.p(70) ? 5 : 1ull << (5 + r.n(30)));
         Bytes f = b.packet(number, count, lens.data(), lens.size(), size);
         if (r.n(60) == 0) f[r.p(50) ? 12 + r.n(3) : r.p(50) ? 23 : r.p(50) ? 36 + r.n(2) : 42 + r.n(10)] ^= uint8_t(1u << r.n(8));
         if (r.n(100) == 0) f.resize(1 + r.n(f.size()));
@@ -399,7 +426,7 @@ int noise(uint64_t seed, long frames, const std::string& path) {
     }
     if (!path.empty()) b.record_end();
     std::printf("noise %ld packets, %ld cycles", held, b.now);
-    for (int w = 0; w < 3; w++) for (int k = 0; k < 4; k++) for (int c = 0; c < 3; c++) std::printf(" %d%d%d=%llu", w, k, c, (unsigned long long)b.cover[w][k][c]);
+    for (int w = 0; w < 3; w++) for (int k = 0; k < 6; k++) for (int c = 0; c < 3; c++) std::printf(" %d%d%d=%llu", w, k, c, (unsigned long long)b.cover[w][k][c]);
     std::printf(" foreign=%llu damaged=%llu", (unsigned long long)b.foreign, (unsigned long long)b.damaged);
     return 0;
 }

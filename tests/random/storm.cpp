@@ -381,7 +381,7 @@ struct Bench {
     Sink sink;
     Queue q;
     uint64_t seq = 1;
-    struct { uint32_t good, hb, fcs, msgs, ign, drop, ord, rej, sent, lost, bad, eos, gap, dup, cut; } n{};      // the last five stay 0 here: tests/mold/line.cpp has traffic for them
+    struct { uint32_t good, hb, fcs, msgs, ign, drop, ord, rej, sent, lost, bad, eos, gap, dup, cut, far; } n{}; // the last six stay 0 here: tests/mold/line.cpp has traffic for them
     template <class T> struct Due { long at; T v; };
     std::deque<Due<Out>> tob, rej;
     std::deque<Due<int>> drop;
@@ -501,13 +501,14 @@ struct Bench {
         q = Queue{};
         waiting = 0;
         n = {};
-        seq = junk();
+        seq = 1;                                                             // other numbers: tests/mold/line.cpp
         past.clear();
         tob.clear();
         drop.clear();
         rej.clear();
         ord.clear();
         [](auto& x) { if constexpr (requires { x.cfg_trading; }) x.cfg_trading = CData((1 << SYMS) - 1); }(d);      // commit a77cf2e gives the design trading halts.  This traffic has none
+        d.m_tready = 1;                                                      // a MAC that takes every beat at once
         d.cfg_md_dport = c.md_dport; d.cfg_base_px = c.base_px; d.cfg_buy_px = c.buy_px; d.cfg_qty = c.qty; d.cfg_en = c.en; d.cfg_sig_en = c.sig_en; d.cfg_sig_edge = CData(c.sig_edge);
         d.cfg_max_qty = c.max_qty; d.cfg_max_exp = c.max_exp; d.cfg_col_lo = c.col_lo; d.cfg_col_hi = c.col_hi; d.risk_kill = c.kill; d.risk_exp_clr = 0;
         d.cfg_dst_mac = c.dst_mac; d.cfg_src_mac = c.src_mac; d.cfg_src_ip = c.src_ip; d.cfg_dst_ip = c.dst_ip; d.cfg_sport = c.sport; d.cfg_odport = c.o_dport; d.cfg_ip_csum = ip_sum(c);
@@ -616,7 +617,7 @@ struct Bench {
             {"lat_cnt", {d.lat_cnt, n.sent}}, {"orders on the wire", {n.sent + n.lost, n.ord}}, {"C++ messages", {port->k.msgs, n.msgs}}, {"C++ ignored", {port->k.ignored, n.ign}},
             {"C++ drops", {port->k.drops, n.drop}}, {"C++ orders", {port->k.orders, n.ord}}, {"C++ rejects", {port->k.rejects, n.rej}}, {"C++ frames", {port->k.frm_good, n.good}}, {"C++ heartbeats", {port->k.heartbeats, n.hb}},
             {"C++ bad frames", {port->k.frm_bad, n.bad}}, {"C++ ends of session", {port->k.eos, n.eos}}, {"C++ gaps", {port->k.gaps, n.gap}}, {"C++ duplicates", {port->k.dups, n.dup}},
-            {"C++ cut packets", {port->k.trunc, n.cut}}};
+            {"C++ cut packets", {port->k.trunc, n.cut}}, {"cnt_far", {d.cnt_far, n.far}}, {"C++ packets far ahead", {port->k.far, n.far}}};
         for (const auto& [name, x] : v) if (x[0] != x[1]) fail("%s is %u, expected %u", name, x[0], x[1]);
         if (!TWO && q.peak != waiting) fail("the queue held %d orders at most, expected %d", waiting, q.peak);
         account();
@@ -994,10 +995,10 @@ struct Dump {                                                                // 
         txt << "CFG session " << hex(c.session, 10) << "\nCFG ouch " << hex(c.ouch, 15) << '\n';
         for (int i = 0; i < SYMS; i++) { uint8_t w[8]; put(w, c.watch[i], 8); txt << "CFG watch" << i << ' ' << hex(w, 8) << '\n'; }
     }
-    uint32_t frames = 0, bad = 0, msgs = 0, ignored = 0, gaps = 0, dups = 0, hb = 0, eos = 0, cut = 0, drops = 0;
+    uint32_t frames = 0, bad = 0, msgs = 0, ignored = 0, gaps = 0, dups = 0, hb = 0, eos = 0, cut = 0, drops = 0, far = 0;
     ~Dump() {
         txt << "COUNTS";
-        for (const uint32_t x : {frames, bad, msgs, ignored, gaps, dups, hb, eos, cut, drops, token}) txt << ' ' << x;
+        for (const uint32_t x : {frames, bad, msgs, ignored, gaps, dups, hb, eos, cut, drops, token, far}) txt << ' ' << x;
         txt << '\n';
     }
     void packet(const Cfg& c, const Bytes& f, const std::vector<Out>& os) {

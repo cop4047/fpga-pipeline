@@ -10,7 +10,7 @@
 //                 wrong bits, a frame that is cut off or stops without an end, bit errors on the line, an illegal block header.  All
 //                 results have to be the same as without them
 //     --ignore-fcs      the design is not told which frames the MAC found damaged: the bug that s_tuser cures
-//     --direct    m_axis wired straight to the MAC, without the bypass FIFO
+//     --direct    the design is told that the MAC is always ready: the bug that m_tready and the TX FIFO cure
 //     --break N   plants fault N in the shadow trigger (fast_trigger.sv)
 //     --enable-at N     the trigger is off until frame N starts
 //     --shadow-wrong N  the shadow trigger has to be wrong exactly N times (default 0) while the design itself is right
@@ -242,7 +242,7 @@ int main(int argc, char** argv) {
     VerilatedContext ctx;
     ctx.commandArgs(argc, argv);
     Vw2w_top d{&ctx};
-    d.tb_txfifo = !direct;
+    d.tb_direct = direct;
     d.tb_break = uint8_t(brk);
     d.tb_nofcs = ignore_fcs;
     auto num = [&](const char* k) { return std::stoull(cfg.at(k)); };
@@ -275,7 +275,7 @@ int main(int argc, char** argv) {
     struct Rx { uint64_t first = 0; uint32_t beats = 0; bool flagged = false; };
     std::vector<Rx> rx_f(wire.size());                    // per frame on the wire: edge at which mdp_itch_top captures its first beat, ...
     size_t rx_i = 0;                                      // the frame that the MAC is handing on
-    std::vector<uint64_t> ord_launch;                     // per order: edge that launches beat 0 on m_axis
+    std::vector<uint64_t> ord_launch;                     // per order: edge that launches beat 0 on m_axis, or the last one before the MAC takes it
     std::vector<double> hw;
     std::vector<uint8_t> tx;                              // order frame being received
     struct Out { uint64_t launch; int lane; bool ok; std::string hexs; };

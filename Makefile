@@ -18,7 +18,9 @@
 #   make itch-inv-mutation   faults that the assertions in the RTL (FIFOs, occupancy) must report themselves  ~3 min
 #   make itch-hold-mutation  damaged frames: the hold FIFO, and the way from the MAC's verdict to the book
 #   make itch-hold-states    the hold FIFO at the depth that mdp_itch_top builds: every state it can be in, with every input
-#   make itch-ouch-mutation  same for the OUCH transmitter and the early start
+#   make itch-seq-states     the framer's sequence numbers: every small state with every small packet, and random ones with all 64 bits  ~1 min
+#   make itch-txfifo    FIFO between the order transmitter and the MAC alone: a MAC that is not always ready, the kill switch
+#   make itch-ouch-mutation  same for the OUCH transmitter and the early start, and for the TX FIFO and its wiring
 #   syn/sweep_par.tcl   all clock targets at once (separate Vivado processes)
 #   make itch-yosys     open-source resource ESTIMATE of the ITCH design
 #   make ptp-sim        hardware clock + async FIFO unit tests, then the whole pipeline with one clock
@@ -35,7 +37,7 @@
 PART   ?= xc7k70tfbg676-2
 PERIOD ?= 6.4
 
-.PHONY: sim lint mutation sta formal yosys vivado sweep clean itch-sim itch-book itch-hist itch-size-mutation itch-pipe itch-lint itch-mutation itch-book-mutation itch-ouch-mutation itch-inv-mutation itch-hold-mutation itch-hold-states itch-yosys \
+.PHONY: sim lint mutation sta formal yosys vivado sweep clean itch-sim itch-book itch-hist itch-size-mutation itch-pipe itch-lint itch-mutation itch-book-mutation itch-ouch-mutation itch-inv-mutation itch-hold-mutation itch-hold-states itch-seq-states itch-txfifo itch-yosys \
         ptp-sim ptp-lint ptp-mutation replay-gen replay-run replay-test evidence evidence-check
 
 sim:
@@ -66,7 +68,7 @@ itch-pipe:
 	$(MAKE) -C tb_itch TOP=pipeline
 
 ITCH_RTL = rtl/mdp_fifo.sv rtl/mdp_pkt_fifo.sv rtl/mdp_sync2.sv rtl/mdp_async_fifo.sv rtl/mdp_rst_sync.sv rtl/mdp_ptp_rtc.sv rtl/mdp_lat_stats.sv rtl/mdp_lat_hist.sv \
-           rtl/mdp_itch_unit.sv rtl/mdp_itch_frame.sv rtl/mdp_itch_book.sv rtl/mdp_ouch_tx.sv rtl/mdp_itch_top.sv
+           rtl/mdp_itch_unit.sv rtl/mdp_itch_frame.sv rtl/mdp_itch_book.sv rtl/mdp_ouch_tx.sv rtl/mdp_tx_fifo.sv rtl/mdp_itch_top.sv
 
 itch-lint: ptp-lint
 
@@ -79,6 +81,7 @@ ptp-sim:
 	$(MAKE) -C tb_itch TOP=fifo SIM_BUILD=sim_build_fifo
 	$(MAKE) -C tb_itch TOP=sfifo SIM_BUILD=sim_build_sfifo
 	$(MAKE) -C tb_itch TOP=pfifo SIM_BUILD=sim_build_pfifo
+	$(MAKE) -C tb_itch TOP=txfifo SIM_BUILD=sim_build_txfifo
 	$(MAKE) -C tb_itch TOP=pipeline ASYNC=0 SIM_BUILD=sim_build_pipeline
 	$(MAKE) -C tb_itch TOP=pipeline ASYNC=1 SIM_BUILD=sim_build_pipeline_async
 
@@ -95,11 +98,13 @@ itch-size-mutation:
 
 itch-ouch-mutation:
 	python3 tb_itch/mutation_test.py --suite ouch -j 16
+	python3 tb_itch/mutation_test.py --suite txfifo -j 16
 
 itch-inv-mutation:
 	python3 tb_itch/mutation_test.py --suite inv-sfifo -j 8
 	python3 tb_itch/mutation_test.py --suite inv-fifo -j 8
 	python3 tb_itch/mutation_test.py --suite inv-pfifo -j 8
+	python3 tb_itch/mutation_test.py --suite inv-txfifo -j 8
 	python3 tb_itch/mutation_test.py --suite inv-book -j 8
 	python3 tb_itch/mutation_test.py --suite inv-pipe -j 8
 	python3 tb_itch/mutation_test.py --suite inv-cdc -j 8
@@ -113,6 +118,19 @@ itch-hold-states:
 	verilator --cc --exe --build -j 4 -O3 --public-flat-rw -GAW=$(HOLD_AW) -GW=32 -CFLAGS "-O2 -std=c++20 -Wall -DFIFO_AW=$(HOLD_AW)" --top-module mdp_pkt_fifo \
 	    --Mdir tb_itch/sim_build_states -o pkt_fifo_states rtl/mdp_pkt_fifo.sv $(CURDIR)/tb_itch/pkt_fifo_states.cpp > /dev/null
 	tb_itch/sim_build_states/pkt_fifo_states
+
+FAR_W = $(shell sed -n 's/.*parameter int FAR_W *= *\([0-9]*\).*/\1/p' rtl/mdp_itch_frame.sv)
+SEQ_PACKETS ?= 1000000
+itch-seq-states: tb_itch/sim_build_seq2/seq_states tb_itch/sim_build_seq$(FAR_W)/seq_states
+	tb_itch/sim_build_seq2/seq_states states
+	set -e; for w in 2 $(FAR_W); do for s in 1 2 3; do tb_itch/sim_build_seq$$w/seq_states random $$s $(SEQ_PACKETS); done; done
+
+tb_itch/sim_build_seq%/seq_states: tb_itch/seq_states.cpp rtl/mdp_itch_unit.sv rtl/mdp_itch_frame.sv
+	verilator --cc --exe --build -j 4 -O3 --assert --public-flat-rw -GFAR_W=$* -CFLAGS "-O2 -std=c++20 -Wall -DFAR_WIDTH=$*" --top-module mdp_itch_frame \
+	    --Mdir $(@D) -o seq_states rtl/mdp_itch_unit.sv rtl/mdp_itch_frame.sv $(CURDIR)/tb_itch/seq_states.cpp > /dev/null
+
+itch-txfifo:
+	$(MAKE) -C tb_itch TOP=txfifo
 
 itch-mutation:
 	python3 tb_itch/mutation_test.py

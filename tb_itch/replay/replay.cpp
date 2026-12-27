@@ -117,6 +117,7 @@ int main(int argc, char** argv) {
     VerilatedContext ctx;
     ctx.commandArgs(argc, argv);
     Vmdp_itch_top d{&ctx};
+    d.m_tready = 1;                                  // a MAC that takes every beat at once
     auto num = [&](const char* k) { return std::stoull(cfg.at(k)); };
     d.cfg_md_dport = num("md_dport"); d.cfg_base_px = num("base_px"); d.cfg_buy_px = num("buy_px"); d.cfg_qty = num("qty");
     d.cfg_en = num("en"); d.cfg_sig_en = num("sig_en"); d.cfg_sig_edge = num("sig_edge"); d.cfg_max_qty = num("max_qty");

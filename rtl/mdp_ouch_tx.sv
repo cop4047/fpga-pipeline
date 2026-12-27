@@ -51,7 +51,7 @@ module mdp_ouch_tx #(
     input  logic [31:0] cfg_min_qty,
     input  logic [7:0]  cfg_cross,
     input  logic [7:0]  cfg_customer,
-    // AXI-Stream out (no back-pressure: once started, a frame leaves in 12 consecutive cycles)
+    // AXI-Stream out (no back-pressure: once started, a frame leaves in 12 consecutive cycles; mdp_tx_fifo behind it waits for the MAC)
     output logic [63:0] m_tdata,
     output logic [7:0]  m_tkeep,
     output logic        m_tvalid,

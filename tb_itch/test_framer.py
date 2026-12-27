@@ -319,7 +319,7 @@ async def test_short_frame_sequences(dut):
         model = I.Model(cfg)
         for three in seqs[part:part + 343]:
             for k, bad in three:
-                f = make[k](max(1, (model.expected or 1000) + rng.choice((0, 0, 0, 2, -1, -2))))
+                f = make[k](max(1, model.expected + rng.choice((0, 0, 0, 2, -1, -2))))
                 if not bad:
                     model.process_frame(f)
                 await env.send_frame(f, rng, gap_choices=(0,), bad=bad)
@@ -327,6 +327,86 @@ async def test_short_frame_sequences(dut):
         env.check(model)
         st = model.st
         assert min(st["gaps"], st["dups"], st["heartbeats"], st["eos"], st["trunc"], st["frm_bad"]) > 10, st
+
+
+@cocotb.test()
+async def test_sequence_edges(dut):
+    """Numbers that are too high (finding 8 of docs/AUDIT.md): at both edges of the window, and in every one of the 64 bits.  Then a second packet that agrees with the
+    first one, just agrees, or just does not, with an old packet or a heartbeat in between, and at last one with the right number, which has to count."""
+    env = Env(dut)
+    cfg, rng, far = env.cfg, random.Random(11), env.cfg.far
+    msg = I.pack_other(ord("S"))
+    data = lambda s, n=1: I.build_frame([msg] * n, cfg, s % 2**64)
+    steps = [1, 2, far - 2, far - 1, far, far + 1, 2 * far - 1, 2 * far] + [1 << b for b in range(64)]
+    cases = [(d, kind, c, between) for d in steps for kind, c, between in
+             (("data", 0, None), ("data", far - 1, "old"), ("data", far, None), ("data", -1, None), rng.choice((("heartbeat", 0, None), ("end", 0, "old"))),
+              rng.choice((("cut", 0, "heartbeat"), ("data", 0, "heartbeat"), ("data", 0, "right"), ("data", 0, "copy"), ("data", 1 << rng.randrange(8, 64), None))))]
+    rng.shuffle(cases)
+    n = dict(far=0, used=0)
+    for part in range(0, len(cases), 60):
+        await env.start(cfg)
+        model = I.Model(cfg)
+
+        async def send(f):
+            model.process_frame(f)
+            await env.send_frame(f, rng, gap_choices=(0, 0, 1))
+
+        for d, kind, c, between in cases[part:part + 60]:
+            if model.expected + d + far >= 2**64:                       # the numbers of this day are used up
+                break
+            right = model.expected
+            await send(data(right, 2))
+            place = right + 2 + d
+            f = dict(data=data(place, rng.randint(1, 3)), heartbeat=I.build_frame([], cfg, place), end=I.build_frame([], cfg, place, count=I.EOS_COUNT),
+                     cut=data(place)[:70])[kind]
+            before = model.st["far"]
+            await send(f)
+            n["far"] += model.st["far"] - before
+            shown = model.cand if model.cand is not None else model.expected
+            if between:
+                await send(dict(old=data(right), heartbeat=I.build_frame([], cfg, shown), right=data(model.expected), copy=f)[between])
+            before = model.expected
+            await send(data(shown + c, 2))
+            n["used"] += model.expected >= before + far
+            await send(data(right + 2, 2))                              # the feed goes on where it was
+            await send(data(model.expected))
+        await env.drain()
+        env.check(model)
+    for _ in range(3):                                                 # a reset forgets the number that waits for a second packet, whatever number was due
+        await env.start(cfg)
+        x = (1 << rng.randrange(20, 60)) + 1
+        await env.send_frame(data(x, 3), rng)
+        await env.drain()
+        await env.start(cfg)
+        model = I.Model(cfg)
+        for f in (data(x + 3, 2), data(1)):
+            model.process_frame(f)
+            await env.send_frame(f, rng)
+        await env.drain()
+        env.check(model)
+        assert model.st["far"] == 1 and model.st["msgs"] == 1
+    dut._log.info(f"{len(cases)} cases: {n['far']} packets far ahead not used, {n['used']} times a second one confirmed the number")
+    assert n["far"] > 200 and n["used"] > 100, n
+
+
+@cocotb.test()
+async def test_sequence_jumps(dut):
+    """Random traffic with wrong numbers and long outages, and damaged frames in front of some packets."""
+    env = Env(dut)
+    for seed in (1, 2, 3):
+        rng, cfg = random.Random(seed), I.Cfg()
+        await env.start(cfg)
+        frames = I.gen_traffic(random.Random(200 + seed), cfg, int(os.environ.get("ITCH_FRAMES", "1500")) // 3, max_msgs=4, jumps=0.3)
+        model = I.Model(cfg)
+        for i, f in enumerate(frames):
+            if rng.random() < 0.1:
+                await env.send_frame(I.damaged(rng, frames, i), rng, bad=True, gap_choices=(0, 0, 1))
+            model.process_frame(f)
+            await env.send_frame(f, rng, gap_choices=(0, 0, 0, 2), idle_in_frame=0.02)
+        await env.drain()
+        env.check(model)
+        dut._log.info(f"seed {seed}: {len(frames)} frames, {env.ev}")
+        assert min(env.ev["far"], env.ev["gap"], env.ev["dup"]) > 20, env.ev
 
 
 @cocotb.test()
@@ -502,7 +582,7 @@ async def test_cut_in_last_beat(dut):
     for pad in range(12, 20):                                      # start lane of the second block
         for ln in range(19, 27):                                   # its end lane
             for cut in (*range(1, 9), rng.randint(9, 16)):
-                seq = int(model.expected or 1)
+                seq = model.expected
                 f = I.build_frame([I.pack_other(ord("S"), pad), I.pack_other(ord("D"), ln)], cfg, seq)
                 same_beat += (len(f) - 1) // 8 == (len(f) - cut - 1) // 8
                 f = f[:len(f) - cut]
@@ -529,7 +609,7 @@ async def test_runt_block(dut):
             for behind in (0, 1, rng.randint(2, 5)):
                 msgs = ([blk(lead)] if lead else []) + [blk(runt)] + [blk(rng.randint(12, 40)) for _ in range(behind)]
                 for ms in (msgs, [blk(rng.randint(12, 40)) for _ in range(3)]):
-                    f = I.build_frame(ms, cfg, int(model.expected or 1))
+                    f = I.build_frame(ms, cfg, model.expected)
                     model.process_frame(f)
                     await env.send_frame(f, rng, gap_choices=(0, 0, 1))
                 n += 1

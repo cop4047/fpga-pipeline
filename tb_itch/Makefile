@@ -7,6 +7,7 @@
 #   make TOP=fifo              mdp_async_fifo unit tests (two independent clocks, CDC-aware sim model)
 #   make TOP=sfifo             mdp_fifo unit test (one clock)
 #   make TOP=pfifo             mdp_pkt_fifo unit tests (words hidden until their packet is good)
+#   make TOP=txfifo            mdp_tx_fifo unit tests (a MAC that is not always ready, the kill switch)
 #   make TOP=hist              mdp_lat_hist unit tests (one event per cycle, against a Python histogram)
 #   make TOP=pipeline SYM_W=2 ORD_AW=10    another size (4 symbols, 4,096 orders in 1,024 sets); also for TOP=book
 #   make TOP=rtc               mdp_ptp_rtc unit tests (cycle-exact against a Python model)
@@ -36,6 +37,9 @@ COCOTB_TEST_MODULES = test_sync_fifo
 else ifeq ($(TOP),pfifo)
 COCOTB_TOPLEVEL     = mdp_pkt_fifo
 COCOTB_TEST_MODULES = test_pkt_fifo
+else ifeq ($(TOP),txfifo)
+COCOTB_TOPLEVEL     = mdp_tx_fifo
+COCOTB_TEST_MODULES = test_tx_fifo
 else ifeq ($(TOP),hist)
 COCOTB_TOPLEVEL     = mdp_lat_hist
 COCOTB_TEST_MODULES = test_hist
@@ -55,7 +59,7 @@ export CORE_PHASE_PS
 RTL_DIR = $(abspath $(CURDIR)/../rtl)
 VERILOG_SOURCES = $(RTL_DIR)/mdp_itch_unit.sv $(RTL_DIR)/mdp_itch_frame.sv
 ifeq ($(TOP),pipeline)
-VERILOG_SOURCES += $(RTL_DIR)/mdp_fifo.sv $(RTL_DIR)/mdp_pkt_fifo.sv $(RTL_DIR)/mdp_itch_book.sv $(RTL_DIR)/mdp_ouch_tx.sv \
+VERILOG_SOURCES += $(RTL_DIR)/mdp_fifo.sv $(RTL_DIR)/mdp_pkt_fifo.sv $(RTL_DIR)/mdp_itch_book.sv $(RTL_DIR)/mdp_ouch_tx.sv $(RTL_DIR)/mdp_tx_fifo.sv \
                    $(RTL_DIR)/mdp_sync2.sv $(RTL_DIR)/mdp_async_fifo.sv $(RTL_DIR)/mdp_rst_sync.sv \
                    $(RTL_DIR)/mdp_ptp_rtc.sv $(RTL_DIR)/mdp_lat_stats.sv $(RTL_DIR)/mdp_lat_hist.sv $(RTL_DIR)/mdp_itch_top.sv
 endif
@@ -70,6 +74,9 @@ VERILOG_SOURCES = $(RTL_DIR)/mdp_fifo.sv
 endif
 ifeq ($(TOP),pfifo)
 VERILOG_SOURCES = $(RTL_DIR)/mdp_pkt_fifo.sv
+endif
+ifeq ($(TOP),txfifo)
+VERILOG_SOURCES = $(RTL_DIR)/mdp_fifo.sv $(RTL_DIR)/mdp_tx_fifo.sv
 endif
 ifeq ($(TOP),hist)
 VERILOG_SOURCES = $(RTL_DIR)/mdp_lat_hist.sv

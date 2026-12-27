@@ -112,6 +112,7 @@ struct Rtl {
     void run(const Keys& k, const std::vector<Frame>& frames) {
         configure(k);
         d.s_tvalid = 0; d.s_tuser = 0;                                       // every packet with a good checksum
+        d.m_tready = 1;                                                      // a MAC that takes every beat at once
         d.rst = 1;
         for (int i = 0; i < 4; i++) cycle();
         d.rst = 0;
