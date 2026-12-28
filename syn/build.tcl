@@ -75,9 +75,10 @@ read_xdc $xdc
 
 set generics [expr {$ASYNC_CORE ? "-generic ASYNC_CORE=1" : $AB ? "-generic AB=1" : ""}]
 synth_design -top $TOP -part $part -mode out_of_context -flatten_hierarchy rebuilt {*}$generics
-# after synthesis: the constraints name flops of the netlist, and stop the build if one does not exist
+# after synthesis: the constraints name flops of the netlist.  If one does not exist, `source` stops the build; read_xdc makes a critical warning of it and goes on
+# (seen on 2026-12-28), and then only cdc_check.tcl, after routing, notices.
 if {$ASYNC_CORE && $TOP eq "mdp_itch_top"} { read_xdc -unmanaged [file join $root syn cdc.xdc] }
-if {$AB} { read_xdc -unmanaged [file join $root syn cdc_ab.xdc] }
+if {$AB} { source [file join $root syn cdc_ab.xdc] }
 write_checkpoint -force [file join $out ${TOP}_synth.dcp]
 report_utilization -file [file join $out utilization_synth.rpt]
 

@@ -45,7 +45,8 @@ module mdp_async_fifo #(
         for (int i = AW - 1; i >= 0; i--) g2b[i] = g2b[i+1] ^ g[i];
     endfunction
 
-    logic [W-1:0] mem [0:(1<<AW)-1];
+    // distributed: with REG_OUT = 1 Vivado would make a block RAM of memory and register, for 16 words, and cdc_ab.xdc would not find the register
+    (* ram_style = "distributed" *) logic [W-1:0] mem [0:(1<<AW)-1];
     logic [AW:0]  rbin, rgray_r;             // read side pointers (declared first: used by both halves)
     logic [AW:0]  wgray_r;                   // write pointer, in the rclk domain
 

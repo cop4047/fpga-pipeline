@@ -162,12 +162,14 @@ replay-run: $(REPLAY_BUILD)/Vmdp_itch_top
 	python3 scripts/replay_itch_pcap.py report $(REPLAY)
 
 # the same folder on two lines that both lose packets: the results must be those of the feed without losses
+# AB_LAG and AB_WAIT are cycles.  A line that waits can hold 2^(AB_QUEUE+1) - 112 messages: with 7 (as built) that is enough for 1 us at the open and not for 10 us
 REPLAY_AB_BUILD ?= tb_itch/sim_build_replay_ab
 AB_LOSS ?= 10000 10000
 AB_LAG  ?= 156
 AB_WAIT ?= 2000
+AB_QUEUE ?= 7
 $(REPLAY_AB_BUILD)/Vmdp_itch_top: $(ITCH_RTL) tb_itch/replay/replay_ab.cpp
-	verilator --cc --exe --build -j 8 -O3 --x-assign fast --x-initial fast --assert -CFLAGS "-O3 -march=native -std=c++20" -GAB=1 -GASYNC_CORE=0 --top-module mdp_itch_top \
+	verilator --cc --exe --build -j 8 -O3 --x-assign fast --x-initial fast --assert -CFLAGS "-O3 -march=native -std=c++20" -GAB=1 -GASYNC_CORE=0 -GMSGQ_AW=$(AB_QUEUE) --top-module mdp_itch_top \
 	    --Mdir $(REPLAY_AB_BUILD) $(ITCH_RTL) $(abspath tb_itch/replay/replay_ab.cpp) > /dev/null
 
 replay-ab: $(REPLAY_AB_BUILD)/Vmdp_itch_top

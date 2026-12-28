@@ -1,5 +1,5 @@
 # Clock-domain-crossing constraints for two receive lines (AB=1, ASYNC_CORE=0): clk_a -> clk and clk_b -> clk.
-#   Plain Tcl, read by build.tcl after synthesis with  read_xdc -unmanaged.  syn/cdc_ab_check.tcl verifies after routing that every crossing is covered.
+#   Plain Tcl, sourced by build.tcl after synthesis, so that an error stops the build.  syn/cdc_ab_check.tcl verifies after routing that every crossing is covered.
 # The rules are those of cdc.xdc, and there is no set_clock_groups for the reason given there.
 #   Gray pointers   set_max_delay -datapath_only and set_bus_skew, the shorter period
 #   FIFO data       LUTRAM written by the line, read into the output register of mdp_async_fifo (REG_OUT = 1).  The pointer needs two synchroniser flops, and the word is loaded
