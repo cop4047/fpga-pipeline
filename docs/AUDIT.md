@@ -30,6 +30,9 @@ fixed, so that the marker gets removed.
 | 23 | *Fixed on 2026-12-28, see [FIXES.md](FIXES.md), 9.* Orders that the kill switch takes out of the TX FIFO stay in `pos_open` until a reset | 4 orders of one kill in the test, and only behind a MAC that is not ready at once. No warning, and clearing the exposure does not help | `make -C tests/answers check` now guards it |
 | 24 | *Fixed on 2026-12-28, see [FIXES.md](FIXES.md), 9.* A fill behind a reset, of an order from before it, is in no position | 100 shares bought, `pos_shares` 0, `pos_err` 0; only `cnt_ox_unk` moves, as for any foreign answer | `make -C tests/answers check` now guards it |
 | 25 | *Fixed on 2026-12-28, see [FIXES.md](FIXES.md), 9.* One packet of the exchange with too high a number, and `ox_gap` stays 1 although nothing is missing | no answer is lost, but from then on the signal says nothing | `make -C tests/answers check` now guards it |
+| 26 | One late heartbeat takes `ox_gap` back although an answer is missing | the case that the rule against finding 25 is meant to exclude. Until the exchange's next packet the host sees no reason to ask, and the answer, a fill for instance, is not used. Needs packets that overtake each other | `make -C tests/receiver check` (xfail) |
+| 27 | A reset just behind a packet of the exchange: fills in it can be in no position, and no warning says so | up to 3,400 shares in the test, if the reset comes 1 to 102 cycles (0.65 us) behind a packet with 34 fills. The host has done what ITCH50.md asks. A `cfg_ox_first` that is 300 cycles old avoids it | `make -C tests/restart check` (xfail) |
+| 28 | Two clocks: the order table is also read while the message FIFO can be empty, which the documents and the check behind the waiver rule out | no wrong result is shown. In the second step of a replace only the gates in front of the address and of 64 flops hold off a word that moves with the other clock, and no check looks at them. A mistake there corrupts the table, unseen by `cdc_check.tcl` | `make -C tests/epoch open` (xfail) |
 
 **1. Target part.** All post-route results are for `xc7k70tfbg676-2`. In the FBG676 package a -2 Kintex-7 transceiver reaches 6.6 Gb/s; 10GBASE-R needs 10.3125 (AMD DS182 v2.16, table 56, read in a
 [mirror copy](https://yibeiic-shop.oss-cn-hangzhou.aliyuncs.com/media/store/1/file/20250403/1743664873861207.pdf)). The same table allows 10.3125 Gb/s in the FBG484 package, in which the data sheet also
@@ -295,10 +298,114 @@ The position stays 0 and `pos_err` stays 0. A fill of one of our orders that is 
 behind it are used. But the highest number ever seen is kept, so `ox_gap` stays 1 until the exchange gets there or a reset. The next right heartbeat, which says that nothing is missing, changes nothing. The port says "While ox_gap is 1 the host has to ask for a
 retransmission from here on". A host that does so asks for ever, for messages that do not exist, and a real loss no longer shows in the signal.
 
+**26. One late heartbeat.** Commit 5846ea0 (in the author's local `main`, not on GitHub when this was written) takes `ox_gap` back on a heartbeat that says `ox_next`, "if since the highest number something else has fitted: a message that was used, or another
+such heartbeat. One heartbeat alone may just be late" ([ITCH50.md](ITCH50.md) there). But a message that was used lies in front of the gap. It says nothing about what is behind it, so one late heartbeat is enough after all. The exchange sends message 1, a heartbeat
+and message 2, and nothing is lost, but message 2 is the first to arrive [simulation, receiver alone]:
+
+| Arrives | `ox_next` | `ox_gap` | |
+|---|---|---|---|
+| 2 | 1 | 1 | right: 2 is not used, 1 is missing |
+| 1 | 2 | 1 | right: 2 has to be asked for |
+| the heartbeat from between them, "next is 2" | 2 | **0** | message 2 exists, has been heard of and is not used |
+| the next heartbeat, "next is 3", or 2 once more | 2, 3 | 1, 0 | right again |
+
+- Without the heartbeat, without message 1, or with everything in order the signal is right. The same happens if message 1 is not late but was lost and came because the host asked for it.
+- The weight is low: one packet has to overtake two, or a heartbeat has to be later than an answer to a request, and the next packet of the exchange that is not a late one puts it right. How often that happens on a real line is not known. While it lasts, position and exposure lack the answer
+  and no signal says so.
+- Idea, tried only on these six cases: count only heartbeats (`if (right_q) agree_q <= 1'b1;`). Then this case is right, and a wrong number takes two right heartbeats to go away, also with traffic in between. Two late heartbeats still pass.
+
+**27. A reset just behind a packet of the exchange.** The fix for finding 24 sets `pos_err` when an order from before a reset is filled behind it. For that the host has to "set `cfg_ox_first` to the `ox_next` from before the reset" ([ITCH50.md](ITCH50.md) of 5846ea0, only in the author's
+local `main` when this was written). But `ox_next` goes up when a packet has been judged good, and its answers are booked behind that, one every three cycles. A reset in between throws them away. They are in front of `ox_next`, so nobody asks for them again, and they are in no `pos_shares`.
+One packet says that every order has been filled, 100 shares each; the host notes `ox_next` and `pos_shares` in the last cycle before the reset [simulation, the same in all four builds: one or two clocks, one or two receive lines]:
+
+| Fills in the packet | Resets that lose shares, in cycles behind its last beat | Most shares lost |
+|---|---|---|
+| 1 | 1 to 3 | 100 |
+| 8 | 1 to 24 | 800 |
+| 34, the most that fit | 1 to 102 | 3,400 |
+
+- One cycle earlier the packet has not been judged. It is asked for again and `pos_err` is set, as promised. From the cycle behind the last one in the table everything is in `pos_shares`. Every reset in between loses something, and `pos_err` stays 0.
+- The weight is low: the reset has to come within 0.65 us of a packet. In random traffic 48 of 1,701 random resets lost something, 9,048 of 26.5 million shares. Behind several packets in a row more than 34 answers can wait, up to 64 (from reading, not simulated as a case).
+- Until it is fixed: take the `ox_next` for `cfg_ox_first` at least 300 cycles before the reset, and `pos_shares` right before it. What was booked in between is then sent again and sets `pos_err`, which is the safe side. In the random runs every
+  release had arrived 300 cycles behind its packet; that the host may do it like this follows from the rules and has not been simulated as a case of its own.
+
+**28. The read port of the order table.** While the message FIFO is empty its word moves with the other clock, and a block RAM whose address moves at the edge of an enabled port may lose data. So [PTP_CDC.md](PTP_CDC.md) says "The port is now enabled only when a message is accepted",
+`syn/cdc.xdc` says the same, and `syn/cdc_check.tcl` waives CDC-13 "because the port is disabled while the word can change". The RTL says `ord_rd_en = accept || dx_first`: a replace reads a second time, one cycle behind its message, whether there is a next one or not. The book behind its FIFO, wired as in the
+top level, 156.25 MHz and about 200 MHz [simulation, RTL of 2227c28; the line is the same in the RTL of this branch and on GitHub, since 929e860]:
+
+| 4,000 pairs of messages, every second pair begins with a replace | |
+|---|---|
+| Reads of the table | 10,000 |
+| of these with the FIFO empty | 2,000: the second read of every replace |
+| the word in front of the port moved in such a cycle, more than 1 ns behind the edge | 174 times |
+| the address at the port moved with it | 0 times |
+
+- What protects the table is the multiplexer in front of the address, which selects the replace's new reference in that cycle. In the RTL that is enough, for the table and for the reference register `k_ref`, whose 64 flops load in the same cycle (that is the waiver for CDC-15, "only when one is accepted").
+  In hardware it depends on gates that must not glitch when an input moves that is not selected. One LUT per bit is commonly held to be safe; how Vivado has built these bits is in no report of the repository, and no document was opened for this.
+- The check does not see it: `cdc_check.tcl` only asks that the enable is driven by logic. With the multiplexer taken out, the address moves 174 times in the same run (`make -C tests/epoch faults-port`), and the enable is driven by logic as before (from reading; Vivado was not run). The simulation with `MDP_CDC_SIM` looks behind the
+  multiplexer, so it would notice that, but no glitch.
+- The weight is low: a wrong reason for a waiver, not a wrong order. It matters because the waiver is the evidence for this crossing.
+- Idea, not tried: say in the three places what really holds, and let `cdc_check.tcl` check in the routed netlist that between the FIFO's memory and each address bit, and each D pin of `k_ref`, the selection sits in one LUT.
+
 *Smaller points*, all in [CLAIMS.md](CLAIMS.md): the limit of 213 orders (finding 10) still stands in the README; "no order leaves until it trades again" leaves out orders that are already in the queue; the sentence on the
 229 orders due leaves out 7 that nobody asked for.
 
 ## Checked without a finding
+
+- **The exposure gate with its epochs, and what may look at the memory of a crossing, apart from finding 28**: the gate is never too loose, and never too strict without the reason that ITCH50.md gives. `make -C tests/epoch check` and `cross` [formal, and Yosys' netlist; RTL of 2227c28, only in the author's
+  local `main` when this was written]:
+  - Proved at the size that is built (8 stocks, 13 bits of epoch, each stock in a run of its own) and at a small one (2 stocks, 2 bits), for any length of time, any order size, limit, feed, clears, releases and resets: the shares counted since the last clear, less those of these orders that came back, stay
+    within the limit in every cycle. An order carries the number of its epoch. It is refused for the exposure if and only if it did not fit two cycles earlier. A release counts from two cycles behind its arrival on, only for its own stock and epoch, and never in the last epoch.
+  - 5846ea0, the RTL in front of that commit, keeps the same promises at the ports (`make -C tests/epoch before`). That the two are equal cycle by cycle was not proved as such.
+  - Every path between two clocks of the top level with two receive lines and a core clock (four clocks, 11,798 flops): no flop without an enable, no reset, no enable and no output looks at the memory of a crossing, and a flop of another clock is only seen by a synchroniser. For the output registers inside the FIFOs only the enable is asked for here; `tests/track` proves the rest for the order queue. In 5846ea0 the
+    same rules find exactly one place, `rl_v`, which is the one that 2227c28 repairs.
+  - Would it notice a wrong design? 20 of 20 faults planted in the gate break a promise at the ports, one more edit is proved to change nothing. 11 of 11 planted in the crossings are found (`make -C tests/epoch faults`).
+  - The promises were written down before the first run (6f5ad69). Changed after it, and this matters for one of them: the rule "the enable is 0 while the FIFO is empty" **was broken** by 444 bits, those of finding 28 (`k_ref` 64, the entries read from the table 380). They now pass by a second rule, that no
+    bit of the memory gets through the gates in front of D, and are listed in every run. The promises at the ports of the gate did not change. Each stock got a run of its own because a free choice was too slow, and 5846ea0 got its own version of one statement about a register.
+  - What the proof takes for granted is in the head of `gate_props.sv`: limits that do not change while running, no more shares back than the orders had (`tests/track` proves that for the tracker), no decision in the cycle behind a reset, fewer than 2^32 - 2 clears.
+  - Not covered: Vivado's netlist, metastability, the skew between the bits of a pointer, the build with one clock in the check of the crossings, whether the trigger and the price collar in front of the gate are right (here they are free). A second opinion from `agy` was not to be had (quota).
+
+- **A reset while orders, answers and both receive lines are busy, apart from finding 27**: nothing of the old run shows up in the new one. `make -C tests/restart check` [simulation, RTL of 5846ea0, all four builds: one or two clocks, one or two receive lines]. This is the first
+  audit test of two lines together with a separate core clock and with the answers of the exchange:
+  - 48 random runs, 59 million cycles, 4.9 million messages, 938,103 orders decided, 1.9 million messages of the exchange, 1,701 resets of 4 to 43 cycles. 903 of them hit orders or offers on their way, 568 cut a frame, 729 ended in the middle of a received packet. Core clocks of
+    5.000, 4.003 and 7.997 ns; lines up to 100 cycles apart, with 513,765 messages that only one of them brought intact. 64 longer runs with other seeds, 150 million cycles and 4,704 resets: no difference either.
+  - Behind every reset: every offer brings one decision, in order; no order from before leaves; the numbers start at 1; the exposure is never below the shares at risk since the reset or the last clear and never above the limit; position and warnings are, whenever compared (230,573 times), those behind
+    some message in front of `ox_next`. Every share that the exchange sold is in the position of its run, reported by `pos_err`, or lost as in finding 27.
+  - Would it notice a wrong design? 22 of 22 faults planted in the resets and the wiring of the top level (`make -C tests/restart faults`). Answers that outlive the reset show in only 1 of 6 runs.
+  - The criteria were written down before the first run (4d5a6ba; that commit was amended after the run, only to take out copies of RTL files that did not belong in it). Corrected after it, all in the bench: a packet that the reset cut off in the middle, which is finding 19 and no real MAC does; and more packets that are still arriving when the reset ends, because at first
+    they came up less than 100 times in three builds, which the criteria do not allow.
+  - The author's next change of the RTL, 2227c28 (the epoch of a release is looked at one flop later), came during this work. `make REV=2227c28 check` gives the same result, down to every count.
+  - Not covered: metastability, a MAC that is not reset together with the design (finding 20), a feed that goes on with its numbers behind the reset (here it starts at 1 again), broken trades and answers that overtake each other around a reset beyond what the random traffic brings, order sizes other
+    than 100 shares. A second opinion from `agy` was not to be had (quota).
+
+- **The receiver of the exchange's answers, apart from finding 26**: every answer of an intact packet comes out once, in order, with the right kind, order number and shares, and nothing else does. `make -C tests/receiver check` [simulation, `mdp_ouch_rx.sv` of 5846ea0 alone, against a
+  receiver written for this test]. Records are compared one by one, `ox_next` in every cycle, `ox_gap` and the four counts from 6 cycles behind a packet on:
+  - 24 random runs, 124 million cycles, 1.95 million records: packets lost, late, repeated, cut, damaged, with a wrong number, count or header bit; 17,378 resets at any beat; readers of any pace, with 2,966 packets that found the hold FIFO too full. 16 longer runs with other seeds, 275 million cycles: no
+    difference either.
+  - 304,059 shapes: every type in every lane, with every length from 0 to 90 bytes and around the limits, cut after every byte, a reset in every cycle, every header bit flipped. The packet behind it is always read as if nothing had been.
+  - Every sequence of 5 packets out of 17 about messages 1 to 4, without a pause (1.4 million), and once of 6 (24.1 million, `DEPTH=6`): `ox_gap` follows the rule in ITCH50.md exactly. What is wrong in finding 26 is the rule.
+  - Would it notice a wrong design? 46 of 46 planted faults are noticed (`make -C tests/receiver faults`). At first one passed, because an impossible length never stood in the last message of a packet; now it does. One more edit changes nothing.
+  - The criteria were written down before the first run (81618cf). Corrected after it, all in the bench: two mistakes about a hold FIFO that is nearly full, which looked like faults of the design. The second one showed only in 2 of the 16 longer runs, so the regular ones are longer now.
+  - Not covered: the wiring in `mdp_itch_top.sv`, numbers beyond 2^32 - 1, other sizes of the hold FIFO. The length fields of IPv4 and UDP are not compared by the design (from reading, not simulated). Nasdaq's documents were not opened again: lengths and offsets are those of `tests/answers`. A
+    second opinion from `agy` was not to be had (quota).
+
+- **The order tracker that looks and writes in separate cycles, and the register behind the order queue**: every answer counts once and exactly as the table in the head of `mdp_order_track.sv` says, for every timing of orders, answers and
+  resets. `make -C tests/track check` [formal, RTL of 0d8b971 and of 5846ea0, both only in the author's local `main` when this was written; the files here fit the newer one]:
+  - Proved at the size that is built (8 stocks, 1,024 orders) and at two small ones, for any length of time: an order that leaves is entered after two cycles at most. A record is taken every third cycle, and position, open shares, `pos_err`, release and events are those of a
+    ledger that does one thing at a time. An order that has lost its place in the ring is unknown from that very cycle on. New in 5846ea0: an order that never left takes its open shares along and nothing else, waits two cycles at most, and keeps no record from coming in. A fill or
+    a broken trade with a token from before a reset sets `pos_err` and changes nothing else.
+  - Proved as well: the transmitter takes orders at least 12 cycles apart and numbers them 1, 2, 3 ... from the reset on, which the tracker relies on. The order queue with its output register (120 bits x 128, and 4 x 4) loses, repeats and changes no word, for any two clocks.
+  - What the tracker's proof takes for granted: no answer names an order in the very cycle in which that order is entered. Without this the tracker gives back the shares of the order that had the place before (`make -C tests/track early`). At that moment the
+    order has 12 beats still to go, so no real answer can do it. And, for 5846ea0, that the number of an order that never left is the right one. It comes from a counter in `mdp_itch_top.sv`, which is in no proof; what is known of it is simulation, below.
+  - Would it notice a wrong design? 39 of 39 faults planted in the tracker, the transmitter and the queue break a promise at the ports (`make -C tests/track faults`). Three more edits are proved to change nothing.
+  - The promises on 5846ea0 were written down before the first run on it (b053881) and have not changed since. Corrected in the checker: a bound that was missing for one of its own counters, without which the proof for the transmitter did not close; and
+    faults in the queue, which at first counted as noticed by a statement about a register.
+  - Findings 22 to 25 with 5846ea0, where the author has marked them as fixed: all 12 strict xfails of `tests/answers` in the version of this branch turn red, so in those cases the bugs are gone. The random runs of that version fail there too. Of 24 runs looked at one by one 18 do, all with the same message: `pos_open` is
+    0 although orders never left. That is what the fix for finding 23 is for, and the bench still expected the old value. The version of the author's commit passes:
+    32 tests, 4.9 million random messages, 6,238 orders that had a number and never left, and `pos_open` 0 at the end of every run in which no order had been forgotten [simulation].
+  - With 0d8b971, before those fixes, `tests/answers` passes unchanged: 4.9 million random messages without a difference, 22 to 25 still open. The same seeds gave 5.0 million with 03d55cf, and still do.
+  - Not covered: the receiver of the answers, the wiring in `mdp_itch_top.sv`, the epochs in the book, metastability beyond the model in [formal/README.md](../formal/README.md), more than 2^32 - 3 orders without a reset, Vivado's netlist.
+    A second opinion from `agy` was not to be had (quota).
 
 - **The answers of the exchange, apart from findings 22 to 25**: the exposure is never below the shares at risk and never above the limit, and position, open shares and warnings are right once every answer has arrived. `make -C tests/answers check`
   [simulation, RTL of 03d55cf, one receive line]:
