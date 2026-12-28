@@ -373,3 +373,70 @@ A message takes 3 to 4 cycles more, for the crossing of its line.
 - **An intact copy can go unused (audit finding 16, open).** Each framer doubts a packet that is 128 or more messages ahead by itself. After such an outage on one line its first packet is thrown away, even if the other line has lost just that one.
 - **Heartbeats report no loss (audit finding 17, open).** What both lines lose is counted with the next message, not with the next heartbeat.
 - What both lines lose is still not asked for again, so finding 11 stays open for that and for `AB` = 0.
+
+## 9. Answers of the exchange: a position, and an exposure that goes down again (limit 3 of the README, audit findings 22 to 25, 2026-12-28)
+
+The risk gate counted shares sent. A refused or cancelled order used up its limit for good, and nothing in the design knew what had been bought.
+
+**The rule now, with `cfg_pos_en` = 1.** `rtl/mdp_ouch_rx.sv` reads the exchange's OUCH 4.2 messages from UFO packets, strictly in order and each one once. `rtl/mdp_order_track.sv` keeps the last 1,024 orders. A cancel or a refusal gives its shares back to the
+gate, a fill moves them to the position and gives nothing back. With 0 the gate is as before. The rules in full: [ITCH50.md](ITCH50.md#answers-of-the-exchange).
+
+**The promise: too strict, never too loose.** Whatever is lost, late, damaged or sent twice, the exposure is never below the shares at risk. The first version (03d55cf) broke it in one case, and the audit found three signals that said something wrong:
+
+| Finding | Before | Now | What was turned down |
+|---|---|---|---|
+| 22 | the number of a stock's clears had 8 bits. After 256 clears the cancel of an old order came off the new count: 400 shares out with a limit of 300 | 13 bits, and the number stops at the last one. Orders of that last epoch give nothing back | more bits alone: the number still comes round. 48 bits: twice the block RAM |
+| 23 | orders that the kill switch took out of the TX FIFO stayed in `pos_open` | they leave it. Frames leave the FIFO in the order of their numbers, so a counter says which one it was | the number next to every beat in the FIFO: 32 bits x 64 |
+| 24 | a fill of an order from before a reset gave no warning | a token of which only the last two characters of the prefix are wrong sets `pos_err` for all stocks | a warning for every foreign token: false alarms on a shared account |
+| 25 | one wrong number, and `ox_gap` stayed 1 | a heartbeat that says `ox_next` takes it back, if something else has fitted since | to believe any heartbeat: a late one would hide a real loss |
+
+### Targets, set before the work on the findings
+
+1. The audit's own cases, untouched, turn from failing as expected to passing. 2. No cycle more on any path of an order. 3. No block RAM more. 4. Every planted fault in the new logic is caught. 5. 156.25 MHz is still met with one clock.
+
+### Results
+
+| Target | Result |
+|---|---|
+| 1. The audit's cases pass, untouched | **met** [sim]: all 12 cases of findings 22 to 25, which had to fail until then, pass on the new RTL with the audit's files as they were. Afterwards the markers were removed and the bench made stricter: orders open for 8,190 to 16,384 clears, and `pos_open` has to be exactly 0 when every order is closed |
+| 2. No cycle more | **met** [sim]: `test_latency_with_answers` and `test_latency`, 4 cycles = 25.6 ns as before |
+| 3. No block RAM more | **met** [post-route, run 47 against run 40]: 45 RAMB36 + 1 RAMB18 in both |
+| 4. Every planted fault is caught | **met** [sim], but not at once: 3 of 92 survived the first tests. An old heartbeat, a repeat and a heartbeat from behind the gap could count as proof that nothing is missing. The sequences that tell them apart were added; now 100 of 100 |
+| 5. 156.25 MHz with one clock | **met** [post-route, `syn/runs/47-epoch-behind-flops`]: +0.454 ns, 0 of 52,382 endpoints failing |
+
+| Doubt | Test | Outcome |
+|---|---|---|
+| The rules hold only in the cases thought of | random orders, answers, losses, damage, clears and kills against an exchange and a ledger written by the audit, without the project's model (`make -C tests/answers check`) | 48 runs, 4.9 million messages, 878,325 orders, 616,677 clears, one and two clocks: the exposure is never below the shares at risk, `pos_open` ends at 0 |
+| Something else broke | the 20 cocotb suites, each test alone; ITCH-lite, replay tools, sequence rule, lint | all pass ([regression.txt](regression.txt)) |
+| | 32 replays of Nasdaq windows and 60 synthetic sets; two lossy lines 1 us apart | 92 of 92 bit-exact in RTL and C++; 5 of 5. At 10 us 0 of 2: **still missed**, as in section 8 |
+| The tests would not notice a mistake | 828 planted faults, all suites | 824 caught, 4 change nothing, none survived |
+| The clock crossing | `report_cdc` on the routed two-clock build | **it found a mistake in the first version of these fixes** (run 44, CDC-1 Critical): the check for the last epoch read the word of the crossing FIFO in front of a flop without an enable. No simulation can show that. The check now stands behind the flops; run 46 is clean |
+| | The proofs of the book rested on the old release input | `make -C formal check` on the new book | all proved, at the smallest size. The proofs at the size that is built (`make built`, over an hour) were not repeated |
+| The random traffic would not notice a mistake in the way back | 28 faults planted against it, and two runs without a fault (`make -C tests/answers faults`) | as expected in all 30 | |
+| The audit's other suites (`lines`, `send`, `mold`, `random`, `shared`, `reset`, `l2`) | run again on this RTL | no difference and no new failure. Their strict xfails for the findings that are still open (10 to 12 and 16 to 21) fail as before |
+
+The evidence was made honest as well: `make evidence` now stops if `docs/regression.txt` is of another RTL than the one in `rtl/`. That was the open half of audit finding 13.
+The second opinion by another tool that this project normally asks for did not take place: its quota was used up.
+
+### What it costs
+
+No cycle and no block RAM. One clock [post-route, default flow, run 47 against run 40, before the four findings]: 20,256 LUTs against 19,907, 13,155 flip-flops against 12,984.
+Reading the answers at all, run 47 against run 37: 20,256 LUTs against 17,984 (+13 %), 13,155 flip-flops against 11,308, one RAMB36 more.
+
+| Build, default flow [post-route] | Run | Result |
+|---|---|---|
+| One clock, 156.25 MHz | 47 | +0.454 ns, met |
+| The same netlist at 200 / 222 / 250 MHz | 47 | +0.012 / -0.261 / -0.867 ns: 200 MHz met without a margin, **222 and 250 MHz missed** |
+| Two clocks, 156.25 / 250 MHz | 46 | +0.096 / -1.049 ns: **the book's clock misses 250 MHz** |
+| Two receive lines, 156.25 MHz | 48 | -0.328 ns: **missed**, 142 of 85,184 endpoints (run 42, before the four findings: -0.055) |
+
+What limits: with one clock from 200 MHz on, and with two clocks, the choice between the four places of the order table, as since fix 3. With two receive lines the message numbers that go from a line's framer or hold FIFO through the arbiter and back. Four builds of nearly the same two-line design gave +0.017, -0.055, +0.098 and -0.328 ns: whether it meets 156.25 MHz is up to the placement, and it has to be counted as missed. Nothing of the answers' logic is among these paths.
+
+### Limits
+
+- **The host has rules to keep:** the first four characters of the prefix stay the same all day and belong to this design alone; `cfg_ox_first` after a reset is the `ox_next` from before it; what `ox_gap` reports has to be asked for by the host.
+- From the 8,191st clear of a stock on its cancels give nothing back until a reset. No output says so.
+- Orders that the kill switch or a full queue takes out stay in the exposure until the host clears it.
+- Positions start at 0 with every reset. `pos_err` says that a position is wrong, not by how much, and it stops no order.
+- A stale heartbeat that says exactly `ox_next` can take back a real gap, if something was used since. It would have to be older than the messages that are missing. The next packet of the exchange raises the gap again.
+- The exchange in the tests is written from Nasdaq's documents by the same project. No real session was recorded.

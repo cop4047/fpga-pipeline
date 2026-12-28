@@ -11,6 +11,7 @@ W=${W:-$HOME/mdpipe_regress}
 mkdir -p "$W/log"
 T=$(git -C "$SRC" write-tree) || exit 1
 echo "tree $T"
+echo "rtl $(git -C "$SRC" rev-parse "$T:rtl")"      # evidence.py compares it with today's
 mk() { mkdir -p "$W/$1"; git -C "$SRC" archive "$T" Makefile rtl tb tb_itch model scripts baseline | tar x -C "$W/$1"; }
 go() { n=$1; shift; mk "$n"
     ( s=$SECONDS; cd "$W/$n"; "$@" > "$W/log/$n.txt" 2>&1

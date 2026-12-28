@@ -17,7 +17,7 @@ fixed, so that the marker gets removed.
 | 10 | Bursts shorter than documented lose orders | 213 orders should fit, 207 do; with two clocks 206 instead of 212. Every loss is counted | `make -C tests/random burst` (xfail) |
 | 11 | *Partly fixed on 2026-12-28, see [FIXES.md](FIXES.md), 8: with `AB` = 1 a second line fills the gap. Open with one line, and for what both lines lose.* After one lost packet the book keeps orders that are gone, until a reset | of the losses on real messages that touch the design's book, 49.5 % leave such an order behind and 18.9 % a wrong best price. Outside only a count of gaps shows it | `make -C tests/mold cases` (xfail), `make -C tests/mold loss` |
 | 12 | Two clocks: after a very short reset an order from before the reset leaves again | needs a pulse of 2 ns or less on `rst`; one clock cycle is enough to be safe. The one-clock build is not affected | `make -C tests/reset` |
-| 13 | The README's results are those of an older RTL, and `make evidence-check` does not notice | simulation figures are still right, repeated; the timing of today's RTL is unknown. Two documented commands fail | `pytest tests/claims` (xfail), `make -C baseline itch-check`, `make itch-mutation` |
+| 13 | *Fixed on 2026-12-28, see [FIXES.md](FIXES.md), 9.* The README's results were those of an older RTL, and `make evidence-check` did not notice | | `pytest tests/claims` now guards it |
 | 14 | Two results in the README have no log: the C++ times and the timing of ITCH-lite | nobody can check them; the second one belongs to no version that is named | `pytest tests/claims` (xfail) |
 | 15 | "The true best bid and ask" counts prices only | with their sizes, which the microprice uses, 57.6 % instead of 96.1 % on the eight other windows | `make -C tests/l2 real` |
 | 16 | Two receive lines (`AB` = 1): after an outage of 128 messages or more on one line, its first intact packet is not used, even if the other line has lost that one | the message is missing although it arrived; the design can then buy an offer that is gone. `cnt_ab_lost` counts it | `make -C tests/lines check` (xfail) |
@@ -135,7 +135,7 @@ In the test the design has sent three orders and is idle. Then `rst` is high for
   book once more, although nothing comes in [simulation]. It is only believed if its number is below 128, so at the start of the day. The head of `mdp_itch_top.sv` forbids such a reset ("All clocks have to run while `rst` is high"),
   so this is the weight of that sentence and no further bug. A line whose cable is out may well have no clock; whether it has depends on the transceiver.
 
-**13. Results of an older RTL.** The README's tables come from `docs/regression.txt` (tree 38b264a) and Vivado run 33 (commit 1157ae5), both of 2026-12-25. Commit 22e1cf1 then changed how the framer treats sequence
+**13. Results of an older RTL**, as the audit found it. The README's tables come from `docs/regression.txt` (tree 38b264a) and Vivado run 33 (commit 1157ae5), both of 2026-12-25. Commit 22e1cf1 then changed how the framer treats sequence
 numbers (76 lines in `rtl/mdp_itch_frame.sv`, 11 in `rtl/mdp_itch_top.sv`). The README still says "today's RTL [...] meets 156.25 MHz with +0.212 ns". Today's RTL has not been built.
 
 `make evidence-check` stays green, because it compares the documents with the logs and never the logs with the RTL. It stays green even if the enable of the trigger is tied to 0 in the book, a design that never sends an

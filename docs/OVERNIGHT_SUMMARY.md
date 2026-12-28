@@ -1,6 +1,6 @@
 # Technical dossier: ITCH 5.0 to OUCH 4.2 on an FPGA
 
-State after backlog item 11 (2026-12-24), the last one, and the four fixes since then ([FIXES.md](FIXES.md)). How each step was done, and what its limits are: [BREAKTHROUGH_LOG.md](BREAKTHROUGH_LOG.md).
+State after backlog item 11 (2026-12-24), the last one, and the nine fixes since then ([FIXES.md](FIXES.md)), the last on 2026-12-28. How each step was done, and what its limits are: [BREAKTHROUGH_LOG.md](BREAKTHROUGH_LOG.md).
 
 Every number carries its source. **[sim]** = RTL simulation, cycle counts. **[Vivado]** = 2026.1, post-route, out-of-context,
 `xc7k70tfbg676-2`, one run each, about +/-0.5 ns of placement noise. **[CPU]** = measured on a laptop. **There is no hardware: nothing
@@ -36,6 +36,10 @@ here was measured on a board, and MAC, PCS and PHY are not included anywhere.**
 | [fix 2](FIXES.md) | 4 | a replace always takes the old order out | -0.164 ns | 15,132 |
 | [fix 3](FIXES.md) | 4 | 16,384 orders in sets of four instead of 4,096 | -0.687 ns | 15,802 |
 | [fix 4](FIXES.md) | 4 | no orders for a stock whose trading is halted | -0.759 ns | 15,974 |
+| [fixes 5, 6](FIXES.md) | 4 | one wrong sequence number no longer silences the design; a TX FIFO in front of the MAC | -0.820 ns | 16,439 |
+| [fix 7](FIXES.md) | 4 | a price window, threshold and collar per stock; guard against a crossed book | -0.804 ns | 17,981 |
+| [fix 8](FIXES.md) | 4 with one line, 7 to 8 with two | two receive lines, the first copy of every message | -0.889 ns (one line) | 17,984; two lines 24,490 |
+| [fix 9](FIXES.md) | 4 | the exchange's answers are read: position, and an exposure that goes down again | -0.867 ns | 20,256; two lines 26,561 |
 
 The column at 250 MHz is one run each with the default flow, so differences below about 0.5 ns between rows mean nothing by themselves.
 Items 4 and 5 are where the area went: throughput and capacity cost far more than latency did.
@@ -185,32 +189,36 @@ Generated from the raw reports by `scripts/evidence.py`, the same block as in th
 | 213 orders at the densest rate the wire allows | **0 lost**; peak queue 128 of 128, last order after 10.11 us |
 | 214 orders at the densest rate the wire allows | 1 lost, all counted; peak queue 128 of 128, last order after 10.11 us |
 | 300 orders at the densest rate the wire allows | 47 lost, all counted; peak queue 128 of 128, last order after 10.71 us |
+| The same into a MAC that keeps to the 10 Gb/s wire, one frame per 14.4 cycles: 197 orders | **0 lost**, last order after 12.45 us; one more is one too many |
 
 | Vivado 2026.1, post-route, out-of-context, xc7k70tfbg676-2 | Run | WNS (ns) | Failing endpoints | LUT | FF | RAMB36 + 18 | DSP |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | One clock, 250 MHz, high-effort flow (*older RTL*) | 25 | **+0.070** | 0 of 41,532 | 15,229 (37.1 %) | 10,686 | 11 + 1 | 0 |
-| One clock, 156.25 MHz, default flow | 33 | +0.212 | 0 of 47,600 | 15,974 (39.0 %) | 11,143 | 44 + 1 | 0 |
-| The same, 200 MHz | 33 | -0.036 (**missed**) |  |  |  |  |  |
-| The same, 222 MHz | 33 | -0.257 (**missed**) |  |  |  |  |  |
-| The same, 250 MHz | 33 | -0.759 (**missed**) |  |  |  |  |  |
-| Two clocks, 156.25 / 250 MHz, default flow (*older RTL*) | 26 | +0.027 / -0.097 (**missed**) | 27 of 44,637 | 14,670 (35.8 %) | 10,462 | 11 + 1 | 0 |
+| One clock, 156.25 MHz, default flow | 47 | +0.454 | 0 of 52,382 | 20,256 (49.4 %) | 13,155 | 45 + 1 | 0 |
+| The same, 200 MHz | 47 | +0.012 |  |  |  |  |  |
+| The same, 222 MHz | 47 | -0.261 (**missed**) |  |  |  |  |  |
+| The same, 250 MHz | 47 | -0.867 (**missed**) |  |  |  |  |  |
+| Two receive lines on clocks of their own, 156.25 MHz, default flow | 48 | -0.328 (**missed**) | 142 of 85,184 | 26,561 (64.8 %) | 15,468 | 45 + 1 | 0 |
+| Two clocks, 156.25 / 250 MHz, default flow | 46 | +0.096 / -1.049 (**missed**) | 3287 of 59,764 | 21,250 (51.8 %) | 13,306 | 45 + 1 | 0 |
 | Two clocks, 156.25 / 250 MHz, run 26 and post-route passes (*older RTL*) | 29 | +0.027 / **+0.001** | 0 of 44,637 | 14,671 (35.8 %) | 10,462 | 11 + 1 | 0 |
 
-`report_cdc` on run 29: no Critical and no Warning left, 1,015 endpoints waived, each waiver tied to evidence in the netlist.
+`report_cdc` on run 46: no Critical and no Warning left, 1,261 endpoints waived, each waiver tied to evidence in the netlist.
 
-*Older RTL*: RTL of 2026-12-23, before the four fixes in docs/FIXES.md; these builds have not been repeated since.
+*Older RTL*: RTL of 2026-12-23, before the fixes in docs/FIXES.md; these builds have not been repeated since.
 
 | Verification | Result |
 | --- | --- |
-| Tests, all passed | pipeline, one clock 35; pipeline, two clocks 35; pipeline, 4 symbols and 4,096 orders 35; book 13; book, 4 symbols and 4,096 orders 13; framer 11; histogram 2; RTC 5; async FIFO 5; one-clock FIFO 1; hold FIFO 2; ITCH-lite 10; replay tools 23 |
-| Injected faults, 608 of 611 caught, 3 equivalent | book and risk gate 154/154; trading halts 28/28; forwarding and cached levels 186/186; OUCH transmitter and order queue 40/40; framer 37/38 (1 equivalent); damaged frames and hold FIFO 35/35; table sizes 15/15; histogram 30/31 (1 equivalent); timestamps, clock, CDC 48/49 (1 equivalent); assertions in the RTL 35/35 |
-| Replay, bit-exact in RTL and C++ | 76 of 76 sets (real Nasdaq windows and synthetic bursts) |
-| Verilator `-Wall` | clean, one and two clocks |
+| Tests, all passed | pipeline, one clock 42; pipeline, two clocks 42; pipeline, 4 symbols and 4,096 orders 42; book 17; book, 4 symbols and 4,096 orders 17; framer 13; histogram 2; RTC 5; async FIFO 5; one-clock FIFO 1; hold FIFO 2; TX FIFO 3; line arbiter 4; crossing of a receive line 2; two receive lines, one core clock 10; two receive lines, two clocks 10; answers of the exchange 8; order tracker 6; position and exposure, one clock 13; position and exposure, two clocks 13; ITCH-lite 10; replay tools 23 |
+| Injected faults, 824 of 828 caught, 4 equivalent | book and risk gate 178/178; trading halts 28/28; forwarding and cached levels 186/186; OUCH transmitter and order queue 41/41; TX FIFO 30/30; framer 59/60 (1 equivalent); damaged frames and hold FIFO 35/35; two receive lines 35/36 (1 equivalent); answers of the exchange, position 92/92; table sizes 15/15; histogram 30/31 (1 equivalent); timestamps, clock, CDC 48/49 (1 equivalent); assertions in the RTL 47/47 |
+| Replay, bit-exact in RTL and C++ | 92 of 92 sets (real Nasdaq windows and synthetic bursts) |
+| Replay on two lines that both lose packets: the results of the feed without losses | 5 of 5 sets with the lines at most 1 us apart; 0 of 2 real windows at 10 us (**missed**: the queues are too short for that) |
+| Verilator `-Wall` | clean, one and two clocks, one and two receive lines |
 <!-- evidence:end -->
 
 - All latency figures use 156.25 MHz, the clock of a 64-bit 10G data path, which is met with room.
-- +0.070 ns at 250 MHz is of an older RTL, before the fixes in [FIXES.md](FIXES.md), and less than the placement noise (+/-0.5 ns): 250 MHz was reached, not with reserve. Today's RTL has not been built with that flow yet. Two other placements of that netlist gave +0.018 and +0.032 ns.
-- With two clocks the core has no reserve at all (+0.001 ns, the best of several builds). Its crossings are clean in every run.
+- +0.070 ns at 250 MHz is of an older RTL, before the fixes in [FIXES.md](FIXES.md), and less than the placement noise (+/-0.5 ns): 250 MHz was reached, not with reserve. Today's RTL has not been built with that flow yet; with the default flow it misses 250 MHz by 0.867 ns. Two other placements of that netlist gave +0.018 and +0.032 ns.
+- With two clocks the core has no reserve at all (+0.001 ns, the best of several builds, older RTL). Today's RTL misses 250 MHz there by 1.049 ns with the default flow. Its crossings are clean.
+- **With two receive lines today's RTL misses 156.25 MHz** by 0.328 ns, at 142 of 85,184 endpoints. Run 36, before the exchange's answers were read, met it by 0.017 ns.
 - **There is no Alveo U50 result**: the part is not installed.
 - A mutant counts as equivalent only with an explanation in `tb_itch/mutation_test.py` why no test can see it.
 
@@ -273,5 +281,6 @@ source build_u50.tcl                  ;# reports in syn/runs/u50-322
 
 1. A price window that follows the market: now the main reason why the book is wrong. (Since 2026-12-27 each stock has a window of its own, [FIXES.md](FIXES.md), 7, but it stands still.) And more places in the order table for the busiest funds.
 2. Order bursts: up to 213 orders at the densest rate are held without a loss (220 before messages waited for the checksum; 197 if the MAC keeps to the wire and does not buffer), a longer burst still loses some, and queued orders are up to 10 us old. There is no age limit on a queued order.
-3. 250 MHz was met by less than the placement noise: +0.070 ns with one clock, +0.001 ns for the core with two (item 10), both with an older RTL. Those two builds have to be repeated. Run 34 (fixes 5 and 6) with the default flow meets 156.25 MHz with +0.304 ns and 200 MHz with +0.042 ns, and misses 222 and 250 MHz by 0.209 and 0.820 ns.
-4. Sequence gaps are detected but not repaired, and a wrong sequence number less than 128 ahead is still believed; no OUCH session; no hardware.
+3. 250 MHz was met by less than the placement noise: +0.070 ns with one clock, +0.001 ns for the core with two (item 10), both with an older RTL. Those two builds have to be repeated. Run 47 (today's RTL) with the default flow meets 156.25 MHz with +0.454 ns; its slacks at 200, 222 and 250 MHz are +0.012, -0.261 and -0.867 ns.
+4. Sequence gaps are repaired only with two receive lines, and what the exchange's answers miss is only reported: no request goes out for either. A wrong sequence number less than 128 ahead is still believed; no OUCH session; no hardware.
+5. Audit findings that are open: a reset cuts a frame on its way (20), short clears are missed at slow core clocks (21), and four cases with two receive lines (16 to 19), see [AUDIT.md](AUDIT.md).

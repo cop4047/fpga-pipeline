@@ -141,12 +141,18 @@ def test_timing_in_the_text():
     sys.path.insert(0, os.path.join(ROOT, "scripts"))
     import evidence as E
     slack = lambda run, clk="clk": E.timing(run)[0][clk][0]
-    assert slack("25-parallel-compare") == 0.070 and slack("33-trading-halts") == 0.212
-    assert [E.sweep("33-trading-halts", p) for p in ("5.0", "4.5", "4.0")] == [-0.036, -0.257, -0.759]
+    assert slack("25-parallel-compare") == 0.070
+    said = need(r"it meets 156\.25 MHz with (\S+) ns\. At 200, 222 and 250 MHz the slack is (\S+), (\S+) and (\S+) ns\. With two receive lines it is (\S+) ns at 156\.25 MHz"
+                r"(?: \(\*\*missed\*\* at (\S+) of (\S+) endpoints\))?, with two clocks (\S+) ns for the book's clock at 250 MHz( \(\*\*missed\*\*\))?\.", readme())
+    assert [float(said[i]) for i in (1, 2, 3, 4)] == [slack(E.ONE)] + [E.sweep(E.ONE, p) for p in ("5.0", "4.5", "4.0")] and slack(E.ONE) >= 0
+    lines, failing, ends = E.timing(E.LINES)
+    worst = min(w for w, _ in lines.values())
+    assert float(said[5]) == worst and (worst < 0) == bool(said[6]) and (worst >= 0 or (int(said[6]), int(said[7].replace(",", ""))) == (failing, ends))
+    assert float(said[8]) == slack(E.TWO, "clk_core") and (slack(E.TWO, "clk_core") < 0) == bool(said[9])
     assert [E.sweep("23-late-selects", "4.0"), E.sweep("22-order-queue-128", "4.0")] == [-0.093, -0.238]       # new RTL, old flow; old RTL, old flow
     assert slack("29-postroute-from-26", "clk_core") == 0.001
     assert slack("26-two-clock-default", "clk_core") < 0 and slack("27-two-clock-high", "clk_core") < 0        # the others miss
-    for run in (E.ONE, E.ONE_HIGH, E.TWO, E.TWO_POST):
+    for run in (E.ONE, E.ONE_HIGH, E.LINES, E.TWO, E.TWO_POST):
         assert E.area(run)[3] == "0"                                 # no DSP
 
 
@@ -203,37 +209,35 @@ def test_commands_and_files_exist():
         assert os.path.exists(os.path.join(ROOT, link)), link
 
 
-# ------------------------------------------------------------------ open bugs
+# ------------------------------------------------------------------ the results are of today's RTL (docs/AUDIT.md, finding 13)
 def rtl_of(commit):
     return git("rev-parse", f"{commit}:rtl")
 
 
-@bug(13, "the logged tests and planted faults ran on an RTL that has changed since")
-def test_bug_the_regression_is_of_todays_rtl():
-    assert rtl_of(need(r"^tree ([0-9a-f]{40})$", read("docs", "regression.txt"))[1]) == rtl_of("HEAD")
+def test_the_regression_is_of_todays_rtl():
+    log = read("docs", "regression.txt")
+    assert rtl_of(need(r"^tree ([0-9a-f]{40})$", log)[1]) == rtl_of("HEAD") == need(r"^rtl ([0-9a-f]{40})$", log)[1]
 
 
-@bug(13, "the Vivado run that the README calls today's RTL is of an older one")
-def test_bug_the_vivado_run_is_of_todays_rtl():
+def test_the_vivado_runs_are_of_todays_rtl():
     sys.path.insert(0, os.path.join(ROOT, "scripts"))
     import evidence as E
     if "Today's RTL has only been built with the default flow" not in readme() or E.ONE in E.OLD:
         raise RuntimeError("the README no longer says so")
-    m = need(r"^git commit: (\w+)\s+\(rtl: (.*)\)", read("syn", "runs", E.ONE, "info.txt"))
-    assert m[2] == "clean" and rtl_of(m[1]) == rtl_of("HEAD")
+    for run in (E.ONE, E.LINES, E.TWO):
+        m = need(r"^git commit: (\w+)\s+\(rtl: (.*)\)", read("syn", "runs", run, "info.txt"))
+        assert m[2] == "clean" and rtl_of(m[1]) == rtl_of("HEAD"), run
 
 
-@bug(13, "make evidence-check does not notice that the RTL is another one")
-def test_bug_evidence_check_sees_a_changed_rtl(tmp_path):
+def test_evidence_check_sees_a_changed_rtl(tmp_path):
     sys.path.insert(0, os.path.join(ROOT, "scripts"))
     import evidence as E
-    for d in ("docs", "scripts", "rtl", "tb_itch", *(f"syn/runs/{r}" for r in (E.ONE, E.ONE_HIGH, E.TWO, E.TWO_POST))):
+    for d in ("docs", "scripts", "rtl", "tb_itch", *(f"syn/runs/{r}" for r in (E.ONE, E.ONE_HIGH, E.LINES, E.TWO, E.TWO_POST))):
         shutil.copytree(os.path.join(ROOT, d), tmp_path / d, ignore=shutil.ignore_patterns("sim_build*", "__pycache__", "img"))
     shutil.copy(os.path.join(ROOT, "README.md"), tmp_path)
     check = lambda: subprocess.run([sys.executable, "-B", str(tmp_path / "scripts" / "evidence.py"), "--check"], capture_output=True, text=True)
     first = check()
-    if first.returncode:
-        pytest.skip("evidence-check is red already: " + (first.stdout + first.stderr).strip()[-200:])
+    assert not first.returncode, first.stdout + first.stderr
     book = tmp_path / "rtl" / "mdp_itch_book.sv"
     text = book.read_text(encoding="utf-8")
     book.write_text(text.replace("en_q      <= cfg_en;", "en_q      <= 1'b0;"), encoding="utf-8")       # a design that never sends an order
@@ -242,6 +246,7 @@ def test_bug_evidence_check_sees_a_changed_rtl(tmp_path):
     assert check().returncode
 
 
+# ------------------------------------------------------------------ open bugs
 def raw(pattern, *where):
     """Files in HEAD, neither prose nor source, with a line that matches the pattern."""
     p = subprocess.run(["git", f"--git-dir={git('rev-parse', '--absolute-git-dir')}", "grep", "-lE", "-e", pattern, "HEAD", "--", *where], capture_output=True, text=True)
