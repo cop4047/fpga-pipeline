@@ -5,11 +5,11 @@
 #                It goes to a new folder under /tmp, which is left there
 J    ?= 6
 ROOT := $(abspath $(CURDIR)/../..)
-NAME ?= $(shell git -c safe.directory='*' -C $(ROOT) log -1 --format=%an)|$(shell whoami)
+AUTHOR ?= $(shell git -c safe.directory='*' -C $(ROOT) log -1 --format=%an)|$(shell whoami)
 .PHONY: area anon
 
 area:
 	python3 -B area.py run -j $(J)
 
 anon:
-	python3 -B anon.py $(ROOT) '$(NAME)'
+	python3 -B anon.py $(ROOT) '$(AUTHOR)'
