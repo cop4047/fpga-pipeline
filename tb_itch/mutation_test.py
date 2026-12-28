@@ -883,7 +883,8 @@ AB_MUTANTS = [
     (ARB, "else if (!a_ahead && !b_ahead)    wait_q <= '0;", "else                              wait_q <= '0;", "arb: the clock starts again with every old copy"),
     (ARB, "exp_q  <= N'(1);", "exp_q  <= N'(0);", "arb: the first message of the day has number 0"),
     (ARB, "lost <= lost + (exp_q - from_q);", "lost <= lost + 1'b1;", "arb: gaps counted, not messages"),
-    (ARB, "2'(a_old) + 2'(b_old)", "2'(a_old || b_old)", "arb: two old copies in one cycle counted once"),
+    # Equivalent: the line that brought the last message, or whose head was jumped to, has no old copy at its head.  Proved: a_two in formal/ab_arb.sv
+    (ARB, "2'(a_old) + 2'(b_old)", "2'(a_old || b_old)", "arb: two old copies in one cycle counted once (equivalent)"),
     (RXC, "END_BAD = {1'b1, 1'b1,", "END_BAD = {1'b0, 1'b1,", "rx: a cut frame ends as a good one"),
     (RXC, "if (lose)                       skip_q <= !s_tlast;", "if (lose)                       skip_q <= 1'b0;", "rx: a frame goes on behind a hole"),
     (RXC, "end_q <= (lose && open_q) || (end_q && full);", "end_q <= 1'b0;", "rx: a cut frame has no end"),

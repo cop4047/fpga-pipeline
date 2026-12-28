@@ -1,7 +1,7 @@
 // mdp_ab_arb: which messages come out of two lines that carry the same ones, for every number, every wait and whatever the reader does.
 //
 // `x` is any number, fixed for the whole run: a proof for it is one for every message.  Assumed: the lines behave like the read side of mdp_pkt_fifo (a head that is not taken
-// stays as it is), and the numbers on one line go up, which mdp_itch_frame takes care of (its expected number never goes back).
+// stays as it is), and the numbers on one line go up and are never 0, which mdp_itch_frame takes care of (its expected number starts at 1 and never goes back).
 module ab_arb_props #(
     parameter int W = 8
 ) (
@@ -37,6 +37,7 @@ module ab_arb_props #(
         if (!first && stay_b) assume (b_valid && b_num == last_b && b_data == data_b);
         if (!first && !stay_a && was_a && a_valid) assume (a_num > last_a);
         if (!first && !stay_b && was_b && b_valid) assume (b_num > last_b);
+        if (!first) assume (!(a_valid && a_num == '0) && !(b_valid && b_num == '0));
         assume (dut.exp_q != '1);                              // 2^64 messages are never reached
     end
 
@@ -57,6 +58,9 @@ module ab_arb_props #(
         if (rst || take || dut.jump || (!a_later && !b_later))                             idle <= '0;
         else if (((a_later && !b_valid) || (b_later && !a_valid)) && idle != '1)           idle <= idle + 1'b1;
 
+    // one of the lines is done with everything in front of exp_q: its head is not older, or the last word taken from it was exp_q - 1 or later
+    wire a_even = was_a && (stay_a ? last_a >= dut.exp_q : last_a >= dut.exp_q - 1'b1), b_even = was_b && (stay_b ? last_b >= dut.exp_q : last_b >= dut.exp_q - 1'b1);
+
     always_ff @(posedge clk) if (!first && !rst) begin
         // the ports
         a_once:   assert (!(give_x && (given || passed)));                                 // never twice, and not after it was given up
@@ -70,7 +74,9 @@ module ab_arb_props #(
         a_reads:  assert (!(a_rd && !a_valid) && !(b_rd && !b_valid));
         a_clear:  assert (!(a_valid && a_num < dut.exp_q) || a_rd);                        // old copies never block a line
         a_clearb: assert (!(b_valid && b_num < dut.exp_q) || b_rd);
+        a_two:    assert (!(a_valid && a_num < dut.exp_q && b_valid && b_num < dut.exp_q)); // never old copies on both lines at once
         // the registers
+        i_even:   assert (dut.exp_q == 64'd1 || a_even || b_even);
         i_exp:    assert ((given || passed) == (dut.exp_q > x));
         i_one:    assert (!(given && passed));
         i_idle:   assert (dut.wait_q == idle);

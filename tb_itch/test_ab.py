@@ -321,15 +321,17 @@ async def test_latency(dut):
 
 @cocotb.test()
 async def test_start_in_the_middle(dut):
-    """Switched on during the day: both lines need a second packet before they believe the number (mdp_itch_frame), then the feed goes on.  And a line that joins later."""
+    """Switched on during the day: both lines need a second packet before they believe the number (mdp_itch_frame), then the feed goes on.  And a line that joins later.
+    The numbers pass a multiple of 2^16 between two messages of one packet, which only line A brings."""
+    seq = 78 * 2**16 - 41
     env = Env(dut)
     await env.start()
     cfg = env.cfg
     ms = [[add(10 + i, I.SIDE_S, 100, 0, 30, cfg), I.pack_delete(10 + i)] for i in range(40)]
-    items = ok(frames_of(ms, cfg, seq=5_000_000), gap=10)
+    items = ok(frames_of(ms, cfg, seq=seq), gap=10)
     await env.both(items, fates(items, range(25)), (0, 50))
     m = env.check_union()
-    assert len(m.emitted) == 78 and int(dut.cnt_far.value) == 2 and int(dut.cnt_ab_lost.value) == 5_000_001 and int(dut.cnt_gap.value) == 1
+    assert len(m.emitted) == 78 and int(dut.cnt_far.value) == 2 and int(dut.cnt_ab_lost.value) == seq + 1 and int(dut.cnt_gap.value) == 1
 
 
 @cocotb.test()
