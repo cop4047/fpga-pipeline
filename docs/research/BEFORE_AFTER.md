@@ -106,8 +106,8 @@ whose two references share a set wait for itself, which moved 2 updates by 3 cyc
 - **The bench agrees with others:** 5 / 7 / 7 and 4 / 4 / 4 for Add, 3 Executes, Delete are the figures of [LATENCY_REPORT.md](../LATENCY_REPORT.md), measured with another simulator and bench. Its number of lost Cancels is another one, because its
   packets have no gap between them and its burst is shorter.
 - **The packets are an assumption.** For "today" they decide where the 4 cycles show up: with a sender that collects messages for 100 µs it is the median, not p99 [model, QUESTION.md].
-- One morning of one exchange, 09:30 to 09:48, eight stocks at a time. NVDA and AAPL are in two lists and count twice. p99.99 rests on 11 updates (before and after) and 20 (today), which come in bursts.
-- **Clock speed and area are not in here.** The waiting books get the same clock as the forwarding ones, and were never synthesised. A simpler book might run faster; that would count for waiting.
+- One morning of one exchange, 09:30 to 09:48, on a shortened trading day (the day after Thanksgiving), eight stocks at a time. NVDA and AAPL are in two lists and count twice. p99.99 rests on 11 updates (before and after) and 20 (today), which come in bursts.
+- **Clock speed and area are not in here.** The waiting books get the same clock as the forwarding ones, and have not been through Vivado (an estimate of their LUTs with Yosys is in [GAPS.md](GAPS.md), gap 1). A simpler book might run faster; that would count for waiting.
 - No second opinion: `agy` was out of quota.
 
 `make -C tests/stall check` needs no Nasdaq file. `make real model` gives the tables of the windows.

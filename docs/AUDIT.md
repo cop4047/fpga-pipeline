@@ -159,6 +159,12 @@ these funds its inputs are wrong after 45 % of the messages. The windows of the 
 
 ## Checked without a finding
 
+- **What would a sceptical reviewer reject?** (backlog R4) [GAPS.md](research/GAPS.md): 13 objections, each with the experiment that answers it and the result that would end the claim. Today the work would be rejected.
+  - Tried for it: what forwarding costs. Against books that wait, the order table costs 22 to 83 LUTs (below 1 % of the book) and the top of book 952 to 1,059 (6 to 7 %) [estimate: Yosys, four flows, no clock speed; `make -C tests/gaps area`].
+    Yosys is 18 to 24 % above Vivado for the forwarding book, and sees a difference of 996 to 1,025 LUTs where Vivado has measured 834.
+  - A copy without git history, as a double-blind review needs it, cannot repeat the comparison before and after `deea6a5`: the old books are read from the history. 287 files name the author (`make -C tests/gaps anon`).
+  - For the documents here: QUESTION.md and BEFORE_AFTER.md did not say that the one day of data was a shortened trading day. They do now. A second opinion from `agy` was not to be had (quota).
+
 - **What did `deea6a5` gain, and what of it is forwarding?** (backlog R3) [BEFORE_AFTER.md](research/BEFORE_AFTER.md), `make -C tests/stall check real model` [simulation]. No bug: in all runs without a loss every price, drop and order is that of the golden model.
   - On 16 real windows, before and after: p50 4 and 4 cycles, p99 6 and 5, p99.99 7 and 5, maximum 10 and 5, nothing lost in either.
   - Set against the new pipeline with stalls instead of forwarding, **most of this is pipelining**. No message gained anything from the forwarded result of another one there, only replaces from their own first half. Full packets of Cancels

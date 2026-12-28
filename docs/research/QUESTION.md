@@ -101,6 +101,9 @@ At 40 Gb/s with the clock left at 156.25 MHz *stall, cautious* needs more than t
   design, for 0.1 ns about 27 [estimate, from only three runs].
 - **A warning:** the worst path of runs 32 and 33 goes from the block RAM through the compare of the key to the choice between four entries ([TIMING_LOG.md](../TIMING_LOG.md)). A book that waits has that path as well. Forwarding may cost area and no clock speed at all.
 
+- **Since estimated (R4), LUTs only:** forwarding the order table costs next to nothing compared with a detector that waits, forwarding the top of book 6 to 7 % of the book's LUTs [Yosys, not Vivado, no clock speed]:
+  [GAPS.md](GAPS.md), gap 1.
+
 ## 4. What R3 has to show, and what would refute this
 
 Comparing the commits before and after `deea6a5` answers the old question, not this one. It takes four books in RTL: forward both, wait for the order table, wait for the top of book, wait for both. `test_spacing.py` shows a cheap way:
@@ -127,7 +130,7 @@ If forwarding of the order table turns out to be cheap, the result is dull: forw
 - **Waiting books:** checked against a second version of the rule, cycle by cycle, on 300 random sequences, and since R3 against RTL that waits: all 203,587 updates in the same cycle, in each of three such books (`make -C tests/stall real model`).
 - **"Never falls behind"** was tried with all 780 mixes of one to four messages out of Delete, Cancel, Execute, Replace and a message without an order, in full packets without a gap. That is a search and an argument (2 cycles against the 2.6 of the
   shortest message that changes a book), not a proof.
-- All traffic is one morning of one exchange, from 09:30 to 09:48. The waiting books are given the latency and the clock of the forwarding one. A simpler book might run faster, and that would count for waiting.
+- All traffic is one morning of one exchange, from 09:30 to 09:48, on a shortened trading day (the day after Thanksgiving). The waiting books are given the latency and the clock of the forwarding one. A simpler book might run faster, and that would count for waiting.
 - p99.99 of 203,587 updates rests on 20 of them, and they come in bursts, so they are not independent.
 - No second opinion from `agy` (quota).
 

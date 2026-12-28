@@ -42,8 +42,8 @@ DETECTOR = """
     wire         second = {top} ? dx_gap : dx_first;
     always_ff @(posedge clk) begin
         dx_gap <= !rst && {top} && dx_first;
-        if (accept) {{u_set, u_loc}} <= {{h_s2, h_loc}};
-        h1 <= '{{v: !rst && ((accept && h_o) || second), set: second ? u_set : h_s1, loc: second ? u_loc : h_loc}};
+        if (in_valid && in_ready) {{u_set, u_loc}} <= {{h_s2, h_loc}};
+        h1 <= '{{v: !rst && ((in_valid && in_ready && h_o) || second), set: second ? u_set : h_s1, loc: second ? u_loc : h_loc}};
         h2 <= rst ? '0 : h1;
         h3 <= rst ? '0 : h2;
     end
