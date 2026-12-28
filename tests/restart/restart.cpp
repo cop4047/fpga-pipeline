@@ -418,7 +418,7 @@ int do_random(u64 seed, int packets) {
         }
         calm = ending = quiet = false; loss = 5;
     };
-    u64 resets = 0, settled = 0, busy_resets = 0;
+    u64 resets = 0, settled = 0, busy_resets = 0, tails = 0;
     auto close = [&] {                                                           // the host notes position and warnings: this is what the run leaves behind
         books(false);
         for (int s = 0; s < N; s++) in_books += b.position(s);
@@ -439,9 +439,10 @@ int do_random(u64 seed, int packets) {
         first = booked = b.d.ox_next; b.d.cfg_ox_first = b.d.ox_next; run++; b.prefix(run);
         std::fill(pos, pos + N, 0); err = 0;
         b.d.rst = 1;
+        for (auto& l : b.in) while (l.q.size() > (l.pos ? 1u : 0u)) l.q.pop_back();                       // a packet that has begun goes on to its end, also behind the reset; its first beat comes during it
         for (int i = 4 + roll(roll(2) ? 4 : 40); i--;) drive();                  // three periods of the slowest clock are 3.75 cycles
+        for (auto& l : b.in) tails += l.pos != 0;
         b.d.rst = 0;
-        for (auto& l : b.in) { l.q.clear(); l.pos = 0; l.gap = 4; }
         wait.clear(); open = false; cur.clear(); open_list.clear(); expect.clear(); dues.clear(); purged = NEVER; token_now = 0;
         for (int s = 0; s < N; s++) { truth[s] = add_[s] = due[s] = 0; zero[s] = false; epoch[s] = 0; early[s] = 0; ref[s] = 0; for (uint32_t& x : recent[s]) x = 0; }
         orders = frames = dead = lost = refused = skipped = 0;
@@ -458,15 +459,15 @@ int do_random(u64 seed, int packets) {
         const size_t deep = roll(3) ? 0 : 3;
         while (b.in[0].q.size() > deep || b.in[1].q.size() > deep) drive();
         for (int n = roll(3) ? 0 : roll(roll(8) ? 100 : 2000); n--;) drive();
-        if (roll(per_run) == 0) { if (roll(3) == 0) { settle(); settled++; } else for (int n = roll(200); n--;) drive(); restart(); }
+        if (roll(per_run) == 0) { if (roll(3) == 0) { settle(); settled++; } else { if (roll(2)) packet_(20 + roll(40)); for (int n = roll(200); n--;) drive(); } restart(); }
     }
     settle(); settled++;
     close();
     if (bought != in_books + vanished + old_flagged + silent) die("the exchange has sold %llu shares: %llu in a position, %llu reported behind a reset, %llu in neither", (ull)bought, (ull)in_books, (ull)old_flagged, (ull)(vanished + silent));
     std::printf("RESULT messages=%llu orders=%llu frames=%llu discarded=%llu lost=%llu refused=%llu full=%llu answers=%zu bought=%llu in_books=%llu old_flagged=%llu vanished=%llu vanished_resets=%llu most_vanished=%ld silent=%llu late=%llu "
-                "resets=%llu settled=%llu busy_resets=%llu cut_frames=%llu cut_orders=%llu clears=%llu kills=%llu gone=%llu damaged=%llu asked=%llu only_a=%llu only_b=%llu compared=%llu paused=%llu strict=%llu cycles=%llu\n",
+                "resets=%llu settled=%llu busy_resets=%llu tails=%llu cut_frames=%llu cut_orders=%llu clears=%llu kills=%llu gone=%llu damaged=%llu asked=%llu only_a=%llu only_b=%llu compared=%llu paused=%llu strict=%llu cycles=%llu\n",
                 (ull)msgs, (ull)a_orders, (ull)a_frames, (ull)a_dead, (ull)a_lost, (ull)a_refused, (ull)a_full, hist.size() - 1, (ull)bought, (ull)in_books, (ull)old_flagged, (ull)vanished, (ull)vanished_resets, most_vanished, (ull)silent, (ull)late,
-                (ull)resets, (ull)settled, (ull)busy_resets, (ull)cut_frames, (ull)cut_orders, (ull)clears, (ull)kills, (ull)gone_, (ull)damaged, (ull)asked, (ull)once[0], (ull)once[1], (ull)compared, (ull)paused, (ull)strict, (ull)b.cycle);
+                (ull)resets, (ull)settled, (ull)busy_resets, (ull)tails, (ull)cut_frames, (ull)cut_orders, (ull)clears, (ull)kills, (ull)gone_, (ull)damaged, (ull)asked, (ull)once[0], (ull)once[1], (ull)compared, (ull)paused, (ull)strict, (ull)b.cycle);
     return 0;
 }
 }  // namespace

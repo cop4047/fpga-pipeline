@@ -16,6 +16,8 @@ Fixed before the first run:
       - every share bought is in the position of its run, or was reported by `pos_err` behind a reset, or was in front of `ox_next` and not booked at the reset.  The last kind is suspicion 27 and is counted
         (`vanished`, `silent`), not called a difference
   * the traffic counts only if every situation comes up at least 100 times in each build, resets with orders on their way among them
+Corrected after the first runs, in the bench only: a packet that is arriving when the reset comes is sent to its end instead of being cut (a cut one is finding 19), and before every other busy reset a long packet is sent, because a reset that ends in the
+middle of a packet came up less than 100 times in three builds.
 Left out on purpose, because they are open findings: outages of 128 messages and wrong numbers on a line (16 to 19), a MAC that is not reset together with the design (20), clears of one cycle (21), answers that
 overtake each other (26).  After a reset the feed starts at number 1 again.
 test_bug_* are strict xfails, open findings of docs/AUDIT.md: green while the bug is there, red once it is fixed.

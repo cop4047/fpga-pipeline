@@ -31,6 +31,7 @@ fixed, so that the marker gets removed.
 | 24 | A fill behind a reset, of an order from before it, is in no position | 100 shares bought, `pos_shares` 0, `pos_err` 0; only `cnt_ox_unk` moves, as for any foreign answer | `make -C tests/answers check` (xfail) |
 | 25 | One packet of the exchange with too high a number, and `ox_gap` stays 1 although nothing is missing | no answer is lost, but from then on the signal says nothing | `make -C tests/answers check` (xfail) |
 | 26 | One late heartbeat takes `ox_gap` back although an answer is missing | the case that the rule against finding 25 is meant to exclude. Until the exchange's next packet the host sees no reason to ask, and the answer, a fill for instance, is not used. Needs packets that overtake each other | `make -C tests/receiver check` (xfail) |
+| 27 | A reset just behind a packet of the exchange: fills in it can be in no position, and no warning says so | up to 3,400 shares in the test, if the reset comes 1 to 102 cycles (0.65 us) behind a packet with 34 fills. The host has done what ITCH50.md asks. A `cfg_ox_first` that is 300 cycles old avoids it | `make -C tests/restart check` (xfail) |
 
 **1. Target part.** All post-route results are for `xc7k70tfbg676-2`. In the FBG676 package a -2 Kintex-7 transceiver reaches 6.6 Gb/s; 10GBASE-R needs 10.3125 (AMD DS182 v2.16, table 56, read in a
 [mirror copy](https://yibeiic-shop.oss-cn-hangzhou.aliyuncs.com/media/store/1/file/20250403/1743664873861207.pdf)). The same table allows 10.3125 Gb/s in the FBG484 package, in which the data sheet also
@@ -312,10 +313,38 @@ and message 2, and nothing is lost, but message 2 is the first to arrive [simula
   and no signal says so.
 - Idea, tried only on these six cases: count only heartbeats (`if (right_q) agree_q <= 1'b1;`). Then this case is right, and a wrong number takes two right heartbeats to go away, also with traffic in between. Two late heartbeats still pass.
 
+**27. A reset just behind a packet of the exchange.** The fix for finding 24 sets `pos_err` when an order from before a reset is filled behind it. For that the host has to "set `cfg_ox_first` to the `ox_next` from before the reset" ([ITCH50.md](ITCH50.md) of 5846ea0, only in the author's
+local `main` when this was written). But `ox_next` goes up when a packet has been judged good, and its answers are booked behind that, one every three cycles. A reset in between throws them away. They are in front of `ox_next`, so nobody asks for them again, and they are in no `pos_shares`.
+One packet says that every order has been filled, 100 shares each; the host notes `ox_next` and `pos_shares` in the last cycle before the reset [simulation, the same in all four builds: one or two clocks, one or two receive lines]:
+
+| Fills in the packet | Resets that lose shares, in cycles behind its last beat | Most shares lost |
+|---|---|---|
+| 1 | 1 to 3 | 100 |
+| 8 | 1 to 24 | 800 |
+| 34, the most that fit | 1 to 102 | 3,400 |
+
+- One cycle earlier the packet has not been judged. It is asked for again and `pos_err` is set, as promised. From the cycle behind the last one in the table everything is in `pos_shares`. Every reset in between loses something, and `pos_err` stays 0.
+- The weight is low: the reset has to come within 0.65 us of a packet. In random traffic 48 of 1,701 random resets lost something, 9,048 of 26.5 million shares. Behind several packets in a row more than 34 answers can wait, up to 64 (from reading, not simulated as a case).
+- Until it is fixed: take the `ox_next` for `cfg_ox_first` at least 300 cycles before the reset, and `pos_shares` right before it. What was booked in between is then sent again and sets `pos_err`, which is the safe side. In the random runs every
+  release had arrived 300 cycles behind its packet; that the host may do it like this follows from the rules and has not been simulated as a case of its own.
+
 *Smaller points*, all in [CLAIMS.md](CLAIMS.md): the limit of 213 orders (finding 10) still stands in the README; "no order leaves until it trades again" leaves out orders that are already in the queue; the sentence on the
 229 orders due leaves out 7 that nobody asked for.
 
 ## Checked without a finding
+
+- **A reset while orders, answers and both receive lines are busy, apart from finding 27**: nothing of the old run shows up in the new one. `make -C tests/restart check` [simulation, RTL of 5846ea0, all four builds: one or two clocks, one or two receive lines]. This is the first
+  audit test of two lines together with a separate core clock and with the answers of the exchange:
+  - 48 random runs, 59 million cycles, 4.9 million messages, 938,103 orders decided, 1.9 million messages of the exchange, 1,701 resets of 4 to 43 cycles. 903 of them hit orders or offers on their way, 568 cut a frame, 729 ended in the middle of a received packet. Core clocks of
+    5.000, 4.003 and 7.997 ns; lines up to 100 cycles apart, with 513,765 messages that only one of them brought intact. 64 longer runs with other seeds, 150 million cycles and 4,704 resets: no difference either.
+  - Behind every reset: every offer brings one decision, in order; no order from before leaves; the numbers start at 1; the exposure is never below the shares at risk since the reset or the last clear and never above the limit; position and warnings are, whenever compared (230,573 times), those behind
+    some message in front of `ox_next`. Every share that the exchange sold is in the position of its run, reported by `pos_err`, or lost as in finding 27.
+  - Would it notice a wrong design? 22 of 22 faults planted in the resets and the wiring of the top level (`make -C tests/restart faults`). Answers that outlive the reset show in only 1 of 6 runs.
+  - The criteria were written down before the first run (4d5a6ba). Corrected after it, all in the bench: a packet that the reset cut off in the middle, which is finding 19 and no real MAC does; and more packets that are still arriving when the reset ends, because at first
+    they came up less than 100 times in three builds, which the criteria do not allow.
+  - The author's next change of the RTL, 2227c28 (the epoch of a release is looked at one flop later), came during this work. `make REV=2227c28 check` gives the same result, down to every count.
+  - Not covered: metastability, a MAC that is not reset together with the design (finding 20), a feed that goes on with its numbers behind the reset (here it starts at 1 again), broken trades and answers that overtake each other around a reset beyond what the random traffic brings, order sizes other
+    than 100 shares. A second opinion from `agy` was not to be had (quota).
 
 - **The receiver of the exchange's answers, apart from finding 26**: every answer of an intact packet comes out once, in order, with the right kind, order number and shares, and nothing else does. `make -C tests/receiver check` [simulation, `mdp_ouch_rx.sv` of 5846ea0 alone, against a
   receiver written for this test]. Records are compared one by one, `ox_next` in every cycle, `ox_gap` and the four counts from 6 cycles behind a packet on:
