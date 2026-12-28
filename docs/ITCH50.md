@@ -285,7 +285,7 @@ is gone or the book is wrong. After a halt that is the normal case: the auction 
   discarded and counted in `cnt_kill`, and so are whole frames that wait in the TX FIFO. A frame whose first beat is on `m_axis` is finished, never cut.
 - **The kill holds itself until the order FIFO and the TX FIFO are empty.** Discarding takes one cycle per order, up to 128, and one per beat in the TX FIFO, once the MAC has taken the frame that has begun. A shorter pulse still
   discards all of them, and the book refuses new triggers (reason bit 3) until then (`test_kill_pulse`).
-- With `cfg_pos_en` = 1 exposure is **shares sent minus shares that the exchange has cancelled or refused**, so position plus open shares ([below](#answers-of-the-exchange)). With 0 it is gross shares sent.
+- With `cfg_pos_en` = 1 exposure is **shares sent minus shares that the exchange has cancelled or refused**, so position plus open shares plus orders that never left ([below](#answers-of-the-exchange)). With 0 it is gross shares sent.
   Either way orders discarded by the kill switch or lost in a full queue stay counted until the host clears the exposure.
 - The collar is a fixed pair of prices per stock, not a band around the last trade.
 - With a separate core clock, `risk_kill` reaches the book through a two-flop synchroniser; the transmitter sees it one
@@ -342,8 +342,8 @@ whole frame, first beat and last. With a separate core clock the order crosses a
 as a **market order**. Both are cut off by tightening the risk gate's own limits (999,999 shares, $199,999.99), whatever
 the host configures; such orders are refused with the size or collar reason.
 
-**What the host has to do.** Change `cfg_tok_prefix` after every reset (tokens must be unique per day, and the counter
-restarts at 1), supply the IPv4 checksum for total length 77, and set the character fields to values the specification allows.
+**What the host has to do.** Change the last two characters of `cfg_tok_prefix` after every reset and keep the first four (tokens must be unique per day, and the counter
+restarts at 1; why only two: [below](#answers-of-the-exchange)), supply the IPv4 checksum for total length 77, and set the character fields to values the specification allows.
 
 **What is missing for a real session.** Nasdaq carries OUCH inside SoupBinTCP or UFO; on the way out there is no login, no session header
 and no TCP here. Answers are read from UFO packets, see below.
@@ -378,10 +378,14 @@ burst into packets; others lose orders a little earlier ([AUDIT.md](AUDIT.md), f
 | `S`, `U`, `P`, `I`, `T`, `M` | | counted by their number and otherwise ignored: the design sends no cancel, replace or modify |
 
 - **In order, each message once.** A packet that starts behind `ox_next` is not used, `ox_gap` stays 1, and the host has to ask for a retransmission from `ox_next` on. Of a packet that overlaps only the new messages count. Heartbeats and the end of the session show a loss too.
+- **A wrong number does not keep `ox_gap` up for good.** It goes down again on a heartbeat (or the end) that says exactly `ox_next`, if since the highest number something else has fitted: a message that was used, or another such heartbeat. One heartbeat alone may just be late.
 - **All of a packet or nothing.** Damaged (`ox_tuser`), cut and malformed packets count as never received.
 - **An answer belongs to an order** if its token is `cfg_tok_prefix` and eight upper-case hex digits, and the number is one of the last 1,024 orders sent. That is why the prefix has to change with every reset. Others are counted in `cnt_ox_unk`.
-- **`risk_exp_clr` starts a new epoch.** Orders remember theirs, and shares of an order from before the clear do not come off the new count.
-- **`pos_shares`, `pos_open`** are per stock and start at 0 with a reset. `pos_err` means that the position is not to be trusted: a broken trade, more shares executed or cancelled than were open, or, for all stocks, a fill of an order that is ours but not known any more. It
+- **Orders from before a reset.** If only the last two characters of the prefix differ, the token is one of an earlier run. Its order is in no position of this run, so a fill or a broken trade sets `pos_err` for all stocks. For that the host has to keep the first four characters all day, give
+  them to nobody else on the account, and set `cfg_ox_first` to the `ox_next` from before the reset.
+- **`risk_exp_clr` starts a new epoch.** Orders remember theirs, and shares of an order from before the clear do not come off the new count. The number of the epoch has 13 bits and stops at the last one: from the 8,191st clear of a stock on (one every 2.9 s for 6.5 hours), its cancels
+  give nothing back until a reset. The gate is then as without `cfg_pos_en`: too strict, not too loose.
+- **`pos_shares`, `pos_open`** are per stock and start at 0 with a reset. An order counts as open from the start of its frame; if the kill switch takes the frame out of the TX FIFO, not any more. The exposure keeps it. `pos_err` means that the position is not to be trusted: a broken trade, more shares executed or cancelled than were open, or, for all stocks, a fill of an order that is ours but not known any more, or from before a reset. It
   stops no order; the host has to act on it.
 - **`cfg_ox_first`** is the number of the first message to use after a reset: 1 at the start of a session.
 - Not connected: tie `ox_tvalid` and `cfg_pos_en` to 0, and the risk gate behaves as before.

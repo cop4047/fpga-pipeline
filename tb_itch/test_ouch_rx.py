@@ -52,7 +52,7 @@ class Env:
             if int(d.rst.value):
                 continue
             if int(d.o_rd.value) and int(d.o_valid.value):
-                self.got.append(X.Rec(int(d.o_kind.value), bool(int(d.o_ours.value)), num(d.o_id), num(d.o_shares)))
+                self.got.append(X.Rec(int(d.o_kind.value), bool(int(d.o_ours.value)), num(d.o_id), num(d.o_shares), bool(int(d.o_old.value))))
                 wait = self.pace
             wait = max(0, wait - 1)
             d.o_rd.value = int(wait == 0)
@@ -82,7 +82,7 @@ class Env:
             if len(self.got) >= len(self.want) and _ > 12:
                 break
         d, m = self.dut, self.model
-        key = lambda r: (r.kind, r.ours, r.id if r.ours else 0, r.shares if r.kind in (X.ACC, X.DEAD, X.EXE, X.CXL) else 0)
+        key = lambda r: (r.kind, r.ours, r.old, r.id if r.ours else 0, r.shares if r.kind in (X.ACC, X.DEAD, X.EXE, X.CXL) else 0)
         assert list(map(key, self.got)) == list(map(key, self.want)), what
         assert (int(d.nxt.value), int(d.gap.value)) == (m.next, m.gap), what
         assert self.ev == [m.pkt, m.ahead, m.bad, m.msg], what
@@ -146,7 +146,7 @@ async def test_messages_without_a_record(dut):
 
 @cocotb.test()
 async def test_tokens(dut):
-    """Ours is the prefix and eight upper-case hex digits, nothing else."""
+    """Ours is the prefix and eight upper-case hex digits, nothing else.  Only the last two characters of the prefix wrong: from before a reset."""
     e = Env(dut)
     await e.start()
     good = TOK(0x0A1B2C3D)
@@ -156,6 +156,16 @@ async def test_tokens(dut):
         await e.frame(X.frame(X.data(1 + i, [X.canceled(t, 5)]), CFG))
     await e.check()
     assert e.got[0].ours and 0 < sum(r.ours for r in e.got) < len(toks) / 2
+    assert not any(r.ours and r.old for r in e.got) and [i for i, r in enumerate(e.got) if r.old] == list(range(1 + 32, 1 + 48))      # the 16 with a bit of characters 4 and 5 wrong
+    e.got.clear(); e.want.clear()
+    seq = 1 + len(toks)
+    a, b, c = CFG.tok_prefix[:4], CFG.tok_prefix[4:], good[6:]
+    for t, old in ((a + b"02" + c, True), (a + b[:1] + b"\0" + c, True), (a + b"02" + c[:7] + b"G", False), (b"x" + a[1:] + b"02" + c, False), (a[:3] + b"x" + b"02" + c, False)):
+        for m in (X.executed(t, 5), X.broken(t), X.rejected(t)):
+            await e.frame(X.frame(X.data(seq, [m]), CFG))
+            seq += 1
+            await e.check((t, m))
+            assert (e.got[-1].ours, e.got[-1].old) == (False, old), t
 
 
 @cocotb.test()
@@ -192,6 +202,43 @@ async def test_numbers(dut):
         await step(X.frame(X.data(first + 1, k[1:]), CFG), [], first, 1)
         await step(X.frame(X.data(first - 1, k), CFG), [2, 3, 4], first + 3, 1)
         await step(X.frame(X.data(first + 3, k[:1]), CFG), [1], first + 4, 0)
+
+
+@cocotb.test()
+async def test_wrong_number(dut):
+    """One intact packet with too high a number (audit finding 25).  `gap` goes up, and down again once a heartbeat says that nothing is missing, but not on the word of a single packet."""
+    e = Env(dut)
+    HB, END = lambda n: X.frame(X.data(n, []), CFG), lambda n: X.frame(X.end_of_session(n - 1), CFG)
+    m = [None] + [X.executed(TOK(i), i) for i in range(1, 60)]
+    S = lambda a, b: X.frame(X.data(a, m[a:b]), CFG)
+    for ahead in (1, 2, 1000, 2**30, 2**32 - 6):
+        for wrong in (HB(5 + ahead), END(5 + ahead), S(5, 6)[:43] + (5 + ahead - 1).to_bytes(4, "big") + S(5, 6)[47:]):
+            if ahead == 1 and wrong[42:43] == b"S" and wrong[47:49] == b"\0\1":
+                continue                                                       # that one is not wrong
+            for good in (HB, END):
+                await e.start()
+
+                async def step(f, nxt, gap):
+                    await e.frame(f)
+                    await e.check((ahead, nxt, gap))
+                    assert (int(dut.nxt.value), int(dut.gap.value)) == (nxt, gap), (ahead, nxt, gap)
+                await step(S(1, 5), 5, 0)
+                await step(wrong, 5, 1)
+                await step(good(5), 5, 1)                                      # one packet against one
+                await step(good(5), 5, 0)                                      # two
+                await step(wrong, 5, 1)                                        # and all over again
+                await step(S(2, 5), 5, 1)                                      # a repeat says nothing
+                await step(good(4), 5, 1)                                      # nor does a heartbeat from before
+                await step(S(5, 6), 6, int(ahead > 1 or wrong[47:49] == b"\0\1"))
+                if int(dut.gap.value):
+                    await step(good(6), 6, 0)                                  # a message that fits, then the heartbeat
+                await step(S(6, 9), 9, 0)
+    # a real loss is not talked away: 9..14 are missing, 15 has been seen
+    await e.start()
+    for f, nxt, gap in ((S(1, 9), 9, 0), (S(15, 16), 9, 1), (HB(9), 9, 1), (HB(16), 9, 1), (S(9, 12), 12, 1), (HB(16), 12, 1), (S(12, 16), 16, 0), (HB(16), 16, 0), (HB(17), 16, 1), (HB(18), 16, 1), (HB(16), 16, 1)):
+        await e.frame(f)
+        await e.check()
+        assert (int(dut.nxt.value), int(dut.gap.value)) == (nxt, gap), (nxt, gap)
 
 
 @cocotb.test()

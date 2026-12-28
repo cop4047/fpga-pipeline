@@ -283,6 +283,7 @@ async def test_killed_orders_stay_counted(dut):
     e.mac = lambda t, inside: True
     await e.drain()
     out = len(e.orders)
+    assert sum(e.books()[1]) == 100 * out
     assert int(dut.cnt_kill.value) == 6 - out and out <= 1
     e.exposure()
     assert e.model.exposure[6] == 600
@@ -290,6 +291,131 @@ async def test_killed_orders_stay_counted(dut):
         await e.say(X.canceled(e.tok(1), 100), release=[(6, 100)])
     await e.change(clear=[6])
     e.exposure()
+
+
+@cocotb.test()
+async def test_killed_orders_are_not_open(dut):
+    """Audit finding 23: frames that wait for the MAC when the kill switch comes never leave.  Behind it only what has left is open, for every stock, and an answer to that is still understood.
+    The exposure keeps them all.  With 0 to 8 orders waiting, and twice without a reset in between, so that the numbers go on."""
+    e = Desk(dut)
+    await e.begin(I.Cfg(qty=100, max_exp=10**6))
+    ref, thrown = 1, 0
+    for waiting in (0, 1, 2, 3, 5, 8, 1, 8):
+        gone = len(e.orders)
+        e.mac = lambda t, inside: False
+        for i in range(waiting):
+            for msg in (add(ref, I.SIDE_S, 5, i % 3 + 2, 10, e.cfg), I.pack_delete(ref)):
+                await e.send_frame(I.build_frame([msg], e.cfg, e.seq), gap=3)
+                e.seq += 1
+            ref += 1
+        for _ in range(150):
+            await RisingEdge(dut.clk)
+        cut = int(dut.dbg_txq_count.value) // 12                                            # frames in the TX FIFO, the one that has begun left out
+        dut.risk_kill.value = 1
+        for _ in range(30):
+            await RisingEdge(dut.clk)
+        e.mac = lambda t, inside: True
+        for _ in range(120):
+            await RisingEdge(dut.clk)
+        dut.risk_kill.value = 0
+        await e.drain()
+        left = e.orders[gone:]
+        assert len(left) == min(waiting, 1)                                                 # the one that had begun
+        thrown += max(0, cut - 1)
+        want = [0] * I.N_SYM
+        for f in left:
+            want[e.cfg.watch.index(parse_ouch(f)["stock"])] += 100
+        assert e.books() == ([0] * I.N_SYM, want, 0), (waiting, e.books())
+        for f in left:
+            await e.say(X.canceled(parse_ouch(f)["token"], 100), release=[(e.cfg.watch.index(parse_ouch(f)["stock"]), 100)])
+        assert e.books() == ([0] * I.N_SYM, [0] * I.N_SYM, 0) and e.counters()["unk"] == 0
+    assert thrown >= 8, thrown
+    e.exposure()                                                                            # all that never left is still in it
+    assert sum(e.model.exposure) == 100 * (0 + 0 + 1 + 2 + 4 + 7 + 0 + 7)
+    assert await e.trigger(2) == 0                                                          # and the next order has a number that fits
+    await e.say(X.executed(parse_ouch(e.orders[-1])["token"], 100))
+    assert e.books() == (at(s2=100), at(), 0)
+
+
+@cocotb.test()
+async def test_fill_from_before_a_reset(dut):
+    """Audit finding 24: an order from before a reset is filled behind it.  No position knows it, so all of them get the warning, if the host has only changed the last two characters
+    of the prefix.  A cancel, and a fill of somebody else's order, give none."""
+    e = Desk(dut)
+    old = I.Cfg(qty=100, max_exp=300)
+    all_ = (1 << I.N_SYM) - 1
+    for what, warn in ((X.canceled, 0), (X.executed, all_), (X.executed_ref, all_), (lambda t, n: X.broken(t), all_), (lambda t, n: X.executed(b"OTHR" + t[4:], n), 0)):
+        await e.begin(old)
+        assert await e.trigger(1) == 0
+        await e.say(X.accepted(e.tok(1), 100))
+        said, tok = e.hist, e.tok(1)
+        await e.begin(I.Cfg(qty=100, max_exp=300, tok_prefix=old.tok_prefix[:4] + b"02"), first=len(said))
+        assert e.books() == (at(), at(), 0) and int(dut.ox_next.value) == 2
+        await e.say(what(tok, 100))
+        assert e.books() == (at(), at(), warn) and e.counters()["unk"] == 1
+        assert await e.trigger(1) == 0
+        await e.say(X.executed(e.tok(1), 100))
+        assert e.books() == (at(s1=100), at(), warn)
+
+
+@cocotb.test()
+async def test_wrong_heartbeat(dut):
+    """Audit finding 25: a heartbeat with too high a number.  Nothing is lost, and once the next right ones say so, `ox_gap` goes down and can show a real loss again."""
+    e = Desk(dut)
+    await e.begin(I.Cfg(qty=100, max_exp=300))
+    beat = lambda n: X.frame(X.data(n, []), e.cfg)
+    assert await e.trigger(0) == 0
+    await e.say(X.accepted(e.tok(1), 100))
+    for n in (3, 1000, 2**30):
+        await e.ox(beat(n), gap=20)
+        assert int(dut.ox_gap.value) == 1
+        await e.ox(beat(len(e.hist)), gap=20)
+        await e.ox(beat(len(e.hist)), gap=20)
+        assert int(dut.ox_gap.value) == 0
+    e.hist.append(X.executed(e.tok(1), 100))                                                # lost
+    await e.ox(beat(len(e.hist)), gap=20)
+    assert (int(dut.ox_next.value), int(dut.ox_gap.value)) == (2, 1)
+    await e.packet(2, 3)
+    assert (int(dut.ox_next.value), int(dut.ox_gap.value)) == (3, 0) and e.books() == (at(s0=100), at(), 0)
+
+
+@cocotb.test()
+async def test_many_clears(dut):
+    """Audit finding 22: order 1 stays open while the host clears its stock again and again.  Its cancel never comes off a later count, after 256 clears as little as after 2^13.  Orders of the
+    count that runs give their shares back up to clear 8,190.  From 8,191 on none does: the number has stopped, and the gate is too strict, not too loose."""
+    e = Desk(dut)
+    await e.begin(I.Cfg(qty=100, max_exp=300))
+    LAST, done, S = 2**13 - 1, 0, 6
+    assert await e.trigger(S) == 0
+    number = 1
+    rest = [1]                                                                              # orders that rest at the exchange, one from before each stop below
+
+    async def clear(n):
+        for _ in range(n):
+            for v in (1 << S, 0):
+                dut.risk_exp_clr.value = v
+                await RisingEdge(dut.clk)
+                await RisingEdge(dut.clk)
+        for _ in range(8):
+            await RisingEdge(dut.clk)
+        e.model.clear_exposure(S)
+    for stop in (255, 256, 512, LAST - 1, LAST, LAST + 1, LAST + 255, 2 * LAST + 3):
+        await clear(stop - done)
+        done = stop
+        e.exposure()
+        await e.say(X.canceled(e.tok(rest[-1]), 40))                                        # nothing has been sent since: the count stays 0 and does not wrap
+        assert [await e.trigger(S) for _ in range(4)] == [0, 0, 0, FULL]
+        mine = [number + 1, number + 2, number + 3]
+        number += 3
+        await e.say(*[X.canceled(e.tok(n), 10) for n in rest])                              # from before the clear
+        assert await e.trigger(S) == FULL
+        await e.say(X.canceled(e.tok(mine[0]), 100), release=[(S, 100)] if done < LAST else [])
+        if done < LAST:
+            assert await e.trigger(S) == 0
+            number += 1
+        assert await e.trigger(S) == FULL
+        rest = [mine[1]]
+    e.check()
 
 
 class Exchange:

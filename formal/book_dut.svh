@@ -13,7 +13,7 @@
     input logic [(1<<SYM_W)-1:0]    cfg_trading, exp_clr,
     input logic             rel_valid,
     input logic [SYM_W-1:0] rel_sym,
-    input logic [7:0]       rel_ep,
+    input logic [12:0]      rel_ep,
     input logic [19:0]      rel_sh,
     input logic [(1<<SYM_W)*64-1:0] cfg_watch,
     input logic [63:0]  any                                    // one arbitrary value that never changes: the checkers cut out of it which set, stock or level they watch

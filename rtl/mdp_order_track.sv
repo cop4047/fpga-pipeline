@@ -10,19 +10,21 @@
 //   cancelled     live -= shares, which are released                open -= shares
 //   rejected, or accepted and dead: all of live is released
 //   trade broken  the message names no number of shares.  Nothing changes, and pos_err of the stock is set: the position is too high, the exposure as well
+//   never left    the kill switch has taken the frame out of the TX FIFO (cut_v)     open -= live          nothing is released, as for the orders it takes out of the order queue
 //
-// So the exposure of the risk gate, shares sent minus shares released, is position + open shares + what has not left yet.  It only goes down for a message that
-// says so, by no more than the order still had: whatever is lost, late or sent twice, the gate can be too strict but never too loose.
+// So the exposure of the risk gate, shares sent minus shares released, is position + open shares + orders that have not left yet or never will.  It only goes down for a message
+// that says so, by no more than the order still had: whatever is lost, late or sent twice, the gate can be too strict but never too loose.
 //
 // pos_err stays set until a reset: the position of the stock is not to be trusted.  Set by a broken trade, by more shares executed or cancelled than were open, and for all stocks by an
-// execution, a broken trade or a malformed message for one of our tokens that is not in the ring.
+// execution, a broken trade or a malformed message for one of our tokens that is not in the ring, or whose token is from before the last reset (i_old, see mdp_ouch_rx).
 //
 // The strategy only buys, so the position never goes below 0.
 //
-// One record in three cycles: read, look, write; the next one may come while this one is written.  An order that leaves waits up to two cycles for the RAM.
+// One record in three cycles: read, look, write; the next one may come while this one is written.  An order that leaves waits up to two cycles for the RAM, one that never left
+// goes before the next record.
 module mdp_order_track #(
     parameter int SYM_W = 3,
-    parameter int EP_W  = 8,
+    parameter int EP_W  = 13,               // with 8 stocks an entry has 36 bits, the width of a block RAM with 1,024 places
     parameter int AW    = 10
 ) (
     input  logic             clk,
@@ -33,10 +35,14 @@ module mdp_order_track #(
     input  logic [SYM_W-1:0] tx_sym,
     input  logic [EP_W-1:0]  tx_ep,
     input  logic [19:0]      tx_qty,
+    // one that has been entered will never leave.  They are at least 12 cycles apart
+    input  logic             cut_v,
+    input  logic [31:0]      cut_id,
     // records of mdp_ouch_rx
     input  logic             i_valid,
     input  logic [2:0]       i_kind,
     input  logic             i_ours,
+    input  logic             i_old,
     input  logic [31:0]      i_id,
     input  logic [31:0]      i_shares,
     output logic             i_rd,
@@ -53,7 +59,7 @@ module mdp_order_track #(
     output logic             ev_rej,
     output logic             ev_brk
 );
-    localparam logic [2:0] ACC = 3'd0, DEAD = 3'd1, EXE = 3'd2, CXL = 3'd3, REJ = 3'd4, BRK = 3'd5, ERR = 3'd6;
+    localparam logic [2:0] ACC = 3'd0, DEAD = 3'd1, EXE = 3'd2, CXL = 3'd3, REJ = 3'd4, BRK = 3'd5, ERR = 3'd6, CUT = 3'd7;
     localparam int N_SYM = 1 << SYM_W;
     typedef struct packed {
         logic [SYM_W-1:0] sym;
@@ -68,7 +74,7 @@ module mdp_order_track #(
     logic [1:0]  st;                                          // 0 a record may come, 1 the RAM reads, 2 look
     logic        fin_q;                                       // the entry is changed: in the cycle behind 2, in which the next record may come already
     logic [2:0]  k_q;                                         // these four are those of the record in work until that cycle is over
-    logic        ours_q;
+    logic        ours_q, old_q;
     logic [31:0] id_q, sh_q;
     logic        known, over;
 
@@ -89,6 +95,16 @@ module mdp_order_track #(
         end
     end
 
+    // ---- an order that never left waits here for the next free turn
+    logic        c_v;
+    logic [31:0] c_id;
+    always_ff @(posedge clk) begin
+        if (rst)             c_v <= 1'b0;
+        else if (cut_v)      c_v <= 1'b1;
+        else if (st == 2'd0) c_v <= 1'b0;
+        if (cut_v) c_id <= cut_id;
+    end
+
     // ---- the entry is there: what does the message do?
     logic [19:0] off, rel;                                    // shares taken off the order; released
     logic [31:0] fill;                                        // executed
@@ -100,12 +116,13 @@ module mdp_order_track #(
             DEAD, REJ: begin off = e.live; rel = off; end
             CXL:       begin off = over ? e.live : sh_q[19:0]; rel = off; bad = over; end
             EXE:       begin off = over ? e.live : sh_q[19:0]; bad = over; end
+            CUT:       off = e.live;
             default:   bad = 1'b1;                            // BRK, ERR
         endcase
         fill = (k_q == EXE) ? sh_q : '0;                      // what the exchange says, even if it is more than was open
     end
     wire         wr = fin_q && known;
-    assign i_rd = (st == 2'd0);
+    assign i_rd = (st == 2'd0) && !c_v;
 
     wire             we    = t_go || wr;
     wire  [AW-1:0]   waddr = t_go ? t_id[AW-1:0] : id_q[AW-1:0];
@@ -117,7 +134,7 @@ module mdp_order_track #(
 
     always_ff @(posedge clk) begin
         if (st == 2'd0) begin
-            k_q <= i_kind; ours_q <= i_ours; id_q <= i_id; sh_q <= i_shares;
+            k_q <= c_v ? CUT : i_kind; ours_q <= c_v || i_ours; old_q <= !c_v && i_old; id_q <= c_v ? c_id : i_id; sh_q <= i_shares;
         end
         // The ring is asked with the number of orders that are in it now: if the place has been given away since the read, the order is not in it any more.
         known <= ours_q && id_q != '0 && id_q <= sent_q && ((sent_q - id_q) >> AW) == '0;
@@ -125,7 +142,7 @@ module mdp_order_track #(
         e     <= ram_q;
         if (rst) st <= 2'd0;
         else case (st)
-            2'd0:    if (i_valid) st <= 2'd1;
+            2'd0:    if (i_valid || c_v) st <= 2'd1;
             2'd1:    st <= 2'd2;
             default: st <= 2'd0;
         endcase
@@ -155,7 +172,7 @@ module mdp_order_track #(
                 if (out)       open_q <= open_q + 32'(t_qty);
                 else if (mine) open_q <= open_q - 32'(off);
                 if (mine)      pos_q  <= pos_q + fill;
-                if ((mine && bad) || (fin_q && !known && ours_q && (k_q == EXE || k_q == BRK || k_q == ERR))) err_q <= 1'b1;
+                if ((mine && bad) || (fin_q && !known && (ours_q || old_q) && (k_q == EXE || k_q == BRK || k_q == ERR))) err_q <= 1'b1;
             end
         assign pos[32*i +: 32]  = pos_q;
         assign open[32*i +: 32] = open_q;
@@ -168,6 +185,8 @@ module mdp_order_track #(
         if (tx_v && t_v)                                  $fatal(1, "mdp_order_track: two orders within three cycles");
         if (wr && open[32*e.sym +: 32] < 32'(off))        $fatal(1, "mdp_order_track: open shares below 0");
         if (wr && rel != '0 && k_q == EXE)                $fatal(1, "mdp_order_track: an execution releases shares");
+        if (cut_v && c_v && st != 2'd0)                   $fatal(1, "mdp_order_track: two orders cut within three cycles");
+        if (fin_q && k_q == CUT && !known)                $fatal(1, "mdp_order_track: an order that never left is not known");
     end
 `endif
 endmodule

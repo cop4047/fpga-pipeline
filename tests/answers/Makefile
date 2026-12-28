@@ -1,5 +1,5 @@
 # Position, open shares and the exposure that goes down again, against an exchange written from Nasdaq's documents: docs/AUDIT.md, findings 22 to 25.  Simulation only: Verilator 5, g++, python3 with pytest, git.
-#   make check      random orders, answers, losses, clears, kills with one and two clocks, then the directed cases.  Open bugs are strict xfails: green while they are there, red once they are fixed
+#   make check      random orders, answers, losses, clears, kills with one and two clocks, then the directed cases of the four findings, fixed since: docs/FIXES.md, 9
 #   make faults     faults planted in the way back, one at a time: does the random traffic notice them?
 #   J=<number>      simulations at the same time (4)
 # The RTL is that of this tree if it has the way back, else that of commit REV from the history (a git worktree made on Windows has to be cloned for that in WSL).

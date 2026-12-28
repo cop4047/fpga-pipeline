@@ -54,6 +54,7 @@ module mdp_itch_book #(
     parameter int WAY_W  = 2,           // ... of 2^WAY_W orders each
     parameter int TICK   = 100,
     parameter int TS_W   = 40,
+    parameter int EP_W   = 13,          // bits of the number of a stock's clears that an order takes along
     parameter int SIG_QW = 24           // microprice signal only while bid + ask size < 2^SIG_QW shares
 ) (
     input  logic         clk,
@@ -86,7 +87,7 @@ module mdp_itch_book #(
     // order was counted since the last clear, which its epoch tells.  0 for good: the exposure only counts shares sent
     input  logic             rel_valid,
     input  logic [SYM_W-1:0] rel_sym,
-    input  logic [7:0]       rel_ep,
+    input  logic [EP_W-1:0]  rel_ep,
     input  logic [19:0]      rel_sh,
     input  logic [(1<<SYM_W)*64-1:0] cfg_watch,   // 8-byte stock names, symbol i at [64*i +: 64]
     // order request out (one-cycle pulse); price = ord_base + ord_lvl * TICK
@@ -98,7 +99,7 @@ module mdp_itch_book #(
     output logic [LVL_W-1:0] ord_lvl,
     output logic [31:0]  ord_base,      // cfg_base_px of the stock
     output logic [31:0]  ord_qty,
-    output logic [7:0]   ord_ep,        // epoch of the stock's exposure in which the order was counted
+    output logic [EP_W-1:0] ord_ep,     // epoch of the stock's exposure in which the order was counted
     output logic [TS_W-1:0] ord_ts,     // ingress timestamp of the message that triggered the order
     // order refused by the risk gate (one-cycle pulse); reason bits: 0 size, 1 collar, 2 exposure, 3 kill
     output logic         rej_valid,
@@ -1048,14 +1049,15 @@ module mdp_itch_book #(
     // Shares come back (rel_*).  They are taken off one cycle after they have arrived, and exp_ok sees the lower value another cycle later: never too early, and the compare in
     // front of exp_ok gets no fourth operand.
     // A clear starts to count again from 0.  An order from before it is not in the new count, so its shares must not come off it: every clear starts a new epoch, an order
-    // takes the number of its epoch along, and a release from another epoch is ignored.  8 bits: an order would have to be open for 256 clears to be mistaken.
+    // takes the number of its epoch along, and a release from another epoch is ignored.  The number never comes round: it stops at the last one, 2^EP_W - 1, and orders of that
+    // epoch give nothing back.  After so many clears of one stock without a reset only the host's clears bring its exposure down: too strict, never too loose.
     logic             rl_v;
     logic [SYM_W-1:0] rl_sym;
-    logic [7:0]       rl_ep;
+    logic [EP_W-1:0]  rl_ep;
     logic [19:0]      rl_sh;
-    logic [N_SYM-1:0][7:0] ep_now;                         // epoch in this cycle, a clear in this very cycle included
+    logic [N_SYM-1:0][EP_W-1:0] ep_now;                         // epoch in this cycle, a clear in this very cycle included
     always_ff @(posedge clk) begin
-        rl_v <= rel_valid && !rst;
+        rl_v <= rel_valid && rel_ep != '1 && !rst;
         if (rel_valid) begin
             rl_sym <= rel_sym; rl_ep <= rel_ep; rl_sh <= rel_sh;
         end
@@ -1072,11 +1074,15 @@ module mdp_itch_book #(
         wire        sent = ord_valid && ord_sym == 16'(i);
         wire [31:0] base = clr  ? 32'd0   : exposure[i];
         wire [31:0] inc  = sent ? cfg_qty : 32'd0;
-        logic [7:0] ep_q;
+        logic [EP_W-1:0] ep_q;
+        logic       last_q;                                 // ep_q is the last number
         wire        back = rl_v && rl_sym == SYM_W'(i) && rl_ep == ep_q && !clr;
         wire [31:0] dec  = back ? 32'(rl_sh) : 32'd0;
-        assign ep_now[i] = ep_q + 8'(clr);
-        always_ff @(posedge clk) ep_q <= rst ? 8'd0 : ep_now[i];
+        assign ep_now[i] = ep_q + EP_W'(clr && !last_q);
+        always_ff @(posedge clk) begin
+            ep_q   <= rst ? '0 : ep_now[i];
+            last_q <= !rst && ep_now[i] == '1;
+        end
         always_ff @(posedge clk) begin
             exp_ok[i] <= ($signed({2'b00, base}) + $signed({2'b00, inc}) <= exp_room);
             if (rst) exposure[i] <= '0;

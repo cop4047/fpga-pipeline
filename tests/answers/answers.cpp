@@ -368,7 +368,7 @@ int do_random(u64 seed, int packets) {
         return open_list.empty() ? 0 : token_now - open_list.front();
     };
     int aim = -1, aim_s = 0;                                                     // cycles until a clear of the stock that the last message of a packet was about
-    int pace = 100, kill_left = 0, kill_rate = 0, clear_rate = 5, high = 0, rest = 0; u64 clears = 0, kills = 0, held = 0;
+    int pace = 100, kill_left = 0, kill_rate = 0, clear_rate = 5, high = 0, rest = 0; u64 clears = 0, kills = 0; unsigned most_open = 0;      // most_open: clears of a stock while one of its orders is open
     auto drive = [&] {
         b.hole = holes && roll(100) < holes;
         if (roll(1500) == 0) { static constexpr int P[] = {0, 30, 83, 100, 100, 100}; pace = P[roll(6)]; }
@@ -382,7 +382,7 @@ int do_random(u64 seed, int packets) {
         else if (!aim || roll(1000) < clear_rate) {
             unsigned mask = !aim ? 1u << aim_s : roll(3) ? 1u << roll(N) : unsigned(roll(256));
             age();
-            for (unsigned n : open_list) { const Order& o = ord.at(n); if (epoch[o.s] - o.epoch >= 240 && mask >> o.s & 1) { mask &= ~(1u << o.s); held++; } }      // 256 clears while an order is open is a case of its own: wrap
+            for (unsigned n : open_list) { const Order& o = ord.at(n); most_open = std::max(most_open, epoch[o.s] - o.epoch); }
             for (int s = 0; s < N; s++) if (mask >> s & 1) { rises[s]++; clears++; }
             b.d.risk_exp_clr = uint8_t(mask); high = 2 + roll(6);
         }
@@ -429,11 +429,11 @@ int do_random(u64 seed, int packets) {
         if (!forgot && long(b.exposure(s)) != truth[s]) die("stock %d: every answer is there, the gate counts %u shares, and %ld are at risk", s, b.exposure(s), truth[s]);
         surplus += b.open(s); stray += long(b.exposure(s)) - truth[s]; flagged += err;
     }
-    // Nothing is open at the exchange.  What pos_open still holds are orders whose number was used and that never left (docs/AUDIT.md, 23).  The numbers behind the last frame are not known here
-    if (!forgot && (surplus < long(skipped) * QTY || surplus > long(skipped + 6) * QTY || (!dead && surplus))) die("nothing is open, pos_open says %ld, and %llu numbers never left", surplus, (ull)skipped);
+    // Nothing is open at the exchange, and orders whose number was used and that never left do not count as open (docs/AUDIT.md, 23, fixed)
+    if (!forgot && surplus) die("nothing is open, pos_open says %ld, and %llu numbers never left", surplus, (ull)skipped);
     std::printf("RESULT messages=%llu orders=%llu frames=%llu discarded=%llu lost=%llu refused=%llu full=%llu answers=%zu fills=%llu freed=%llu late=%llu broken=%llu clears=%llu most_clears=%u kills=%llu gone=%llu damaged=%llu asked=%llu repeats=%llu "
-                "ahead=%u forgot=%d aged=%llu flagged=%d surplus=%ld stray=%ld loose=%llu paused=%llu met=%llu strict=%llu\n", (ull)msgs, (ull)orders, (ull)frames, (ull)dead, (ull)lost, (ull)refused, (ull)full_exp, b.hist.size() - 1, (ull)fill_n, (ull)freed, (ull)late,
-                (ull)said_brk, (ull)clears, *std::max_element(epoch, epoch + N), (ull)kills, (ull)gone_, (ull)damaged, (ull)asked, (ull)repeats, b.d.cnt_ox_ahead, int(forgot), (ull)aged, flagged, surplus, stray, (ull)loose, (ull)paused, (ull)met, (ull)strict);
+                "ahead=%u forgot=%d aged=%llu flagged=%d skipped=%llu most_open=%u stray=%ld loose=%llu paused=%llu met=%llu strict=%llu\n", (ull)msgs, (ull)orders, (ull)frames, (ull)dead, (ull)lost, (ull)refused, (ull)full_exp, b.hist.size() - 1, (ull)fill_n, (ull)freed, (ull)late,
+                (ull)said_brk, (ull)clears, *std::max_element(epoch, epoch + N), (ull)kills, (ull)gone_, (ull)damaged, (ull)asked, (ull)repeats, b.d.cnt_ox_ahead, int(forgot), (ull)aged, flagged, (ull)skipped, most_open, stray, (ull)loose, (ull)paused, (ull)met, (ull)strict);
     return 0;
 }
 }  // namespace

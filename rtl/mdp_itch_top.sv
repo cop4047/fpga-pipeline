@@ -19,7 +19,8 @@
 //   ox_axis (clk) -> mdp_ouch_rx -> mdp_order_track -> position and open shares per stock
 //                                         \-> shares that were cancelled or refused: back to the risk gate of the book (through a FIFO if that has its own clock)
 //
-//   Without it (cfg_pos_en = 0) the exposure of the risk gate is the number of shares sent.  With it, it is position + open shares.  No path of the tick-to-trade is longer.
+//   Without it (cfg_pos_en = 0) the exposure of the risk gate is the number of shares sent.  With it, it is position + open shares + orders that were decided and never left
+//   (kill switch, full queue).  No path of the tick-to-trade is longer.
 //
 // ASYNC_CORE = 0  everything runs on `clk`; both FIFOs are synchronous and bypassed when
 //                 empty, so an idle pipeline adds no queueing delay (the v3 behaviour;
@@ -438,13 +439,14 @@ module mdp_itch_top #(
     logic [LVL_W-1:0] ord_lvl;
     logic [31:0] ord_qty, ord_base;
     logic [TS_W-1:0] ord_ts;
-    logic [7:0]      ord_ep;
+    localparam int EP_W = 13;                                // number of a stock's clears that an order takes along: see mdp_itch_book
+    logic [EP_W-1:0] ord_ep;
     logic             rel_v;                                 // shares that come back, in the clock domain of the book
     logic [SYM_W-1:0] rel_sym;
-    logic [7:0]       rel_ep;
+    logic [EP_W-1:0]  rel_ep;
     logic [19:0]      rel_sh;
 
-    mdp_itch_book #(.SYM_W(SYM_W), .LVL_W(LVL_W), .ORD_AW(ORD_AW), .WAY_W(WAY_W), .TICK(TICK), .TS_W(TS_W)) u_book (
+    mdp_itch_book #(.SYM_W(SYM_W), .LVL_W(LVL_W), .ORD_AW(ORD_AW), .WAY_W(WAY_W), .TICK(TICK), .TS_W(TS_W), .EP_W(EP_W)) u_book (
         .clk(clk_c), .rst(rst_c),
         .in_valid(book_in_valid), .in_len(book_word[303:288]), .in_data(book_word[287:0]),
         .in_ts(book_word[MW-1:304]),
@@ -471,7 +473,7 @@ module mdp_itch_top #(
     // 128 places hold any burst of up to 213 orders (frames of up to 1,514 bytes; 212 with two clocks, where a freed place is seen later).
     // No depth holds an endless one: cnt_ovf counts what is lost.
     // The word holds price and size as the risk gate approved them, not an index that would be looked up again later.
-    localparam int OWD = 80 + TS_W;
+    localparam int OWD = 72 + EP_W + TS_W;
     wire [31:0]     ord_px   = ord_base + 32'(ord_lvl) * 32'(TICK);
     wire [OWD-1:0]  ord_word = {ord_ts, ord_ep, ord_sym[7:0], ord_px, ord_qty};
     if (SYM_W > 8) begin : g_chk_sym
@@ -530,7 +532,7 @@ module mdp_itch_top #(
     logic [31:0]     tx_id;
     mdp_ouch_tx #(.SYM_W(SYM_W)) u_tx (
         .clk(clk), .rst(rst_n),
-        .fire_px(tx_fire_px), .fire_sig(tx_fire_sig), .fire_neg(fire_neg), .start(tx_req_valid && !kill_n && tx_room), .take(tx_take), .take_id(tx_id), .req_data(tx_req_word[79:0]),
+        .fire_px(tx_fire_px), .fire_sig(tx_fire_sig), .fire_neg(fire_neg), .start(tx_req_valid && !kill_n && tx_room), .take(tx_take), .take_id(tx_id), .req_data({8'd0, tx_req_word[71:0]}),
         .cfg_dst_mac(cfg_dst_mac), .cfg_src_mac(cfg_src_mac),
         .cfg_src_ip(cfg_src_ip), .cfg_dst_ip(cfg_dst_ip),
         .cfg_sport(cfg_sport), .cfg_odport(cfg_odport), .cfg_ip_csum(cfg_ip_csum), .cfg_watch(cfg_watch),
@@ -545,7 +547,7 @@ module mdp_itch_top #(
     // every queued frame leaves 2.4 beats more in this FIFO, until orders wait in the order FIFO instead.
     mdp_tx_fifo #(.AW(TXQ_AW), .SW(TS_W)) u_txq (
         .clk(clk), .rst(rst_n), .kill(kill_n),
-        .s_tdata(tx_tdata), .s_tkeep(tx_tkeep), .s_tvalid(tx_tvalid), .s_tlast(tx_tlast), .s_first(tx_take), .s_stamp(tx_req_word[OWD-1:80]),
+        .s_tdata(tx_tdata), .s_tkeep(tx_tkeep), .s_tvalid(tx_tvalid), .s_tlast(tx_tlast), .s_first(tx_take), .s_stamp(tx_req_word[OWD-1 -: TS_W]),
         .room(tx_room),
         .m_tdata(m_tdata), .m_tkeep(m_tkeep), .m_tvalid(m_tvalid), .m_tlast(m_tlast), .m_tready(m_tready),
         .m_first(tx_first), .m_stamp(tx_stamp), .dropped(tx_dropped), .count(dbg_txq_count)
@@ -553,29 +555,35 @@ module mdp_itch_top #(
 
     // ---- answers of the exchange: position, open shares, shares that come back (network domain) --------------------
     // An order is entered when its frame starts, so before any answer to it can come.  Orders that the kill switch or a full queue takes out are never answered:
-    // they stay in the exposure, and in pos_open if their frame had been started, until the host clears it (or a reset).
-    logic             ox_v, ox_ours, ox_rd, nrel_v, ox_ev_pkt, ox_ev_ahead, ox_ev_bad, ox_ev_unk, ox_ev_rej, ox_ev_brk;
+    // they stay in the exposure until the host clears it (or a reset).  In pos_open are only those whose frame had been started, and they leave it again: frames leave the TX FIFO in
+    // the order of their numbers, to the MAC or to nowhere, so counting them tells which order it was.
+    logic [31:0]      out_id;                                  // number of the order that leaves the TX FIFO next
+    always_ff @(posedge clk)
+        if (rst_n)                       out_id <= 32'd1;
+        else if (tx_first || tx_dropped) out_id <= out_id + 32'd1;
+    logic             ox_v, ox_ours, ox_old, ox_rd, nrel_v, ox_ev_pkt, ox_ev_ahead, ox_ev_bad, ox_ev_unk, ox_ev_rej, ox_ev_brk;
     logic [2:0]       ox_kind;
     logic [31:0]      ox_id, ox_shares;
     logic [15:0]      ox_ev_msg;
     logic [SYM_W-1:0] nrel_sym;
-    logic [7:0]       nrel_ep;
+    logic [EP_W-1:0]  nrel_ep;
     logic [19:0]      nrel_sh;
     mdp_ouch_rx u_ox (
         .clk(clk), .rst(rst_n), .cfg_my_ip(cfg_src_ip), .cfg_ex_ip(cfg_dst_ip), .cfg_my_port(cfg_sport), .cfg_ex_port(cfg_odport),
         .cfg_tok_prefix(cfg_tok_prefix), .cfg_first(cfg_ox_first),
         .s_tdata(ox_tdata), .s_tkeep(ox_tkeep), .s_tvalid(ox_tvalid), .s_tlast(ox_tlast), .s_tuser(ox_tuser),
-        .o_valid(ox_v), .o_kind(ox_kind), .o_ours(ox_ours), .o_id(ox_id), .o_shares(ox_shares), .o_rd(ox_rd),
+        .o_valid(ox_v), .o_kind(ox_kind), .o_ours(ox_ours), .o_old(ox_old), .o_id(ox_id), .o_shares(ox_shares), .o_rd(ox_rd),
         .nxt(ox_next), .gap(ox_gap), .ev_pkt(ox_ev_pkt), .ev_ahead(ox_ev_ahead), .ev_bad(ox_ev_bad), .ev_msg(ox_ev_msg)
     );
-    mdp_order_track #(.SYM_W(SYM_W)) u_track (
+    mdp_order_track #(.SYM_W(SYM_W), .EP_W(EP_W)) u_track (
         .clk(clk), .rst(rst_n),
-        .tx_v(tx_take), .tx_id(tx_id), .tx_sym(tx_req_word[64 +: SYM_W]), .tx_ep(tx_req_word[79:72]), .tx_qty(tx_req_word[19:0]),
-        .i_valid(ox_v), .i_kind(ox_kind), .i_ours(ox_ours), .i_id(ox_id), .i_shares(ox_shares), .i_rd(ox_rd),
+        .tx_v(tx_take), .tx_id(tx_id), .tx_sym(tx_req_word[64 +: SYM_W]), .tx_ep(tx_req_word[72 +: EP_W]), .tx_qty(tx_req_word[19:0]),
+        .cut_v(tx_dropped), .cut_id(out_id),
+        .i_valid(ox_v), .i_kind(ox_kind), .i_ours(ox_ours), .i_old(ox_old), .i_id(ox_id), .i_shares(ox_shares), .i_rd(ox_rd),
         .rel_v(nrel_v), .rel_sym(nrel_sym), .rel_ep(nrel_ep), .rel_sh(nrel_sh),
         .pos(pos_shares), .open(pos_open), .pos_err(pos_err), .ev_unk(ox_ev_unk), .ev_rej(ox_ev_rej), .ev_brk(ox_ev_brk)
     );
-    localparam int RELW = SYM_W + 8 + 20;
+    localparam int RELW = SYM_W + EP_W + 20;
     if (ASYNC_CORE != 0) begin : g_rel
         // network -> core crossing.  A release comes every third cycle at most and one is taken in every cycle of the core, so 16 places are never full.
         logic rf_empty, rf_ovf;

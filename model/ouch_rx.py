@@ -22,6 +22,7 @@ class Rec(NamedTuple):
     ours: bool
     id: int
     shares: int
+    old: bool = False        # token of an earlier run: first four characters of the prefix right, last two not
 
 
 # ------------------------------------------------------------------------ messages
@@ -90,6 +91,7 @@ class Session:
     def __init__(self, cfg, first: int = 1, places: int = 64):
         self.cfg, self.next, self.seen, self.places = cfg, first, first, places
         self.pkt = self.ahead = self.bad = self.msg = 0
+        self.fits = False        # since `seen` went up, a message was used or a heartbeat said `next`
 
     @property
     def gap(self) -> bool:
@@ -100,14 +102,16 @@ class Session:
         if t not in MSG_LEN:
             return None
         tok = m[9:23].ljust(14, b"\0")
-        ours = tok[:6] == self.cfg.tok_prefix and all(c in b"0123456789ABCDEF" for c in tok[6:])
+        number = all(c in b"0123456789ABCDEF" for c in tok[6:])
+        ours = tok[:6] == self.cfg.tok_prefix and number
+        old = tok[:4] == self.cfg.tok_prefix[:4] and number and not ours
         n = int(tok[6:], 16) if ours else 0
         if len(m) != MSG_LEN[t]:
-            return Rec(ERR, ours, n, 0)
+            return Rec(ERR, ours, n, 0, old)
         at = {"A": 24, "E": 23, "G": 23, "C": 23, "D": 23}.get(t)
         shares = struct.unpack_from(">I", m, at)[0] if at else 0
         kind = {"E": EXE, "G": EXE, "C": CXL, "D": CXL, "J": REJ, "B": BRK}.get(t, DEAD if m[64:65] == b"D" else ACC)
-        return Rec(kind, ours, n, shares)
+        return Rec(kind, ours, n, shares, old)
 
     def frame(self, f: bytes, damaged: bool = False) -> List[Rec]:
         c = self.cfg
@@ -132,7 +136,14 @@ class Session:
         if damaged or len(msgs) != count or len(recs) > self.places:
             self.bad += 1
             return []
-        self.seen = max(self.seen, num + count)
+        # The highest number that was ever named holds until everything up to there has come, or until it is refuted: by a heartbeat that says `next`, if something else has fitted as well
+        if num + count > self.seen:
+            self.seen, self.fits = num + count, False
+        else:
+            right = count == 0 and num == self.next
+            if right and self.fits:
+                self.seen = num
+            self.fits |= right or bool(new)
         if num > self.next:
             self.ahead += 1
             return []
@@ -158,11 +169,17 @@ class Ledger:
         self.open[sym] += shares
         return self.sent
 
+    def cut(self, n: int) -> None:
+        """Order n will never leave: the kill switch has taken it out of the TX FIFO.  It is not open any more, and stays in the exposure like every order that was killed."""
+        sym, _, live = self.order[n]
+        self.order[n][2] = 0
+        self.open[sym] -= live
+
     def answer(self, r: Rec) -> None:
         o = self.order.get(r.id) if r.ours else None
         if o is None:
             self.unk += 1
-            if r.ours and r.kind in (EXE, BRK, ERR):
+            if (r.ours or r.old) and r.kind in (EXE, BRK, ERR):
                 self.err = [True] * len(self.err)            # a position has changed, and nobody can say which one
             return
         sym, epoch, live = o

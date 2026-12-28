@@ -8,11 +8,15 @@
 //   * a packet that starts at `next` is used, of one that starts before it only the messages from `next` on
 //   * one that starts behind `next` is not used at all.  `gap` stays 1 until everything up to there has come.  The host has to ask for it, from `next` on: this design
 //     does not send requests
+//   * or until that number has turned out to be wrong.  A heartbeat (or the end) that says `next` means that nothing is missing.  One alone may have been late, so it counts only
+//     if since the highest number something else has fitted: a message that was used, or another such heartbeat
 //   * a damaged frame (s_tuser with s_tlast), one that ends too early, one with an impossible length, and one with more answers than there are places count as not received
 // So a message is used once, in order, or not yet.  Until the checksum has been judged the answers wait in a hold FIFO.
 //
-// What comes out is one record per message that says something about an order: {kind, ours, id, shares}.
+// What comes out is one record per message that says something about an order: {kind, ours, old, id, shares}.
 //   ours   the token is cfg_tok_prefix and 8 upper-case hex digits, as mdp_ouch_tx writes them; id is their value
+//   old    the same with the first four characters of the prefix, but not with the last two: an order of this design from before a reset.  So the host changes only the last two
+//          characters of the prefix with a reset, and another sender on the same account must not use the first four
 //   kind   ACC accepted, shares as accepted | DEAD accepted and cancelled at once | EXE shares executed ('E' and 'G') | CXL shares taken off ('C' and 'D') |
 //          REJ rejected | BRK a trade was broken, the message does not say how many shares | ERR one of these types with a wrong length
 // System events, replaced ('U'), modified ('M'), priority ('T') and cancel-pending or -reject messages ('P', 'I') are counted by their number and give no record:
@@ -38,6 +42,7 @@ module mdp_ouch_rx #(
     output logic         o_valid,
     output logic [2:0]   o_kind,
     output logic         o_ours,
+    output logic         o_old,
     output logic [31:0]  o_id,
     output logic [31:0]  o_shares,
     input  logic         o_rd,
@@ -134,7 +139,7 @@ module mdp_ouch_rx #(
     logic        r_v, fin_q, fin_ok_q;      // fin_q: the frame is over.  It comes together with the frame's last record
     logic [7:0]  r_type;
     logic [15:0] r_len;
-    logic        rec, ours;
+    logic        rec, ours, hexok, old;
     logic [2:0]  kind;
     logic [31:0] id;
     logic [7:0]  hexbad;
@@ -154,12 +159,14 @@ module mdp_ouch_rx #(
             hexbad[i]    = !((tok_q[i] >= 8'h30 && tok_q[i] <= 8'h39) || (tok_q[i] >= 8'h41 && tok_q[i] <= 8'h46));
             id[4*i +: 4] = hexval(tok_q[i]);
         end
-        ours = r_len >= 16'd23 && (tok_q[13:8] == cfg_tok_prefix) && hexbad == '0;   // a shorter one has no token, and tok_q is the one of the message before
+        hexok = r_len >= 16'd23 && hexbad == '0;             // a shorter one has no token, and tok_q is the one of the message before
+        ours  = hexok && (tok_q[13:8] == cfg_tok_prefix);
+        old   = hexok && (tok_q[13:10] == cfg_tok_prefix[47:16]) && !ours;
     end
     wire [31:0] shares = (r_type == 8'h41) ? sh_q[3:0] : sh_q[4:1];
 
     // ------------------------------------------------------------ hold FIFO
-    localparam int RW = 3 + 1 + 32 + 32;
+    localparam int RW = 3 + 1 + 1 + 32 + 32;
     logic [AW:0]  count;
     logic         lost_q;                    // a record of this frame found no place
     wire          fresh  = !ahead_q && skip_q == '0;
@@ -169,8 +176,8 @@ module mdp_ouch_rx #(
     /* verilator lint_off PINCONNECTEMPTY */
     mdp_pkt_fifo #(.W(RW), .AW(AW)) u_hold (
         .clk(clk), .rst(rst),
-        .wr_en(wr), .wr_data({kind, ours, id, shares}), .wr_commit(good), .wr_abort(fin_q && !good),
-        .rd_valid(o_valid), .rd_data({o_kind, o_ours, o_id, o_shares}), .rd_en(o_rd),
+        .wr_en(wr), .wr_data({kind, ours, old, id, shares}), .wr_commit(good), .wr_abort(fin_q && !good),
+        .rd_valid(o_valid), .rd_data({o_kind, o_ours, o_old, o_id, o_shares}), .rd_en(o_rd),
         .count(count), .ovf()
     );
     /* verilator lint_on PINCONNECTEMPTY */
@@ -182,6 +189,8 @@ module mdp_ouch_rx #(
     logic [15:0]  count_q;                   // messages in the packet
     logic         seen_v_q;
     logic [31:0]  far_q;
+    logic         some_q, right_q;           // it brought a message that was used; it is a heartbeat that says `nxt`
+    logic         agree_q;                   // one of the two has come since seen_q went up
 
     always_ff @(posedge clk) begin
         ev_pkt <= 1'b0; ev_ahead <= 1'b0; ev_bad <= 1'b0; ev_msg <= '0;
@@ -190,7 +199,7 @@ module mdp_ouch_rx #(
             bidx <= '0; ok_q <= 1'b1; eos_q <= 1'b0; s2_q <= 1'b0; ahead_q <= 1'b0; skip_q <= '0;
             gap_q <= '0; pend_q <= 1'b0; infl_q <= 1'b0; bad_q <= 1'b0; left_q <= '0; act_q <= 1'b0;
             fin_ok_q <= 1'b0; lost_q <= 1'b0; mine_q <= 1'b0; used_q <= '0;
-            nxt <= cfg_first; seen_q <= cfg_first; gap <= 1'b0;
+            nxt <= cfg_first; seen_q <= cfg_first; gap <= 1'b0; agree_q <= 1'b0;
         end else begin
             // ---- verdict on the frame that is over
             if (fin_q) begin
@@ -203,11 +212,21 @@ module mdp_ouch_rx #(
                     nxt     <= nxt + 32'(used);
                     seen_v_q <= 1'b1;
                     far_q    <= start_q + 32'(count_q);
+                    some_q   <= used != '0;
+                    right_q  <= !ahead_q && skip_q == '0 && count_q == '0;
                 end
             end else begin
                 used_q <= used; lost_q <= lost;
             end
-            if (seen_v_q && far_q > seen_q) seen_q <= far_q;
+            if (seen_v_q) begin
+                if (far_q > seen_q) begin
+                    seen_q  <= far_q;
+                    agree_q <= 1'b0;
+                end else begin
+                    if (right_q && agree_q) seen_q <= far_q;          // back to nxt
+                    if (right_q || some_q)  agree_q <= 1'b1;
+                end
+            end
             gap <= (seen_q > nxt);
             if (r_v && !ahead_q && skip_q != '0) skip_q <= skip_q - 32'd1;
 

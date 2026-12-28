@@ -19,7 +19,7 @@ class Env:
 
     async def start(self):
         d = self.dut
-        for s in (d.tx_v, d.tx_id, d.tx_sym, d.tx_ep, d.tx_qty, d.i_valid, d.i_kind, d.i_ours, d.i_id, d.i_shares):
+        for s in (d.tx_v, d.tx_id, d.tx_sym, d.tx_ep, d.tx_qty, d.i_valid, d.i_kind, d.i_ours, d.i_old, d.i_id, d.i_shares, d.cut_v, d.cut_id):
             s.value = 0
         if not self.running:
             cocotb.start_soon(Clock(d.clk, 6400, unit="ps").start())
@@ -55,6 +55,18 @@ class Env:
     def offer(self, r):
         d = self.dut
         d.i_valid.value, d.i_kind.value, d.i_ours.value, d.i_id.value, d.i_shares.value = 1, r.kind, int(r.ours), r.id, r.shares
+        d.i_old.value = int(r.old)
+
+    async def cut(self, n):
+        """Order n never leaves."""
+        self.dut.cut_v.value, self.dut.cut_id.value = 1, n
+        await RisingEdge(self.dut.clk)
+        self.dut.cut_v.value = 0
+        self.m.cut(n)
+
+    async def cut_done(self):
+        for _ in range(5):
+            await RisingEdge(self.dut.clk)
 
     async def answer(self, *r):
         """One record, and wait until it is worked off."""
@@ -125,12 +137,14 @@ async def test_too_many_shares(dut):
         e.check((kind, n))
         assert e.state()[2] == [False, True, False, False]
         assert e.rel == ([(1, 3, 100)] if kind == X.CXL else [])
-    # an execution, a broken trade or something unreadable for an order that nobody knows: any stock may be the one
+    # an execution, a broken trade or something unreadable for an order that nobody knows: any stock may be the one.  The same for an order from before a reset, whatever its number
     for kind, all_ in ((X.EXE, True), (X.BRK, True), (X.ERR, True), (X.ACC, False), (X.CXL, False), (X.REJ, False), (X.DEAD, False)):
-        await e.start()
-        await e.answer(kind, True, 5, 1)
-        e.check(kind)
-        assert e.state()[2] == [all_] * N_SYM
+        for ours, n, old in ((True, 5, False), (False, 5, True), (False, 1, True), (False, 1, False)):
+            await e.start()
+            await e.send(0, 100)
+            await e.answer(kind, ours, n, 1, old)
+            e.check(kind)
+            assert e.state() == ([0] * N_SYM, [100, 0, 0, 0], [all_ and (ours or old)] * N_SYM) and e.ev[0] == 1 and not e.rel, (kind, ours, n, old)
 
 
 @cocotb.test()
@@ -179,6 +193,41 @@ async def test_place_given_away(dut):
 
 
 @cocotb.test()
+async def test_never_left(dut):
+    """An order that the kill switch took out of the TX FIFO (audit finding 23): not open any more, nothing comes back to the exposure, no counter and no warning.  Then in every cycle around
+    a record about another order and an order that leaves: each of the three counts once."""
+    e = Env(dut)
+    await e.start()
+    for i in range(3):
+        await e.send(i, 100 * (i + 1), i)
+    await e.answer(X.EXE, True, 1, 100)
+    await e.cut(3)
+    await e.cut_done()
+    e.check()
+    assert e.state() == ([100, 0, 0, 0], [0, 200, 0, 0], [False] * 4) and e.rel == [] and e.ev == [0, 0, 0]
+    for kind in (X.CXL, X.EXE, X.REJ, X.ACC, X.BRK):
+        for a in range(0, 9):                                                # the cut, the record and the order: each in one of nine cycles
+            for b in range(0, 9):
+                await e.start()
+                for i in range(RING - 1):
+                    await e.send(i % N_SYM, 100 + i, i)
+                r, d, taken = X.Rec(kind, True, 5, 60), dut, False
+                d.i_kind.value, d.i_ours.value, d.i_id.value, d.i_shares.value = r.kind, 1, r.id, r.shares
+                d.tx_id.value, d.tx_sym.value, d.tx_ep.value, d.tx_qty.value, d.cut_id.value = RING, 2, 9, 700, 6
+                for t in range(26):
+                    d.cut_v.value, d.tx_v.value = int(t == a), int(t == b)
+                    d.i_valid.value = int(t >= 4 and not taken)
+                    await RisingEdge(d.clk)
+                    taken = taken or (t >= 4 and bool(int(d.i_rd.value)))
+                assert taken
+                e.m.answer(r); e.m.cut(6); e.m.send(2, 700, 9)
+                e.check((kind, a, b))
+                await e.answer(X.CXL, True, RING, 700)
+                assert e.rel[-1] == (2, 9, 700)
+                e.check((kind, a, b))
+
+
+@cocotb.test()
 async def test_random(dut):
     e = Env(dut)
     for seed in SEEDS:
@@ -186,15 +235,20 @@ async def test_random(dut):
         await e.start()
         kinds = set()
         for _ in range(4000):
-            if r.random() < 0.3:
-                await e.send(r.randrange(N_SYM), r.choice((1, 100, 999_999, r.randrange(1, 1000))), r.randrange(256))
+            x = r.random()
+            if x < 0.3:
+                await e.send(r.randrange(N_SYM), r.choice((1, 100, 999_999, r.randrange(1, 1000))), r.randrange(8192))
+            elif x < 0.4 and e.m.sent:
+                await e.cut(r.randrange(max(1, e.m.sent - 4), e.m.sent + 1))                    # one of the last five: more do not fit into the TX FIFO
+                await e.cut_done()
             else:
                 n = e.m.sent - r.choice((0, 0, 1, 2, 3, RING - 1, RING, RING + 1, -1, 2**r.randrange(3, 31)))
                 o = e.m.order.get(n)
                 sh = r.choice((1, o[2], o[2], o[2] // 2, o[2] + 1, r.randrange(1000))) if o else r.randrange(1000)
                 k = r.choice((X.ACC, X.EXE, X.EXE, X.CXL, X.CXL, X.REJ, X.DEAD, X.BRK, X.ERR))
                 kinds.add((k, o is not None))
-                await e.answer(k, r.random() < 0.95, n % 2**32, sh)
+                ours = r.random() < 0.95
+                await e.answer(k, ours, n % 2**32, sh, not ours and r.random() < 0.05)
             await RisingEdge(dut.clk)
             await RisingEdge(dut.clk)
             e.check((seed, _))
