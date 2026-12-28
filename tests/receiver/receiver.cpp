@@ -5,6 +5,8 @@
 //   receiver shapes <part> <parts>     every type in every lane, every length around the limits, cut after every byte, a reset in every cycle, every header bit flipped
 //   receiver seq <depth> <part> <parts>  every sequence of <depth> packets out of 17 about messages 1 to 4, without a pause
 //   receiver late <case>               the exchange says 1, a heartbeat, 2.  What arrives: 0: 2, 1, heartbeat | 1: 2, 1 | 2: 2, heartbeat | 3: 1, heartbeat, 2 | 4: as 0, then the next heartbeat | 5: as 0, then 2 again
+//   receiver truth <depth> <part> <parts> <wrong>   every sequence of <depth> packets about messages 1 to 3, with one wrong number at any place if <wrong> is 1.  `gap` against what the exchange has really sent, not against the rule
+//   receiver before <case>             a wrong number, something that speaks against it, and only then a loss and one late heartbeat: the cases are at do_before
 // The last line is RESULT with what was counted.  Exit code 1: a difference, printed.
 #include <algorithm>
 #include <cstdarg>
@@ -385,6 +387,61 @@ int do_late(int c) {
     std::printf("RESULT next=%u gap=%d records=%llu said=2\n", b.d.nxt, int(b.d.gap), (ull)b.popped);
     return 0;
 }
+
+// `gap` against the truth.  The exchange sends messages 1, 2, 3, and between them heartbeats with the right number; the line loses, repeats and delays any of them.  With `wrong` one more packet comes, once, whose number is far too high.
+// Whatever a right packet has shown to exist and is not used is missing, and `gap` has to say so.  docs/ITCH50.md allows two ways to be deceived while it is missing: two heartbeats that say `next`, or one behind FITS used packets.
+// Both are counted from the moment on in which the loss could be known.  That is as generous as it can be read: any two late heartbeats excuse the design, also if they have said different numbers.
+int do_truth(int depth, int part, int parts, bool wrong) {
+    Bench b(123); b.rule = false;
+    std::vector<Bytes> hist(1), sym; std::vector<std::string> names; std::vector<std::pair<u64, u64>> what;       // first message, number of messages
+    for (uint32_t i = 1; i <= 3; i++) hist.push_back(make('J', 24, tok("DAY-1 ", i), 0, 'L', b.rng));
+    for (auto [a, c] : std::vector<std::pair<u64, u64>>{{1, 1}, {2, 1}, {3, 1}, {1, 2}, {2, 2}, {1, 0}, {2, 0}, {3, 0}, {4, 0}}) {
+        sym.push_back(data(uint32_t(a), {hist.begin() + long(a), hist.begin() + long(a + c)})); what.push_back({a, c});
+        names.push_back(c ? "S" + std::to_string(a) + (c > 1 ? "-" + std::to_string(a + c - 1) : "") : "H" + std::to_string(a));
+    }
+    const size_t real = sym.size(); const int n = depth - wrong;
+    sym.push_back(heart(9)); names.push_back("WRONG9"); what.push_back({9, 0});
+    u64 total = wrong ? u64(depth) : 1; for (int i = 0; i < n; i++) total *= real;
+    u64 tries = 0, looks = 0, missing_at = 0, excused = 0, hidden = 0, stuck = 0, empty = 0; std::string first;
+    for (u64 s = u64(part); s < total; s += u64(parts)) {
+        std::vector<size_t> v; u64 x = s; for (int i = 0; i < n; i++, x /= real) v.push_back(x % real);
+        if (wrong) v.insert(v.begin() + long(x), real);
+        b.reset(1, "DAY-1 "); tries++;
+        u64 known = 1, late = 0, used = 0, right = 0; bool lied = false, bad = false; std::string t;      // right: heartbeats that were on time since the wrong number and since the last packet behind a gap
+        for (size_t k : v) {
+            const u64 nxt = b.d.nxt; const bool was_missing = known > nxt; const auto [a, c] = what[k];
+            b.send(sym[k]); b.quiet(SETTLE + 2); t += " " + names[k]; looks++;
+            if (k == real) { lied = true; right = 0; } else known = std::max(known, a + c);
+            if (was_missing) { late += !c && a == nxt; used += b.d.nxt != nxt; }
+            const bool missing = known > b.d.nxt;
+            if (!missing) late = used = 0;
+            if (a > nxt) right = 0; else right += !c && a == nxt && !missing;
+            missing_at += missing;
+            if (missing && !b.d.gap) { if (late >= 2 || (late && used >= FITS)) excused++; else { hidden++; if (!bad && (first.empty() || t.size() < first.size())) first = t; bad = true; } }
+            if (!missing && b.d.gap) { if (!lied) empty++; else if (right >= 2) stuck++; }
+        }
+        b.drain();
+    }
+    std::printf("%s\nRESULT tries=%llu looks=%llu missing=%llu excused=%llu hidden=%llu stuck=%llu empty=%llu\n", first.empty() ? "no loss hidden" : ("hidden:" + first).c_str(), (ull)tries, (ull)looks, (ull)missing_at, (ull)excused, (ull)hidden, (ull)stuck, (ull)empty);
+    return 0;
+}
+
+// 0: wrong number, heartbeat 1, (1 is lost), 2, a late heartbeat 1 | 1: the same without the wrong number | 2: wrong number, 1 to 16, (17 is lost), 18, a late heartbeat 17 | 3: the same without the wrong number
+// 4: as 2 with 1 to 15 | 5: as 0, then heartbeat 3 | 6: wrong number, heartbeat 1, 1, 2, heartbeat 3, nothing is lost
+int do_before(int c) {
+    Bench b(6); now = "before"; b.rule = false;
+    auto m = [&](uint32_t i) { return data(i, {make('E', 40, tok("DAY-1 ", i), 100, 'L', b.rng)}); };
+    const Bytes high = heart(1001);
+    std::vector<Bytes> v;
+    if (c == 0 || c == 5) v = {high, heart(1), m(2), heart(1)};
+    if (c == 5) v.push_back(heart(3));
+    if (c == 1) v = {heart(1), m(2), heart(1)};
+    if (c >= 2 && c <= 4) { const uint32_t n = c == 4 ? 15 : 16; if (c != 3) v.push_back(high); for (uint32_t i = 1; i <= n; i++) v.push_back(m(i)); v.push_back(m(n + 2)); v.push_back(heart(n + 1)); }
+    if (c == 6) v = {high, heart(1), m(1), m(2), heart(3)};
+    for (const Bytes& f : v) { b.send(f); b.quiet(100); }
+    std::printf("RESULT next=%u gap=%d records=%llu\n", b.d.nxt, int(b.d.gap), (ull)b.popped);
+    return 0;
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -394,6 +451,8 @@ int main(int argc, char** argv) {
     if (what == "shapes" && argc == 4) return do_shapes(num(2), num(3));
     if (what == "seq" && argc == 5) return do_seq(num(2), num(3), num(4));
     if (what == "late" && argc == 3) return do_late(num(2));
+    if (what == "truth" && argc == 6) return do_truth(num(2), num(3), num(4), num(5));
+    if (what == "before" && argc == 3) return do_before(num(2));
     std::fprintf(stderr, "see the head of receiver.cpp\n");
     return 2;
 }

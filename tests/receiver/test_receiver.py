@@ -16,6 +16,15 @@ Fixed before the first run:
     Refuted if `gap` is 1 as long as message 2 has not been used.  Controls: without the heartbeat; the heartbeat without message 1; everything in order; the next right heartbeat; message 2 once more
 Finding 26 is fixed (docs/FIXES.md, 10), so its case is a plain test now, and the reference follows the new rule in docs/ITCH50.md.  Added with the fix: `seq` runs a second time with 2 instead of 16 packets as the
 limit, because no short sequence reaches 16; the random traffic has to take gaps back in both ways; and a heartbeat behind exactly 15 and 16 used packets.
+
+Suspicion about the new rule (RTL of 1b67452), written before the first run of `truth` and `before`:
+  * `seq` compares `ox_gap` with the rule, so it cannot find a mistake in the rule.  `truth` compares it with what the exchange has really sent: a message that a right packet has shown to exist and that is not used is
+    missing, and then `ox_gap` has to be 1.  The two ways to be deceived that docs/ITCH50.md names are excused: two late heartbeats, or one behind 16 (here also 2) used packets, both counted since the loss could be known
+  * what speaks against a number (`agree_q`, `fits_q`) is forgotten only when the highest number rises.  After one packet with a wrong number that is too high (the case of finding 25) a loss below that number does not raise it.
+    So a heartbeat or 16 packets from BEFORE the loss should count against the loss, and one heartbeat that is late by one packet should hide it: the case that the fix of finding 26 is meant to exclude
+  * refuted if `hidden` is 0 in all sequences with one wrong number, and `gap` is 1 in cases 0 and 2 of `before`.  Expected without a wrong number: `hidden` 0, since every loss then raises the highest number
+  * controls: `stuck` 0 (two heartbeats on time end a wrong number: finding 25 stays fixed) and `empty` 0 (no gap without a loss or a wrong number); `missing` and `excused` above 0; and the receiver with the rule
+    from before the fix (one used packet is enough) has to show `hidden` without a wrong number, else `truth` is blind
 """
 import os
 import subprocess
@@ -68,5 +77,45 @@ def test_late_controls(case, nxt, gap, records):
 def test_late_heartbeat():
     r = run("late", 0)
     if (r["next"], r["records"]) != (2, 1):
+        raise RuntimeError(f"the case itself is wrong: {r}")
+    assert r["gap"] == 1, r
+
+
+OLD = os.path.join(HERE, "build", "receiver26")                                  # the rule of finding 26, planted again
+
+
+def truth(exe, wrong, depth=DEPTH + 1):
+    t = many([("truth", depth, p, 24, wrong) for p in range(24)], exe)
+    if t["tries"] != (9 ** (depth - 1) * depth if wrong else 9 ** depth) or not t["missing"] or t["stuck"] or t["empty"]:
+        raise RuntimeError(f"not what was expected of the controls: {t}")
+    return t
+
+
+@pytest.mark.parametrize("exe", [EXE, EXE2], ids=["16", "2"])
+def test_truth_without_a_wrong_number(exe):
+    t = truth(exe, 0)
+    assert t["hidden"] == 0 and t["excused"], t
+
+
+def test_truth_sees_finding_26():
+    assert truth(OLD, 0)["hidden"]
+
+
+@pytest.mark.parametrize("exe", [EXE, EXE2], ids=["16", "2"])
+def test_truth_with_a_wrong_number(exe):
+    t = truth(exe, 1)
+    assert t["hidden"] == 0, t
+
+
+@pytest.mark.parametrize("case, nxt, gap", [(1, 1, 1), (3, 17, 1), (4, 16, 1), (5, 1, 1), (6, 3, 0)])
+def test_before_controls(case, nxt, gap):
+    r = run("before", case)
+    assert (r["next"], r["gap"]) == (nxt, gap), r
+
+
+@pytest.mark.parametrize("case, nxt", [(0, 1), (2, 17)], ids=["a heartbeat", "16 packets"])
+def test_before(case, nxt):
+    r = run("before", case)
+    if r["next"] != nxt:
         raise RuntimeError(f"the case itself is wrong: {r}")
     assert r["gap"] == 1, r
