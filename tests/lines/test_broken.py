@@ -11,15 +11,17 @@ Fixed before the first run:
     has written down, rather than a fault of the logic
   * a clock that stops and stays away, a packet that does not end, a clock that is too fast: no harm expected.  Any harm is a finding
   * reset while line A's clock stands still: rtl/mdp_itch_top.sv says that all clocks have to run then.  What happens otherwise is reported as the weight of that sentence, not as a bug
+What came out: 18 as suspected.  19 as suspected.  A reset with a dead clock replays an old packet: added to finding 12.  Nothing else.
 """
 import os
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from test_lines import control, run
+from test_lines import bug, control, run
 
 KS = [*range(1, 128)]
+BEATS = range(32)                                                                # of the packet in which line A dies: all it has
 
 
 def harm(r):
@@ -36,8 +38,9 @@ def test_line_b_alone():
     assert harm(run("one", "number", 0, 1000, 0)) == (0, 0, 0)
 
 
+@bug(18, "one wrong number on line A takes away what line B brought intact")
 @pytest.mark.parametrize("gap", [40, 1000])
-def test_one_wrong_number_on_line_a(gap):
+def test_bug_one_wrong_number_on_line_a(gap):
     bad = [r for r in many("two", [("number", k, gap, 0) for k in KS]) if any(harm(r))]
     assert not bad, f"{len(bad)} of {len(KS)} numbers do harm; the worst: {max(bad, key=lambda r: r['missing'] + r['wrong'])}"
 
@@ -48,14 +51,25 @@ def test_controls_of_the_wrong_number(gap):
         assert harm(r) == (0, 0, 0), r
 
 
+@bug(18, "the design buys an offer although both lines have said, intact, that it is gone")
+@pytest.mark.parametrize("k, pause", [(1, 40), (1, 1000), (60, 1000), (127, 1000)])
+def test_bug_buys_what_both_lines_say_is_gone(k, pause):
+    for ok in (0, 128):
+        control(run("two", "misled", ok, pause)["orders"] == 0, "no order is due")
+    r = run("two", "misled", k, pause)
+    control(r["cnt_ovf"] == 0, r)
+    assert r["orders"] == 0
+
+
 def test_line_a_dies():
-    for r in many("two", [("clock", beat, 0) for beat in range(0, 38)]):
+    for r in many("two", [("clock", beat, 0) for beat in BEATS]):
         assert harm(r) == (0, 0, 0), r
 
 
-def test_line_a_dies_and_comes_back():
-    bad = [r for r in many("two", [("clock", beat, back) for beat in range(0, 38) for back in (1, 50, 100, 200, 400, 1000)]) if any(harm(r))]
-    assert not bad, f"{len(bad)} of 228 cases do harm: {bad[:3]}"
+@bug(19, "a packet that the MAC never ended is glued to the next one")
+def test_bug_line_a_dies_and_comes_back():
+    bad = [r for r in many("two", [("clock", beat, back) for beat in BEATS for back in (1, 50, 100, 200, 400, 1000)]) if any(harm(r))]
+    assert not bad, f"{len(bad)} of 192 cases do harm: {bad[:3]}"
 
 
 @pytest.mark.parametrize("beats", [40, 200, 3000])
@@ -63,11 +77,21 @@ def test_a_packet_without_an_end(beats):
     assert harm(run("two", "endless", beats)) == (0, 0, 0)
 
 
-@pytest.mark.parametrize("ps", [6200, 5800, 4000, 3200, 2133])
-def test_line_a_is_too_fast(ps):
-    assert harm(run("two", "fast", ps)) == (0, 0, 0)
+def test_line_a_is_too_fast():
+    """The crossing cuts its packets.  Many clocks, because each one cuts all packets at about the same byte."""
+    rs = many("two", [("fast", ps) for ps in range(2130, 6400, 40)])
+    control(sum(r["cut_a"] for r in rs) > 10000, "line A was cut")
+    for r in rs:
+        assert harm(r) == (0, 0, 0), r
 
 
 def test_reset_with_all_clocks_running():
     for r in many("two", [("reset", n, 0, first) for n in range(1, 33) for first in (1, 10**6)]):
         assert r["before"] >= r["packets"] - 1 and r["after"] == r["frm_good"] == r["frm_bad"] == 0, r
+
+
+@bug(12, "two lines: a reset while the clock of a line stands still, which the head of mdp_itch_top.sv forbids, repeats a packet from before the reset")
+def test_bug_reset_while_the_clock_of_line_a_stands_still():
+    late = many("two", [("reset", n, 1, 10**6) for n in range(1, 33)])
+    control(all(r["after"] == 0 for r in late), "a number of 128 or more is not believed from one packet")
+    assert not [r for r in many("two", [("reset", n, 1, 1) for n in range(1, 33)]) if r["after"]]

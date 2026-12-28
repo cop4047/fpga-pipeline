@@ -7,10 +7,11 @@
 //   lines silence <heartbeats>        both lines lose the last packet, then only heartbeats come
 //   lines random <seed> <packets>     both lines lose packets in bursts, some arrive damaged, with heartbeats in between and one line up to 200 cycles behind
 //   lines number <k> <gap> <heartbeat>    line B is perfect; one packet of line A, intact, says a number that is k too high.  gap: cycles between two packets.  heartbeat 1: the wrong packet has no message
-//   lines clock <beat> <back>         line B is perfect; line A's clock stops behind so many beats of a packet; back: network cycles until it runs again, with the start of a new packet, 0: never
-//   lines endless <beats>             line B is perfect; line A sends one packet that does not end for so long
+//   lines clock <beat> <back>         line B is perfect; line A's clock stops while beat number <beat> of a packet is on s_axis, so that this one and the rest never arrive (0: the last beat of the packet in front); back: network cycles until it runs again, with the start of a new packet, 0: never
+//   lines endless <beats>             line B is perfect; line A sends one packet that does not end for so long, full of messages that line B does not have; at its end the MAC finds it damaged
 //   lines fast <ps>                   line B is perfect; line A's clock has this period
 //   lines reset <packets> <0|1> <first>   packets on both lines, the first message has number <first>; then a reset, in which line A's clock stands still (1) or runs (0), and nothing is sent any more
+//   lines misled <k> <pause>          a trade: line A says one number k too high, then a pause of so many cycles, then BOTH lines delete the best offer.  Everything arrives intact on both lines
 //   lines trade <0|1>                 the packet that only A has deletes the best offer.  1: A has been out for 130 messages before
 #include <cstdio>
 #include <cstdlib>
@@ -63,7 +64,7 @@ struct Bench {
     std::deque<Item> q[2];
     size_t pos[2] = {0, 0};
     u64 cyc[2] = {0, 0}, ps = 0, edge[3] = {6400, 6399 + 700, 6401 + 3100}, clks = 0;
-    u64 period[3] = {6400, 6399, 6401};
+    u64 period[3] = {6400, LINES == 1 ? 6400 : 6399, 6401};                    // one line: its clock is the network clock
     std::vector<u64> used;                                                     // reference of every message handed over
     std::vector<Bytes> raw;                                                    // its length and its first 36 bytes
     std::vector<uint32_t> orders;                                              // price of each order sent
@@ -263,7 +264,10 @@ int broken_clock(unsigned beat, unsigned back) {                               /
         due.insert(feed.has.back().begin(), feed.has.back().end());
         t += length(f) + 40;
     }
-    while (!(b.q[0].size() == 1 && b.pos[0] == 8 * beat)) b.step();
+    while (!(b.q[0].size() == 1 && b.pos[0] == 8 * beat)) {
+        if (b.q[0].empty()) { std::fprintf(stderr, "the packet has fewer beats\n"); return 2; }
+        b.step();
+    }
     b.stop_a(); b.q[0].clear(); b.pos[0] = 0;
     if (back) {                                                                // line A goes on where line B is then: at the start of its next packet
         b.run(back);
@@ -284,7 +288,9 @@ int endless(unsigned beats) {
     for (int i = 0; i < 40; i++) {
         const Bytes* f = feed.data(5);
         if (i < 5) b.q[0].push_back({t, f, OK});
-        if (i == 5) { big = *f; big.resize(size_t(8) * beats, 0x5A); b.q[0].push_back({t, &big, DAMAGED}); }
+        if (i == 5) { std::vector<Bytes> m;
+            for (u64 r = 0; m.size() * 38 < size_t(8) * beats; r++) m.push_back(add((1ull << 30) + r, 'S', 100, "OTHER   ", BASE));
+            big = frame(feed.has.back()[0], m); b.q[0].push_back({t, &big, DAMAGED}); }
         b.q[1].push_back({t + 100, f, OK});
         due.insert(feed.has.back().begin(), feed.has.back().end());
         t += length(f) + 40;
@@ -297,7 +303,7 @@ int endless(unsigned beats) {
 int fast(unsigned ps) {
     Bench b; Feed feed; std::set<u64> due; u64 t = 0;
     b.period[1] = ps;
-    for (int i = 0; i < 200; i++) {
+    for (int i = 0; i < 300; i++) {
         const Bytes* f = feed.data(1 + unsigned(i * 7 % 30));
         b.q[0].push_back({t * 6400 / ps, f, OK}); b.q[1].push_back({t + 100, f, OK});
         due.insert(feed.has.back().begin(), feed.has.back().end());
@@ -337,6 +343,27 @@ int trade(bool out) {
     std::printf(" best_ask_at_the_exchange=40 cnt_ab_lost=%llu\n", (unsigned long long)b.d.cnt_ab_lost);
     return 0;
 }
+
+int misled(u64 k, unsigned pause) {
+    Bench b(true); Feed feed; u64 t = 0;
+    auto send = [&](const Bytes* a, const Bytes* f, unsigned gap) { b.q[0].push_back({t, a, OK}); b.q[1].push_back({t + 100, f, OK}); t += length(f) + gap; };
+    auto both = [&](const Bytes* f) { send(f, f, 40); };
+    both(feed.own({add(1u << 20, 'S', 100, "AAPL    ", BASE + 20 * TICK), add((1u << 20) + 1, 'S', 100, "AAPL    ", BASE + 40 * TICK), add((1u << 20) + 2, 'B', 1, "AAPL    ", BASE + 19 * TICK)}));
+    const u64 n = feed.next;
+    const Bytes* f = feed.data(1);
+    Bytes bad = *f;
+    for (int j = 0; j < 8; j++) bad[52 + size_t(j)] = uint8_t((n + k) >> 8 * (7 - j));
+    send(&bad, f, pause);
+    both(feed.own({gone(1u << 20)}));                                          // the offer at level 20 is gone, and both lines say so
+    for (int i = 0; i < 15; i++) both(feed.data(10));                          // past every k below 128
+    both(feed.own({add((1u << 20) + 3, 'B', 5000, "AAPL    ", BASE + 19 * TICK)}));
+    for (int i = 0; i < 3; i++) both(feed.data(1));
+    b.finish();
+    std::printf("RESULT misled k=%llu pause=%u orders=%zu", (unsigned long long)k, pause, b.orders.size());
+    for (uint32_t p : b.orders) std::printf(" level=%u", (p - BASE) / TICK);
+    std::printf(" best_ask_at_the_exchange=40 cnt_gap=%u cnt_ab_lost=%llu cnt_ovf=%u\n", b.d.cnt_gap, (unsigned long long)b.d.cnt_ab_lost, b.d.cnt_ovf);
+    return 0;
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -350,6 +377,7 @@ int main(int argc, char** argv) {
     if (what == "endless" && argc == 3) return endless(unsigned(n(2)));
     if (what == "fast" && argc == 3) return fast(unsigned(n(2)));
     if (what == "reset" && argc == 5) return reset_dead(unsigned(n(2)), n(3), n(4));
+    if (what == "misled" && argc == 4) return misled(n(2), unsigned(n(3)));
     if (what == "trade" && argc == 3) return trade(n(2));
     std::fprintf(stderr, "see the head of lines.cpp\n");
     return 2;
