@@ -30,6 +30,7 @@ fixed, so that the marker gets removed.
 | 23 | Orders that the kill switch takes out of the TX FIFO stay in `pos_open` until a reset | 4 orders of one kill in the test, and only behind a MAC that is not ready at once. No warning, and clearing the exposure does not help | `make -C tests/answers check` (xfail) |
 | 24 | A fill behind a reset, of an order from before it, is in no position | 100 shares bought, `pos_shares` 0, `pos_err` 0; only `cnt_ox_unk` moves, as for any foreign answer | `make -C tests/answers check` (xfail) |
 | 25 | One packet of the exchange with too high a number, and `ox_gap` stays 1 although nothing is missing | no answer is lost, but from then on the signal says nothing | `make -C tests/answers check` (xfail) |
+| 26 | One late heartbeat takes `ox_gap` back although an answer is missing | the case that the rule against finding 25 is meant to exclude. Until the exchange's next packet the host sees no reason to ask, and the answer, a fill for instance, is not used. Needs packets that overtake each other | `make -C tests/receiver check` (xfail) |
 
 **1. Target part.** All post-route results are for `xc7k70tfbg676-2`. In the FBG676 package a -2 Kintex-7 transceiver reaches 6.6 Gb/s; 10GBASE-R needs 10.3125 (AMD DS182 v2.16, table 56, read in a
 [mirror copy](https://yibeiic-shop.oss-cn-hangzhou.aliyuncs.com/media/store/1/file/20250403/1743664873861207.pdf)). The same table allows 10.3125 Gb/s in the FBG484 package, in which the data sheet also
@@ -295,10 +296,37 @@ The position stays 0 and `pos_err` stays 0. A fill of one of our orders that is 
 behind it are used. But the highest number ever seen is kept, so `ox_gap` stays 1 until the exchange gets there or a reset. The next right heartbeat, which says that nothing is missing, changes nothing. The port says "While ox_gap is 1 the host has to ask for a
 retransmission from here on". A host that does so asks for ever, for messages that do not exist, and a real loss no longer shows in the signal.
 
+**26. One late heartbeat.** Commit 5846ea0 (in the author's local `main`, not on GitHub when this was written) takes `ox_gap` back on a heartbeat that says `ox_next`, "if since the highest number something else has fitted: a message that was used, or another
+such heartbeat. One heartbeat alone may just be late" ([ITCH50.md](ITCH50.md) there). But a message that was used lies in front of the gap. It says nothing about what is behind it, so one late heartbeat is enough after all. The exchange sends message 1, a heartbeat
+and message 2, and nothing is lost, but message 2 is the first to arrive [simulation, receiver alone]:
+
+| Arrives | `ox_next` | `ox_gap` | |
+|---|---|---|---|
+| 2 | 1 | 1 | right: 2 is not used, 1 is missing |
+| 1 | 2 | 1 | right: 2 has to be asked for |
+| the heartbeat from between them, "next is 2" | 2 | **0** | message 2 exists, has been heard of and is not used |
+| the next heartbeat, "next is 3", or 2 once more | 2, 3 | 1, 0 | right again |
+
+- Without the heartbeat, without message 1, or with everything in order the signal is right. The same happens if message 1 is not late but was lost and came because the host asked for it.
+- The weight is low: one packet has to overtake two, or a heartbeat has to be later than an answer to a request, and the next packet of the exchange that is not a late one puts it right. How often that happens on a real line is not known. While it lasts, position and exposure lack the answer
+  and no signal says so.
+- Idea, tried only on these six cases: count only heartbeats (`if (right_q) agree_q <= 1'b1;`). Then this case is right, and a wrong number takes two right heartbeats to go away, also with traffic in between. Two late heartbeats still pass.
+
 *Smaller points*, all in [CLAIMS.md](CLAIMS.md): the limit of 213 orders (finding 10) still stands in the README; "no order leaves until it trades again" leaves out orders that are already in the queue; the sentence on the
 229 orders due leaves out 7 that nobody asked for.
 
 ## Checked without a finding
+
+- **The receiver of the exchange's answers, apart from finding 26**: every answer of an intact packet comes out once, in order, with the right kind, order number and shares, and nothing else does. `make -C tests/receiver check` [simulation, `mdp_ouch_rx.sv` of 5846ea0 alone, against a
+  receiver written for this test]. Records are compared one by one, `ox_next` in every cycle, `ox_gap` and the four counts from 6 cycles behind a packet on:
+  - 24 random runs, 124 million cycles, 1.95 million records: packets lost, late, repeated, cut, damaged, with a wrong number, count or header bit; 17,378 resets at any beat; readers of any pace, with 2,966 packets that found the hold FIFO too full. 16 longer runs with other seeds, 275 million cycles: no
+    difference either.
+  - 304,059 shapes: every type in every lane, with every length from 0 to 90 bytes and around the limits, cut after every byte, a reset in every cycle, every header bit flipped. The packet behind it is always read as if nothing had been.
+  - Every sequence of 5 packets out of 17 about messages 1 to 4, without a pause (1.4 million), and once of 6 (24.1 million, `DEPTH=6`): `ox_gap` follows the rule in ITCH50.md exactly. What is wrong in finding 26 is the rule.
+  - Would it notice a wrong design? 46 of 46 planted faults are noticed (`make -C tests/receiver faults`). At first one passed, because an impossible length never stood in the last message of a packet; now it does. One more edit changes nothing.
+  - The criteria were written down before the first run (81618cf). Corrected after it, all in the bench: two mistakes about a hold FIFO that is nearly full, which looked like faults of the design. The second one showed only in 2 of the 16 longer runs, so the regular ones are longer now.
+  - Not covered: the wiring in `mdp_itch_top.sv`, numbers beyond 2^32 - 1, other sizes of the hold FIFO. The length fields of IPv4 and UDP are not compared by the design (from reading, not simulated). Nasdaq's documents were not opened again: lengths and offsets are those of `tests/answers`. A
+    second opinion from `agy` was not to be had (quota).
 
 - **The order tracker that looks and writes in separate cycles, and the register behind the order queue**: every answer counts once and exactly as the table in the head of `mdp_order_track.sv` says, for every timing of orders, answers and
   resets. `make -C tests/track check` [formal, RTL of 0d8b971 and of 5846ea0, both only in the author's local `main` when this was written; the files here fit the newer one]:

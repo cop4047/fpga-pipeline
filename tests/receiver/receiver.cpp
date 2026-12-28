@@ -1,5 +1,5 @@
-// The receiver of the exchange's answers (rtl/mdp_ouch_rx.sv) alone, against a receiver written from Nasdaq's "O*U*C*H Version 4.2", section 3, and "UFO (UDP for Orders) Version 1.0", section 2,
-// and from what docs/ITCH50.md ("Answers of the exchange") and the port list promise.
+// The receiver of the exchange's answers (rtl/mdp_ouch_rx.sv) alone, against a receiver written from what docs/ITCH50.md ("Answers of the exchange") and the port list promise.
+// Lengths and offsets of the messages are those of ../answers/answers.cpp, which come from Nasdaq's "O*U*C*H Version 4.2", section 3, and "UFO (UDP for Orders) Version 1.0", section 2; the documents were not opened again.
 //
 //   receiver random <seed> <frames>    an exchange, a line that loses, repeats, delays, cuts, damages and renumbers, a host that asks again, resets at any cycle, readers of any pace
 //   receiver shapes <part> <parts>     every type in every lane, every length around the limits, cut after every byte, a reset in every cycle, every header bit flipped
@@ -129,6 +129,7 @@ struct Bench {
     std::mt19937_64 rng;
     Ref ref;
     u64 cycle = 0, last_end = 0, was = 1, pkt = 0, ahead = 0, bad = 0, msg = 0, popped = 0, tight = 0, full = 0, checked = 0;
+    bool rule = true;                                                            // compare `gap` with the rule of docs/ITCH50.md
     int pace = 0, wait = 0;                                                      // the reader: 0 always, n > 0 one in n cycles, -1 at random, -2 not at all
     Bytes cur; size_t before = 0; bool open = false;                             // records that waited when the frame began
     bool unsure = false; Ref::Parsed up; std::vector<Rec> ur;                    // whether there was room depends on the cycle: the design says
@@ -145,11 +146,13 @@ struct Bench {
         if (wait) { wait--; return false; }
         return true;
     }
+    void settle() { ref.take(up, ur); unsure = false; if (open) before += ur.size(); }      // the next frame may have begun already
     void look() {                                                                // in front of the edge
         const u64 since = cycle - last_end;
         pkt += d.ev_pkt; ahead += d.ev_ahead; bad += d.ev_bad; msg += d.ev_msg;
-        if (unsure && (d.ev_pkt || d.ev_bad)) { if (d.ev_pkt) ref.take(up, ur); else ref.bad++; full += d.ev_bad; unsure = false; }
+        if (unsure && (d.ev_pkt || d.ev_bad)) { if (d.ev_pkt) settle(); else { ref.bad++; full++; unsure = false; } }
         if (d.o_valid && d.o_rd) {
+            if (unsure && ref.out.empty()) settle();         // the first record comes with the verdict, a cycle in front of the event: then all of the packet has to count
             if (ref.out.empty()) die("cycle %llu: a record that nobody has sent, or before its frame is judged: kind %d id %08X", (ull)cycle, int(d.o_kind), d.o_id);
             const Rec r = ref.out.front(); ref.out.pop_front(); popped++;
             if (r.kind != d.o_kind || r.ours != bool(d.o_ours) || r.old != bool(d.o_old) || (r.has_id && r.id != d.o_id) || (r.has_shares && r.shares != d.o_shares))
@@ -159,7 +162,7 @@ struct Bench {
         if (since < SETTLE) { if (d.nxt != uint32_t(was) && d.nxt != uint32_t(ref.next)) die("cycle %llu: next is %u, neither %llu nor %llu", (ull)cycle, d.nxt, (ull)was, (ull)ref.next); return; }
         checked++;
         if (unsure) die("cycle %llu: a packet is neither used nor bad", (ull)cycle);
-        if (d.nxt != uint32_t(ref.next) || bool(d.gap) != ref.gap()) die("cycle %llu: next %u gap %d, expected %llu %d", (ull)cycle, d.nxt, int(d.gap), (ull)ref.next, ref.gap());
+        if (d.nxt != uint32_t(ref.next) || (rule && bool(d.gap) != ref.gap())) die("cycle %llu: next %u gap %d, expected %llu %d", (ull)cycle, d.nxt, int(d.gap), (ull)ref.next, ref.gap());
         if (pkt != ref.pkt || ahead != ref.ahead || bad != ref.bad || msg != ref.msg)
             die("cycle %llu: packets %llu ahead %llu bad %llu messages %llu, expected %llu %llu %llu %llu", (ull)cycle, (ull)pkt, (ull)ahead, (ull)bad, (ull)msg, (ull)ref.pkt, (ull)ref.ahead, (ull)ref.bad, (ull)ref.msg);
     }
@@ -258,7 +261,7 @@ int do_random(u64 seed, int frames) {
     std::deque<Bytes> late;
     start(1);
     for (int k = 0; k < frames; k++) {
-        if (!roll(40)) { static const int P[] = {0, 1, 3, 3, 3, 4, 20, -1, -2}; b.pace = P[roll(9)]; }
+        if (!roll(40)) { static const int P[2][9] = {{0, 1, 3, 3, 3, 4, 20, -1, -2}, {3, 12, 16, 20, 30, 40, 40, 60, -2}}; b.pace = P[seed % 3 == 0][roll(9)]; }      // every third run: the hold FIFO is nearly full most of the time
         if (b.pace == -2 && b.ref.out.size() >= PLACES && !roll(6)) b.pace = 3;
         const u64 sent = base + hist.size();
         Bytes f; bool damaged = false;
@@ -321,6 +324,9 @@ int do_shapes(int part, int parts) {
             now = std::string("shape ") + t + " of " + std::to_string(l) + " bytes behind " + std::to_string(lead) + ", then " + u;
             fresh(); b.send(data(1, {first, make(t, l, tok("DAY-1 ", 0x89ABCDEF), 0x01020304, st, b.rng), make(u, LEN.count(u) ? LEN.at(u) : 10, tok("DAY-1 ", 0x76543210), 0xA0B0C0D0, 'L', b.rng)}));
             good(); b.drain(); tries++;
+            if (u != types[0]) continue;
+            now += ", which is left out"; const Bytes alone = make(t, l, tok("DAY-1 ", 0x89ABCDEF), 0x01020304, st, b.rng);      // the same as the last message of its packet, and as the only one
+            fresh(); b.send(data(1, {first, alone})); good(); b.drain(); fresh(); b.send(data(1, {alone})); good(); b.drain(); tries += 2;
         }
         for (char u : types) {
             const Bytes whole = data(1, {first, make(t, LEN.count(t) ? LEN.at(t) : 10, tok("DAY-1 ", 0x89ABCDEF), 0x01020304, 'L', b.rng), make(u, LEN.count(u) ? LEN.at(u) : 10, tok("DAY-1 ", 0x76543210), 9, 'L', b.rng)});
@@ -369,7 +375,7 @@ int do_seq(int depth, int part, int parts) {
 
 int do_late(int c) {
     Bench b(5);
-    now = "late";
+    now = "late"; b.rule = false;                                                // what `gap` should be is for the test to say, not for the rule in question
     const Bytes one = data(1, {make('A', 66, tok("DAY-1 ", 1), 100, 'L', b.rng)}), two = data(2, {make('E', 40, tok("DAY-1 ", 1), 100, 'L', b.rng)});
     const std::vector<std::vector<Bytes>> what = {{two, one, heart(2)}, {two, one}, {two, heart(2)}, {one, heart(2), two}, {two, one, heart(2), heart(3)}, {two, one, heart(2), two}};
     for (const Bytes& f : what.at(size_t(c))) { b.send(f); b.quiet(100); }

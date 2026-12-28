@@ -1,14 +1,16 @@
 """The receiver of the exchange's answers (rtl/mdp_ouch_rx.sv, commit 5846ea0), which docs/AUDIT.md lists as not covered.
 
 Fixed before the first run:
-  * the reference (receiver.cpp, `Ref`) is written from Nasdaq's OUCH 4.2 and UFO 1.0 documents, docs/ITCH50.md and the comments at the ports.  Any difference is a finding: a record that is wrong, missing,
+  * the reference (receiver.cpp, `Ref`) is written from docs/ITCH50.md and the comments at the ports, with the offsets of ../answers, which come from Nasdaq's OUCH 4.2 and UFO 1.0 documents.  Any difference is a finding: a record that is wrong, missing,
     there twice or before its frame has been judged; `nxt` in any cycle; `gap` and the four events from 6 cycles behind the end of a frame on
   * whether a packet finds room for its records is left to the design only while that depends on the cycle: it has to be used if everything fits with what waited when it began, and it has to
     count as not received if it does not fit with what waits when it ends
   * `random`: the traffic counts only if every kind of packet comes up at least 100 times, the hold FIFO too full among them
-  * `shapes`: every type, in every lane, with every length from 0 to 90 bytes and around the limits, in front of every type; cut after every byte, damaged or not; a reset of one cycle in every
+  * `shapes`: every type, in every lane, with every length from 0 to 90 bytes and around the limits, in front of every type (and, added after the first runs because a planted fault passed, as the last message and as the only one); cut after every byte, damaged or not; a reset of one cycle in every
     cycle; every bit of the header flipped.  The packet behind it has to be read as if nothing had been
   * `seq`: every sequence of 5 packets out of 17 (every run of messages 1 to 4, heartbeats, ends), without a pause: records, `nxt` and `gap` by the rule in ITCH50.md
+  * corrected after the first run, all in the bench: the first record of a packet comes a cycle in front of its event, which the comparison took for a mistake while it left it to the design whether there was
+    room; for the packet right behind such a one it counted too few waiting records; and the hold FIFO was too rarely nearly full, so every third run has a slow reader and is four times as long
   * suspicion 26: the rule that takes `ox_gap` back asks for "something else that has fitted", because "one heartbeat alone may just be late".  A message that was used counts as that, but it lies in front of the
     gap and says nothing about what is behind it.  The exchange sends message 1, a heartbeat, message 2; nothing is lost, but message 2 arrives first.  It is not used.  Then 1 and the late heartbeat arrive.
     Refuted if `gap` is 1 as long as message 2 has not been used.  Controls: without the heartbeat; the heartbeat without message 1; everything in order; the next right heartbeat; message 2 once more
@@ -34,7 +36,7 @@ def run(*args):
 
 
 def many(cases):
-    with ThreadPoolExecutor(int(os.environ.get("J", "12"))) as pool:
+    with ThreadPoolExecutor(int(os.environ.get("J", "16"))) as pool:
         rs = list(pool.map(lambda c: run(*c), cases))
     total = {k: sum(r.get(k, 0) for r in rs) for k in sorted(set().union(*rs))}
     print(cases[0][0], total)
@@ -42,7 +44,7 @@ def many(cases):
 
 
 def test_random():
-    total = many([("random", s, FRAMES) for s in SEEDS])
+    total = many([("random", s, FRAMES * (4 if s % 3 == 0 else 1)) for s in SEEDS])
     assert len(total) == 19 and all(v >= 100 for v in total.values()), total
 
 
