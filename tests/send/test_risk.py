@@ -12,6 +12,8 @@ Fixed before the first run:
     may be missed with one clock, at 3.0 and at 5.0 ns, nor at any period if the pulse lasts 2 cycles; and without a clear the order has to be refused
   * the kill switch: ITCH50.md asks for "at least about 20 network clocks" with two clocks, whatever the core clock.  An order decided before the end of the kill that begins later than one cycle
     behind the edge that registers it is a finding if the pulse has 20 cycles or more.  With fewer it only measures what the sentence is worth
+What came out: 21 as suspected, 63 and 106 of 300.  Nothing else.  Corrected after the first run: with one clock no order ever waits in the test of the kill, so none can be discarded there.
+test_bug_* are strict xfails, open findings of docs/AUDIT.md: green while the bug is there, red once it is fixed.
 """
 import pytest
 
@@ -57,5 +59,6 @@ def test_bug_a_short_clear_is_missed(core):
 @pytest.mark.parametrize("build, core", CASES)
 def test_kill_of_20_cycles(build, core):
     r = run(build, "kill", core, 20, 900)
-    control(r["orders"] > 100 and r["before"] > 100 and r["cnt_kill"] > 10, r)     # some leave before the kill, some are discarded by it
+    control(r["orders"] > 100 and r["before"] > 100 and r["cnt_rej"] > 100, r)      # some leave before the kill, some are refused
+    control((r["cnt_kill"] > 100) == (build == "two"), r)                           # and with two clocks it meets some on their way.  With one clock none waits: test_limits has those
     assert r["late"] == 0, r

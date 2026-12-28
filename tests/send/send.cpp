@@ -336,9 +336,10 @@ int do_random(u64 seed, int packets, bool limits = false) {
     if (b.d.cnt_ord != orders || b.d.cnt_rej != refused || b.d.cnt_ovf != lost || b.d.cnt_kill != dead || b.d.lat_cnt != frames || orders != frames + dead + lost || b.d.cnt_drop)
         die("counters: ord %u of %llu, rej %u of %llu, ovf %u of %llu, kill %u of %llu, lat %u of %llu, drop %u", b.d.cnt_ord, (unsigned long long)orders, b.d.cnt_rej, (unsigned long long)refused, b.d.cnt_ovf,
             (unsigned long long)lost, b.d.cnt_kill, (unsigned long long)dead, b.d.lat_cnt, (unsigned long long)frames, b.d.cnt_drop);
-    std::printf("RESULT messages=%llu orders=%llu frames=%llu discarded=%llu lost=%llu refused=%llu by_kill=%llu held=%llu halted=%llu full=%llu clears=%llu over=%llu either=%llu sure=%llu\n", (unsigned long long)(number - 1), (unsigned long long)orders,
-                (unsigned long long)frames, (unsigned long long)dead, (unsigned long long)lost, (unsigned long long)refused, (unsigned long long)by_kill, (unsigned long long)held, (unsigned long long)halted, (unsigned long long)full,
-                (unsigned long long)clears, (unsigned long long)over, (unsigned long long)either, (unsigned long long)sure);
+    std::printf("RESULT messages=%llu orders=%llu frames=%llu discarded=%llu lost=%llu refused=%llu by_kill=%llu held=%llu halted=%llu full=%llu", (unsigned long long)(number - 1), (unsigned long long)orders,
+                (unsigned long long)frames, (unsigned long long)dead, (unsigned long long)lost, (unsigned long long)refused, (unsigned long long)by_kill, (unsigned long long)held, (unsigned long long)halted, (unsigned long long)full);
+    if (limits) std::printf(" clears=%llu over=%llu either=%llu sure=%llu", (unsigned long long)clears, (unsigned long long)over, (unsigned long long)either, (unsigned long long)sure);
+    std::printf("\n");
     return 0;
 }
 

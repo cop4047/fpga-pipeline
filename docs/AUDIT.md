@@ -25,6 +25,7 @@ fixed, so that the marker gets removed.
 | 18 | Two receive lines: one intact packet of line A whose number is 1 to 127 too high takes away what line B brought intact | up to 127 messages missing and the wrong packet used in their place; the design can buy an offer that both lines have said is gone. Line B alone would have lost nothing. With short pauses `cnt_gap` and `cnt_ab_lost` stay 0 | `make -C tests/lines check` (xfail) |
 | 19 | Two receive lines: a packet that the MAC of a line never ends is glued to the next one of that line, and the two pass as one good packet | needs a MAC that stops in the middle of a packet and says nothing, which the documents do not forbid. Up to 2 messages missing, others repeated or altered, and `cnt_gap` and `cnt_ab_lost` stay 0 | `make -C tests/lines check` (xfail) |
 | 20 | A reset while an order is on its way cuts its frame, and the first order after the reset is lost or glued to it | the design counts that order as sent. Not if the send side of the MAC is reset as well, which no document asks for | `make -C tests/send check` (xfail) |
+| 21 | Two clocks: a core clock slower than the network clock misses short pulses on `risk_exp_clr` | the exposure is not cleared and the stock stays refused, which is the safe side. One network cycle is too short at 8 or 10 ns, two are enough. Not at 5.0 ns or faster, nor with one clock | `make -C tests/send check` (xfail) |
 
 **1. Target part.** All post-route results are for `xc7k70tfbg676-2`. In the FBG676 package a -2 Kintex-7 transceiver reaches 6.6 Gb/s; 10GBASE-R needs 10.3125 (AMD DS182 v2.16, table 56, read in a
 [mirror copy](https://yibeiic-shop.oss-cn-hangzhou.aliyuncs.com/media/store/1/file/20250403/1743664873861207.pdf)). The same table allows 10.3125 Gb/s in the FBG484 package, in which the data sheet also
@@ -231,10 +232,36 @@ after 1 to 11 of its 12 beats, then two more orders are due under a new token pr
   [PTP_CDC.md](PTP_CDC.md) says anything about it. ITCH50.md says that nothing is ever aborted.
 - Ideas, not tried: one sentence that the send side of the MAC has to be reset together with the design, which is enough in this test; or an output stage that ends an open frame as damaged before the reset takes effect.
 
+**21. A clear that is never seen.** [ITCH50.md](ITCH50.md) says that the exposure of a stock is "cleared by a rising edge on `risk_exp_clr[symbol]`". With two clocks the bit goes through one register of the network clock and two flops of the
+core clock, and nothing holds it until it has arrived. In the test stock 0 has used up its limit, the clear is high for one or two network cycles of 6.4 ns, and then an order is due, 300 times each [simulation, RTL of de150da, one receive line]:
+
+| Core clock | Refused although cleared, pulse of 1 cycle | Pulse of 2 cycles | 1 - 6.4 ns / period |
+|---|---|---|---|
+| 2.999 and 5.000 ns, and one clock | 0 | 0 | |
+| 7.997 ns | **63** of 300 | 0 | 20 % |
+| 9.973 ns | **106** of 300 | 0 | 36 % |
+
+- Nothing repeats the clear, so the stock stays refused until the next pulse that arrives. `cnt_rej` goes up with every order refused, but no output shows the exposure or that a clear has arrived.
+- It errs on the safe side: no order above the limit left in any run. A core clock of 4.0 ns, the one that was built ([PTP_CDC.md](PTP_CDC.md)), lies between two that miss none. ITCH50.md allows a slower core clock and names no shortest pulse; for `risk_kill` it does, about 20 cycles.
+- The same must hold for two clears of a stock with only one low cycle between them (from reading, not simulated).
+- Why no test had shown it: `tb_itch/test_pipeline.py` drains the design and holds the clear for more than 1,000 cycles.
+- Ideas, not tried: one sentence that asks for a pulse, and a pause, longer than a core cycle; or a toggle instead of the level, so that every rising edge arrives however short it is.
+
 *Smaller points*, all in [CLAIMS.md](CLAIMS.md): the limit of 213 orders (finding 10) still stands in the README; "no order leaves until it trades again" leaves out orders that are already in the queue; the sentence on the
 229 orders due leaves out 7 that nobody asked for.
 
 ## Checked without a finding
+
+- **The limit on the exposure and the kill switch while orders are on their way, apart from finding 21**: no order above the limit, none refused that fits, and no clear that acts on another stock. `make -C tests/send check`
+  [simulation, RTL of de150da, one receive line]:
+  - 60 random runs, with one clock and with core clocks of 2.999, 5.000, 7.997 and 9.973 ns: 2.3 million messages, 147,283 orders decided, 277,786 refused with the exposure among the reasons, 226,259 clears. The limit is 1 to 6 orders, a clear comes at any moment, also for several
+    stocks at once. The reference counts by ITCH50.md: every order decided, also one that is lost or discarded later. The rules for the queue, the TX FIFO and the kill switch hold at all these clocks as well.
+  - With two clocks no document says when a clear takes effect, so for up to 8 core cycles behind it both answers pass. That was so for less than 1 % of the decisions. The clears there last at least 2 cycles.
+  - The kill switch: with the 20 cycles that ITCH50.md asks for, no order decided before its end began behind its start, 900 tries at each clock. For a single order that waits for nothing 8 cycles are enough at all four core clocks and 6 are not at
+    8 and 10 ns (`build/two/send kill <ps> <cycles> 900`), so the 20 have a reserve.
+  - Would it notice a wrong design? 12 of 12 faults planted in the exposure, its clear and its limit are noticed (`make -C tests/send faults`, one clock), and the 19 from before still are.
+  - The criteria were written down before the first run (a7f1d20). Corrected after it: a control that expected discarded orders where, with one clock, none ever waits.
+  - Not covered: metastability (the flops of this simulation are ideal), two receive lines, the size of the order other than 100 shares, limits that change during the traffic, the values of the latencies. A second opinion from `agy` was not to be had (quota).
 
 - **The way of an order to the MAC, apart from finding 20**: every order that is decided leaves whole, in order and once, or is counted. `make -C tests/send check` [simulation, RTL of de150da, one receive line]:
   - 48 random runs, half of them with two clocks (6.4 and 5.0 ns): 1.8 million messages, 306,259 orders. 227,385 left, 41,463 were discarded by the kill switch and 37,411 lost, one clock: only with a full queue; two clocks: with 120 or more of its 128 places taken as the reading side sees it.
@@ -244,7 +271,7 @@ after 1 to 11 of its 12 beats, then two more orders are due under a new token pr
     a check for it stayed silent in the 8 runs, and a looser one did not.
   - The criteria were written down before the first run (df223b9). Corrected after it: the traffic, which at first never filled the queue, limits that were the same for all stocks, and an order that with two clocks the test itself counted as discarded
     although it had been lost.
-  - Not covered: the microprice condition, limits that change during the traffic, a kill of less than 20 cycles with two clocks (ITCH50.md asks for 20), core clocks other than 5.0 ns, the values of the latencies, a reset in the random traffic. A second opinion from `agy` was not to be had
+  - Not covered: the microprice condition, limits that change during the traffic, a kill of less than 20 cycles with two clocks (ITCH50.md asks for 20), the values of the latencies, a reset in the random traffic. A second opinion from `agy` was not to be had
     (quota).
 
 - **Two receive lines, apart from findings 16 to 19**: nothing lost, repeated or out of order. `make -C tests/lines check` compares what the book is handed with a plain set: every message that came intact on at least one

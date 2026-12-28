@@ -1,6 +1,7 @@
-# The way of an order out of the design, and a reset while one is on its way: docs/AUDIT.md, finding 20.  Simulation only: Verilator 5, g++, python3 with pytest, git; once the network (../moonshot/fetch_mac.sh).
+# The way of an order out of the design, and a reset while one is on its way: docs/AUDIT.md, finding 20.  The live risk controls: finding 21.  Simulation only: Verilator 5, g++, python3 with pytest, git; once the network (../moonshot/fetch_mac.sh).
 #   make check      random orders, MAC, kill switch, halts and guard with one and two clocks; a reset at every beat of an order.  Open bugs are strict xfails: green while they are there, red once they are fixed
-#   make faults     19 faults planted in that path, one at a time: does the random traffic notice them?
+#                   the limit on the exposure with clears in the middle of traffic, and the kill switch, at core clocks from 3 to 10 ns
+#   make faults     31 faults planted in that path and in the limit on the exposure, one at a time: does the random traffic notice them?
 #   J=<number>      simulations at the same time (4)
 # The RTL is that of this tree if it has the TX FIFO, else that of commit REV from the history (a git worktree made on Windows has to be cloned for that in WSL).
 # Generated files go to build/ and out/ (ignored by git).
@@ -16,7 +17,7 @@ two  := 1
 .PHONY: check build faults clean
 
 check: build
-	$(PY) -m pytest -q -s -rxX -p no:cacheprovider test_send.py
+	$(PY) -m pytest -q -s -rxX -p no:cacheprovider test_send.py test_risk.py
 
 build: build/one/send build/two/send
 

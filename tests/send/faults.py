@@ -1,4 +1,4 @@
-"""Faults planted in the way of an order to the MAC, in the limits per stock and in the guard, one at a time: does the random traffic of send.cpp notice them?   make faults
+"""Faults planted in the way of an order to the MAC, in the limits per stock, in the guard and in the limit on the exposure, one at a time: does the random traffic of send.cpp notice them?   make faults
 One clock.  The assertions of the RTL are compiled out: the comparison has to notice by itself."""
 import os
 import shutil
@@ -39,8 +39,26 @@ SAME = [
     ("a frame taken out while it arrives is not counted", FIFO, "any && dump_q && last;", "any && dump_q && last && !empty;"),
     ("stop if a frame is taken out while it arrives at an empty FIFO", FIFO, "    wire between =", "    always_ff @(posedge clk) if (!rst && dump_q && empty && s_tvalid) $fatal(1, \"it happens\");\n    wire between ="),
 ]
+CLR, EXP = "exp_clr[i] && !exp_clr_q[i]", "$signed({2'b00, base}) + $signed({2'b00, inc}) <= exp_room"
+RISK = [                                                                         # with the traffic `limits`
+    ("none, with a limit on the exposure", BOOK, "", ""),
+    ("a clear is ignored", BOOK, CLR, "1'b0"),
+    ("a clear acts at the falling edge", BOOK, CLR, "!exp_clr[i] && exp_clr_q[i]"),
+    ("a clear acts as long as it is high", BOOK, CLR, "exp_clr[i]"),
+    ("a clear of one stock clears all", BOOK, CLR, "|exp_clr && !(|exp_clr_q)"),
+    ("a clear forgets the order that leaves in the same cycle", BOOK, "else     exposure[i] <= base + inc;", "else     exposure[i] <= clr ? 32'd0 : base + inc;"),
+    ("a clear reaches the limit one cycle late", BOOK, EXP, EXP.replace("base", "exposure[i]")),
+    ("the order just sent is not in the limit yet", BOOK, EXP, "$signed({2'b00, base}) <= exp_room"),
+    ("the limit itself may not be reached", BOOK, EXP, EXP.replace("<=", "<")),
+    ("one order too many", BOOK, "$signed({2'b00, cfg_max_exp}) - $signed({2'b00, cfg_qty})", "$signed({2'b00, cfg_max_exp})"),
+    ("refused orders count", BOOK, "sent = ord_valid && ord_sym", "sent = (ord_valid || rej_valid) && ord_sym"),
+    ("the limit of the stock in front", BOOK, "!exp_ok[w_sym]", "!exp_ok[ord_sym[SYM_W-1:0]]"),
+    ("a clear stays high for ever", TOP, "clr_n  <= risk_exp_clr;", "clr_n  <= clr_n | risk_exp_clr;"),
+]
 N = len(FAULTS)
 FAULTS += SAME
+R = len(FAULTS)
+FAULTS += RISK
 
 
 def one(k):
@@ -62,7 +80,7 @@ def one(k):
         return name, None, b.stderr[-600:]
     seen, why = [], ""
     for seed in range(1, 9):
-        r = subprocess.run([os.path.join(d, "send"), "random", str(seed), "1500"], capture_output=True, text=True, timeout=900)
+        r = subprocess.run([os.path.join(d, "send"), *(["random", str(seed), "1500"] if k < R else ["limits", str(seed), "1500", "6400"])], capture_output=True, text=True, timeout=900)
         if r.returncode:
             seen.append(seed)
             why = why or (r.stdout.strip() or r.stderr.strip())[:160]
@@ -73,7 +91,7 @@ with ThreadPoolExecutor(int(os.environ.get("J", "4"))) as pool:
     bad = 0
     todo = [k for k in range(len(FAULTS)) if all(x in FAULTS[k][0] for x in sys.argv[1:])]        # python3 faults.py <words>: only the lines with them
     for k, (name, seen, why) in zip(todo, pool.map(one, todo)):
-        ok = seen is not None and bool(seen) == (0 < k < N)
+        ok = seen is not None and bool(seen) == (0 < k < N or k > R)
         bad += not ok
         print(f"{'ok  ' if ok else 'FAIL'} {name}: {why if seen is None else f'{len(seen)} of 8 runs; {why}' if seen else 'nothing noticed' + (', as expected' if ok else '')}", flush=True)
 sys.exit(bad > 0)
