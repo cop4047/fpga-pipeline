@@ -411,8 +411,8 @@ gate, a fill moves them to the position and gives nothing back. With 0 the gate 
 | | 32 replays of Nasdaq windows and 60 synthetic sets; two lossy lines 1 us apart | 92 of 92 bit-exact in RTL and C++; 5 of 5. At 10 us 0 of 2: **still missed**, as in section 8 |
 | The tests would not notice a mistake | 828 planted faults, all suites | 824 caught, 4 change nothing, none survived |
 | The clock crossing | `report_cdc` on the routed two-clock build | **it found a mistake in the first version of these fixes** (run 44, CDC-1 Critical): the check for the last epoch read the word of the crossing FIFO in front of a flop without an enable. No simulation can show that. The check now stands behind the flops; run 46 is clean |
-| | The proofs of the book rested on the old release input | `make -C formal check` on the new book | all proved, at the smallest size. The proofs at the size that is built (`make built`, over an hour) were not repeated |
-| The random traffic would not notice a mistake in the way back | 28 faults planted against it, and two runs without a fault (`make -C tests/answers faults`) | as expected in all 30 | |
+| The proofs of the book rested on the old release input | `make -C formal check` on the new book | all proved, at the smallest size. The proofs at the size that is built (`make built`, over an hour) were not repeated |
+| The random traffic would not notice a mistake in the way back | 28 faults planted against it, and two runs without a fault (`make -C tests/answers faults`) | as expected in all 30 |
 | The audit's other suites (`lines`, `send`, `mold`, `random`, `shared`, `reset`, `l2`) | run again on this RTL | no difference and no new failure. Their strict xfails for the findings that are still open (10 to 12 and 16 to 21) fail as before |
 
 The evidence was made honest as well: `make evidence` now stops if `docs/regression.txt` is of another RTL than the one in `rtl/`. That was the open half of audit finding 13.
@@ -438,5 +438,64 @@ What limits: with one clock from 200 MHz on, and with two clocks, the choice bet
 - From the 8,191st clear of a stock on its cancels give nothing back until a reset. No output says so.
 - Orders that the kill switch or a full queue takes out stay in the exposure until the host clears it.
 - Positions start at 0 with every reset. `pos_err` says that a position is wrong, not by how much, and it stops no order.
-- A stale heartbeat that says exactly `ox_next` can take back a real gap, if something was used since. It would have to be older than the messages that are missing. The next packet of the exchange raises the gap again.
+- A stale heartbeat that says exactly `ox_next` can take back a real gap, if something was used since. The audit took this up as finding 26: section 10.
 - The exchange in the tests is written from Nasdaq's documents by the same project. No real session was recorded.
+
+## 10. A late heartbeat does not hide a gap, and a reset does not lose fills (audit findings 26 and 27, 2026-12-28)
+
+**The bugs.** The host acts on two signals of section 9, and each could say that all is well when it was not.
+
+- 26: `ox_gap` went back to 0 on one heartbeat that said `ox_next`, if a message had been used since the gap opened. That message lies in front of the gap and proves nothing. A late heartbeat from between it and the missing one was enough, and the host saw no reason to ask.
+- 27: `ox_next` went up when a packet's checksum had been judged. Its answers were booked behind that, three cycles each. A reset in between threw them away, and the host, which goes on from `ox_next`, never asked for them: up to 34 fills, 3,400 shares in the audit's test, in no position and without a warning.
+
+Both are in this project's own rules, not only in the RTL. The model had the first one too, and `test_wrong_number` asserted it. That assertion was changed: it now asks for the gap to stay where it used to ask for it to go.
+
+**The fix.**
+
+| Finding | Now | Cost | What was turned down |
+|---|---|---|---|
+| 26 | the heartbeat needs a second one that says the same, or 16 packets with used messages since the gap opened (`FITS` in `rtl/mdp_ouch_rx.sv`) | 4 flops. A wrong number is taken back later: at the second heartbeat, or at the first one behind 16 packets | only heartbeats count (the audit's idea): while messages flow there may be none for long, so a wrong number would keep `ox_gap` up. A timer: the first rule here that depends on the clock rate |
+| 27 | `ox_next` follows the receiver's number when no answer waits and the tracker is free, so all in front of it is booked | 32 flops, no logic on the way of an order. `ox_next` is up to 102 cycles (0.65 us) later for a full packet | to book faster: the tracker's RAM needs its three cycles. To remember a cut packet across the reset: state that a reset does not clear. To ask the host to wait 300 cycles, the audit's way round it: a rule that nobody notices being broken |
+
+If the reset comes while a packet is being booked, the host gets the whole packet again and its fills set `pos_err`, also those that it has already read in `pos_shares`. Too many warnings, no fill lost.
+
+### Targets
+
+1. The audit's cases for both findings turn from failing as expected to passing. 2. In random traffic with resets every share bought is in a noted position or reported, without a remainder. 3. No cycle more on any path of an order, no block RAM more. 4. Every planted fault in the new logic is caught.
+5. 156.25 MHz is still met with one clock.
+
+### Results
+
+| Target | Result |
+|---|---|
+| 1. The audit's cases pass | **met** [sim]: the late heartbeat (`tests/receiver`), and a reset in each of 161 cycles behind a packet with 1, 8 and 34 fills, in all four builds (`tests/restart`). The markers were removed, the cases themselves not touched. New in cocotb: `test_late_heartbeat`, `test_reset_behind_a_packet` |
+| 2. No share without a trace | **met** [sim]: 48 random runs in four builds, 1,695 resets: 26,964,787 shares bought = 21,494,737 in a position + 5,470,050 reported behind a reset. Before, 9,048 were in neither. In 80 resets the packet was being booked; its fills came again and were reported |
+| 3. No cycle, no block RAM more | **met** [sim; post-route]: 4 cycles = 25.6 ns as before; 45 RAMB36 + 1 RAMB18 as before |
+| 4. Every planted fault is caught | **met** [sim], but not at once: 2 of the 12 new ones survived the first tests (repeats that count towards the 16 packets, and `ox_next` during a reset). The tests were extended; now 838 faults in all suites, 833 caught, 5 change nothing, none survived. Of the audit's benches: all 53 cases for the receiver, 26 for the resets and 30 for the answers come out as expected |
+| 5. 156.25 MHz with one clock | **met** [post-route, `syn/runs/49-gap-and-reset`]: +0.278 ns, 0 of 52,445 endpoints failing |
+
+The tests became stricter with the fix. The restart bench allowed 66 answers in front of `ox_next` that were not booked, now none; an answer has to count in the exposure 40 cycles behind `ox_next`, before 300. The bench for the receiver runs a second time with `FITS` = 2, because no short sequence reaches 16.
+Random resets hit a packet that was being booked only a few times, so a third of the busy ones is now aimed at that time.
+
+Everything else was run again on this RTL: the 20 cocotb suites, ITCH-lite, replay tools and lint pass, 92 of 92 replays are bit-exact in RTL and C++, 5 of 5 on two lossy lines 1 us apart, 0 of 2 at 10 us (**still missed**, section 8). The proofs of the book, the tracker and the exposure gate hold,
+and the audit's other suites show no new failure ([regression.txt](regression.txt)). `agy` read the RTL and the model for three questions (can `ox_next` be in front of what is booked, can one heartbeat hide a gap, do RTL and model agree) and found no mistake.
+
+### What it costs
+
+One clock [post-route, run 49 against run 47]: 20,257 LUTs against 20,256, 13,191 flip-flops against 13,155. The 36 flip-flops are the 32 of `ox_next` and the 4 that count to 16.
+
+| Build, default flow [post-route] | Run | Result | Before (section 9) |
+|---|---|---|---|
+| One clock, 156.25 MHz | 49 | +0.278 ns | +0.454 |
+| The same netlist at 200 / 222 / 250 MHz | 49 | +0.077 / -0.325 (**missed**) / -0.763 (**missed**) ns | +0.012 / -0.261 / -0.867 |
+| Two clocks, 156.25 / 250 MHz | 50 | +0.243 / -1.056 (**missed**) ns | +0.096 / -1.049 |
+| Two receive lines, 156.25 MHz | 51 | -0.863 ns (**missed**, 392 of 85,253 endpoints) | -0.328 (missed) |
+
+**Two receive lines miss 156.25 MHz, and by more than before.** The path is the one of runs 42 and 48, from the number of a message in a line's framer through the arbiter into that line's hold FIFO, and 88 % of it is routing. The fix does not touch it. Five builds of nearly the same two-line design gave +0.017, -0.055, +0.098, -0.328 and -0.863 ns. Another placement may meet it, as run 45 did, but that is no margin. A register in the comparison of the numbers should help and would cost a cycle with `AB=1` [estimate, not tried]. It has to be done before `AB=1` can be counted on.
+With one clock from 200 MHz on, and with two clocks, the limit is the choice between the four places of the order table, as since fix 3.
+
+### Limits
+
+- Two late heartbeats that both say `ox_next`, or one that is 16 used packets late, still hide a gap until the exchange's next packet that is not late.
+- `ox_next` waits for the queue of answers to run empty. The shortest answer that is booked takes 3.25 cycles on the wire against 3 in the tracker, so the queue does run empty, but in a full stream `ox_next` moves in larger steps than packets.
+- Finding 28 of the audit, which came in with the same merge, is open: with two clocks the second read of a replace opens the port of the order table while the word in front of it may move. No wrong result is shown, but the reason given for a waiver is wrong. It needs a check in the routed netlist and is a step of its own.

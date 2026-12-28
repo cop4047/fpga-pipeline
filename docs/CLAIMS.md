@@ -1,6 +1,6 @@
 # Where each claim of the README comes from
 
-Audit item A6, 2026-12-27, for the README of commit 80d38c0. Rows 16, 26, 36, 38, 39, 41, 44 and 49 to 52 were brought up to date on 2026-12-28, together with the RTL of [FIXES.md](FIXES.md), 9, by its author and not by the audit.
+Audit item A6, 2026-12-27, for the README of commit 80d38c0. Rows 16, 26, 36, 38, 39, 41, 44 and 49 to 52 were brought up to date on 2026-12-28, together with the RTL of [FIXES.md](FIXES.md), 9 and 10, by its author and not by the audit.
 One row per claim, in the order of the README; rows 50 to 52 came later. The tables between the `evidence` markers are not repeated here: `make evidence-check` compares them with
 their logs, and the regression log with the RTL (since 2026-12-28; finding 13 of the [audit](AUDIT.md) says what it did not see before).
 
@@ -35,7 +35,7 @@ A row can be right and still say more than its evidence. Then the evidence colum
 | 13 | «two extraction units take turns, each rotates the beat once» | `rtl/mdp_itch_frame.sv`; `test_fixed_latency_all_lanes` | code |
 | 14 | «its messages wait for the MAC's verdict; a damaged packet changes nothing but a counter» | `test_damaged_frames`, `test_damaged_trigger` | test |
 | 15 | «results forwarded over 1, 2 and 3 messages; nothing stalls, one message per cycle» | `formal/book_orders.sv`, `formal/book_rows.sv`; `test_hazards_random`, `test_throughput`. A replace takes 2 cycles, as the table below says | test |
-| 16 | «cross-multiplied and compared exactly, no divider and no DSP» | `test_microprice_boundary`; 0 DSP in `syn/runs/47-epoch-behind-flops/utilization_flat.rpt` | log |
+| 16 | «cross-multiplied and compared exactly, no divider and no DSP» | `test_microprice_boundary`; 0 DSP in `syn/runs/49-gap-and-reset/utilization_flat.rpt` | log |
 | 17 | «one bit per stock makes its trigger condition false, so no order leaves until it trades again» | `test_trading_halt`, `test_halt_on_the_wire`. Said too widely: an order that is already in the queue when the halt comes still leaves (`docs/FIXES.md`, 4, limits) | test |
 | 18 | «its first 42 bytes do not: the frame starts on the decision, and nothing is sent on speculation or aborted» | `rtl/mdp_ouch_tx.sv`; every order frame is compared whole, `test_ouch_fields` | test |
 | 19 | «128-place queue, sized from the densest traffic the wire can carry» | `test_order_burst`. A denser cut into packets exists: row 25 | test |
@@ -45,7 +45,7 @@ A row can be right and still say more than its evidence. Then the evidence colum
 | 23 | «**250 MHz has no reserve.** Placement noise is about ±0.5 ns.» | one netlist at one core clock came out at -0.145 to -0.691 ns: `syn/runs/02-bram-order-table` | log |
 | 24 | «The +0.070 ns needs the RTL *and* the high-effort flow, and the +0.001 ns with two clocks is the best of several builds; the others miss.» | `syn/runs/25-parallel-compare`, `syn/runs/23-late-selects` (-0.093), `syn/runs/29-postroute-from-26`, 26 (-0.097), 27 (-0.012). That the *older* RTL misses with the high-effort flow (-0.132, -0.175) is only a sentence in `docs/TIMING_LOG.md` | log |
 | 25 | «**0 lost orders holds for bursts of up to 213** (212 with two clocks), not without end.» | 207 (206) when the burst is cut into packets differently: finding 10, `tests/random/test_burst.py` | **wrong** |
-| 26 | «Both numbers are of an older RTL. Today's RTL has only been built with the default flow: it meets 156.25 MHz with +0.454 ns. At 200, 222 and 250 MHz the slack is +0.012, -0.261 and -0.867 ns. With two receive lines it is -0.328 ns at 156.25 MHz (**missed** at 142 of 85,184 endpoints), with two clocks -1.049 ns for the book's clock at 250 MHz (**missed**).» | `syn/runs/47-epoch-behind-flops`, `syn/runs/48-epoch-behind-flops-two-lines`, `syn/runs/46-epoch-behind-flops-two-clocks`, all of the RTL in this tree; `test_the_vivado_runs_are_of_todays_rtl` | log |
+| 26 | «Both numbers are of an older RTL. Today's RTL has only been built with the default flow: it meets 156.25 MHz with +0.278 ns. At 200, 222 and 250 MHz the slack is +0.077, -0.325 and -0.763 ns. With two receive lines it is -0.863 ns at 156.25 MHz (**missed** at 392 of 85,253 endpoints), with two clocks -1.056 ns for the book's clock at 250 MHz (**missed**).» | `syn/runs/49-gap-and-reset`, `syn/runs/51-gap-and-reset-two-lines`, `syn/runs/50-gap-and-reset-two-clocks`, all of the RTL in this tree; `test_the_vivado_runs_are_of_todays_rtl` | log |
 | 27 | «A 64-bit 10G interface runs at 156.25 MHz. A separate, faster book clock makes the design *slower*, because of the two crossings.» «**250 MHz does not make the 25.6 ns shorter.**» | `tb_itch/results_pipeline.json`: 57.6 to 64.0 ns against 25.6. The first sentence is arithmetic: 64 bit x 156.25 MHz | log |
 | 28 | «There is a build script for the Alveo U50 at 322 MHz, but the part is not installed here: **no U50 result**.» | `syn/build_u50.tcl`; no U50 report in `syn/runs` | code |
 | 29 | «Eight windows of 600,000 messages (28 November 2025; four time windows with two watch lists each, so 2.4 million different messages).» | `tests/moonshot/real_windows.sh`; R1 and R2 count 4,800,000 messages in 8 windows | rerun |
@@ -68,7 +68,7 @@ A row can be right and still say more than its evidence. Then the evidence colum
 | 46 | «runs/ raw reports of every logged run» | `docs/TIMING_LOG.md` against `syn/runs`: every row has its reports, and all slacks in the sweep columns agree. Not so its ITCH-lite table: row 48 | log |
 | 47 | «proofs for the FIFOs and for the forwarding in the order book (README.md there); arithmetic rewrites in the ITCH-lite book» | `formal/README.md`, `formal/eq_book_arith.ys` | log |
 | 48 | «(fixed 16-byte messages, tags `v1` to `v2.1`), is still in the repository: 5 cycles in simulation, 200 MHz met and 250 MHz missed (-1.036 ns) in Vivado.» | 5 cycles: `tb/test_mdpipe.py`. The timing has no report, and it is neither that of the tag `v2.1` (-0.702 in `docs/TIMING_LOG.md`) nor that of the RTL in the repository, which never went through Vivado: finding 14 | **wrong** |
-| 49 | «**Timing reserve** in the choice between the four places of the order table, which limits both clock variants, and in the path of the message numbers through the line arbiter; a U50 run.» | `worst_paths.rpt` of `syn/runs/26-two-clock-default` (refill), an older RTL; of `syn/runs/46-epoch-behind-flops-two-clocks` (order table) and `syn/runs/48-epoch-behind-flops-two-lines` (arbiter), today's | log |
+| 49 | «**Timing reserve** in the choice between the four places of the order table, which limits both clock variants, and in the path of the message numbers through the line arbiter; a U50 run.» | `worst_paths.rpt` of `syn/runs/26-two-clock-default` (refill), an older RTL; of `syn/runs/50-gap-and-reset-two-clocks` (order table) and `syn/runs/51-gap-and-reset-two-lines` (arbiter), today's | log |
 | 50 | «The MAC may not be ready, a frame must not be cut \| 64-beat FIFO that is bypassed while empty; a frame starts only if all of it fits» | `test_mac_not_ready`, `test_mac_at_wire_rate`; `rtl/mdp_tx_fifo.sv`. A reset still cuts a frame (finding 20) | test |
 | 51 | «Messages are compared by number, the first copy wins, and a line that is ahead waits for the other one, but not for ever» | `test_first_copy_is_used`, `test_one_line_loses`, `test_other_clock_stands_still`; `rtl/mdp_ab_arb.sv` | test |
 | 52 | «the exchange's answers are read: a cancel or a refusal gives its shares back to the risk gate, a fill does not. What is lost on the way makes the gate too strict, never too loose» | `test_limit_comes_back`, `test_lost_answers`, `test_many_clears`; `tests/answers/test_answers.py`, whose exchange and ledger were written by the audit | test |
@@ -89,6 +89,6 @@ lint runs too. The numbers that the pipeline tests write agree with `tb_itch/res
 
 ## Not checked here
 
-What the audit left out on 2026-12-27, the planted faults and builds of that RTL, was run for the RTL of 2026-12-28: `docs/regression.txt` and `syn/runs`, 46 to 48.
+What the audit left out on 2026-12-27, the planted faults and builds of that RTL, was run for the RTL of 2026-12-28: `docs/regression.txt` and `syn/runs`, 49 to 51.
 
 - Documents other than the README.
