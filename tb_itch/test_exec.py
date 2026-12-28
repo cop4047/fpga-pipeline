@@ -359,6 +359,36 @@ async def test_fill_from_before_a_reset(dut):
 
 
 @cocotb.test()
+async def test_reset_behind_a_packet(dut):
+    """Audit finding 27: a packet with fills has been judged good, and the reset comes before all of them are booked, in every cycle behind its last beat.  The host does what docs/ITCH50.md asks: it notes
+    ox_next and pos_shares together, and goes on from there with a new prefix.  Every share is in the position it has noted, or the warning is set behind the reset."""
+    e = Desk(dut)
+    all_, fills, cfg = (1 << I.N_SYM) - 1, 4, I.Cfg(qty=100, max_exp=300)
+    await e.begin(cfg)
+    noted = []
+    for wait in range(3 * fills + 12):
+        assert await e.trigger(1) == 0
+        await e.say(X.accepted(e.tok(1), 100))
+        start = len(e.hist)
+        e.hist += [X.executed(e.tok(1), 10 + i) for i in range(fills)]
+        bought = sum(10 + i for i in range(fills))
+        await e.packet(start, len(e.hist), gap=wait)
+        nxt, (pos, open_, _) = int(dut.ox_next.value), e.books()
+        assert nxt in (start, len(e.hist)), (wait, nxt)
+        assert nxt == start or (pos, open_) == (at(s1=bought), at(s1=100 - bought)), f"{wait} cycles behind the packet ox_next is {nxt}, and the position is {pos}"
+        said = e.hist
+        cfg = I.Cfg(qty=100, max_exp=300, tok_prefix=cfg.tok_prefix[:4] + b"%02d" % (wait + 2))
+        await e.begin(cfg, first=nxt)
+        e.hist = said
+        await e.packet(nxt, len(said), gap=60)                                              # what the host has not noted as done, or a heartbeat
+        assert int(dut.ox_next.value) == len(said) and not int(dut.ox_gap.value)
+        assert e.books() == (at(), at(), all_ if nxt == start else 0), (wait, nxt, e.books())
+        noted.append(nxt == len(said))
+    assert noted == sorted(noted) and 3 * fills < noted.index(True) < len(noted) - 1, noted
+    dut._log.info(f"{fills} fills: ox_next goes up {noted.index(True)} cycles behind the packet")
+
+
+@cocotb.test()
 async def test_wrong_heartbeat(dut):
     """Audit finding 25: a heartbeat with too high a number.  Nothing is lost, and once the next right ones say so, `ox_gap` goes down and can show a real loss again."""
     e = Desk(dut)

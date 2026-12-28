@@ -9,7 +9,7 @@
 //   * one that starts behind `next` is not used at all.  `gap` stays 1 until everything up to there has come.  The host has to ask for it, from `next` on: this design
 //     does not send requests
 //   * or until that number has turned out to be wrong.  A heartbeat (or the end) that says `next` means that nothing is missing.  One alone may have been late, so it counts only
-//     if since the highest number something else has fitted: a message that was used, or another such heartbeat
+//     if since the highest number another such heartbeat has come, or FITS packets with messages that were used.  A few used messages prove nothing: they are in front of the gap
 //   * a damaged frame (s_tuser with s_tlast), one that ends too early, one with an impossible length, and one with more answers than there are places count as not received
 // So a message is used once, in order, or not yet.  Until the checksum has been judged the answers wait in a hold FIFO.
 //
@@ -24,7 +24,8 @@
 //
 // Rate: the shortest message with a record is a reject, 24 + 2 bytes = 3.25 cycles.  A UFO packet (1,472 bytes) has room for 56 of them.
 module mdp_ouch_rx #(
-    parameter int AW = 6                    // 2^AW records wait for the verdict or the reader
+    parameter int AW   = 6,                 // 2^AW records wait for the verdict or the reader
+    parameter int FITS = 16                 // a heartbeat that is late by so many packets is not expected; a power of 2
 ) (
     input  logic         clk,
     input  logic         rst,
@@ -190,7 +191,8 @@ module mdp_ouch_rx #(
     logic         seen_v_q;
     logic [31:0]  far_q;
     logic         some_q, right_q;           // it brought a message that was used; it is a heartbeat that says `nxt`
-    logic         agree_q;                   // one of the two has come since seen_q went up
+    logic         agree_q;                   // since seen_q went up a heartbeat has said `nxt`, or FITS packets have fitted
+    logic [$clog2(FITS)-1:0] fits_q;         // packets that have fitted since then; stops at FITS - 1
 
     always_ff @(posedge clk) begin
         ev_pkt <= 1'b0; ev_ahead <= 1'b0; ev_bad <= 1'b0; ev_msg <= '0;
@@ -199,7 +201,7 @@ module mdp_ouch_rx #(
             bidx <= '0; ok_q <= 1'b1; eos_q <= 1'b0; s2_q <= 1'b0; ahead_q <= 1'b0; skip_q <= '0;
             gap_q <= '0; pend_q <= 1'b0; infl_q <= 1'b0; bad_q <= 1'b0; left_q <= '0; act_q <= 1'b0;
             fin_ok_q <= 1'b0; lost_q <= 1'b0; mine_q <= 1'b0; used_q <= '0;
-            nxt <= cfg_first; seen_q <= cfg_first; gap <= 1'b0; agree_q <= 1'b0;
+            nxt <= cfg_first; seen_q <= cfg_first; gap <= 1'b0; agree_q <= 1'b0; fits_q <= '0;
         end else begin
             // ---- verdict on the frame that is over
             if (fin_q) begin
@@ -222,9 +224,11 @@ module mdp_ouch_rx #(
                 if (far_q > seen_q) begin
                     seen_q  <= far_q;
                     agree_q <= 1'b0;
+                    fits_q  <= '0;
                 end else begin
                     if (right_q && agree_q) seen_q <= far_q;          // back to nxt
-                    if (right_q || some_q)  agree_q <= 1'b1;
+                    if (right_q || (some_q && fits_q == '1)) agree_q <= 1'b1;
+                    if (some_q && fits_q != '1)              fits_q  <= fits_q + 1'b1;
                 end
             end
             gap <= (seen_q > nxt);

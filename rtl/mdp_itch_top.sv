@@ -114,7 +114,8 @@ module mdp_itch_top #(
     input  logic        ox_tvalid,
     input  logic        ox_tlast,
     input  logic        ox_tuser,
-    output logic [31:0] ox_next,        // number of the next message.  While ox_gap is 1 the host has to ask for a retransmission from here on
+    output logic [31:0] ox_next,        // number of the next message: all in front of it are in pos_shares, pos_open and pos_err.  While ox_gap is 1 the host has to ask for a
+                                        // retransmission from here on, and after a reset the first message to use is the one that this said last
     output logic        ox_gap,
     output logic [(1<<SYM_W)*32-1:0] pos_shares,    // stock i at [32*i +: 32]: shares bought since the reset ...
     output logic [(1<<SYM_W)*32-1:0] pos_open,      // ... and shares of orders on their way or at the exchange
@@ -568,12 +569,13 @@ module mdp_itch_top #(
     logic [SYM_W-1:0] nrel_sym;
     logic [EP_W-1:0]  nrel_ep;
     logic [19:0]      nrel_sh;
+    logic [31:0]      ox_nxt;                                  // number of the next message that the receiver uses
     mdp_ouch_rx u_ox (
         .clk(clk), .rst(rst_n), .cfg_my_ip(cfg_src_ip), .cfg_ex_ip(cfg_dst_ip), .cfg_my_port(cfg_sport), .cfg_ex_port(cfg_odport),
         .cfg_tok_prefix(cfg_tok_prefix), .cfg_first(cfg_ox_first),
         .s_tdata(ox_tdata), .s_tkeep(ox_tkeep), .s_tvalid(ox_tvalid), .s_tlast(ox_tlast), .s_tuser(ox_tuser),
         .o_valid(ox_v), .o_kind(ox_kind), .o_ours(ox_ours), .o_old(ox_old), .o_id(ox_id), .o_shares(ox_shares), .o_rd(ox_rd),
-        .nxt(ox_next), .gap(ox_gap), .ev_pkt(ox_ev_pkt), .ev_ahead(ox_ev_ahead), .ev_bad(ox_ev_bad), .ev_msg(ox_ev_msg)
+        .nxt(ox_nxt), .gap(ox_gap), .ev_pkt(ox_ev_pkt), .ev_ahead(ox_ev_ahead), .ev_bad(ox_ev_bad), .ev_msg(ox_ev_msg)
     );
     mdp_order_track #(.SYM_W(SYM_W), .EP_W(EP_W)) u_track (
         .clk(clk), .rst(rst_n),
@@ -583,6 +585,11 @@ module mdp_itch_top #(
         .rel_v(nrel_v), .rel_sym(nrel_sym), .rel_ep(nrel_ep), .rel_sh(nrel_sh),
         .pos(pos_shares), .open(pos_open), .pos_err(pos_err), .ev_unk(ox_ev_unk), .ev_rej(ox_ev_rej), .ev_brk(ox_ev_brk)
     );
+    // The receiver counts a packet's messages at once, the tracker books their records one every three cycles.  A reset in between throws the rest away, so the host must not be told
+    // yet that they are done: ox_next follows when no record waits and the tracker can take one.  What it has in work then is written with the same edge.
+    always_ff @(posedge clk)
+        if (rst_n)                ox_next <= cfg_ox_first;
+        else if (ox_rd && !ox_v)  ox_next <= ox_nxt;
     localparam int RELW = SYM_W + EP_W + 20;
     if (ASYNC_CORE != 0) begin : g_rel
         // network -> core crossing.  A release comes every third cycle at most and one is taken in every cycle of the core, so 16 places are never full.

@@ -231,7 +231,8 @@ async def test_wrong_number(dut):
                 await step(good(4), 5, 1)                                      # nor does a heartbeat from before
                 await step(S(5, 6), 6, int(ahead > 1 or wrong[47:49] == b"\0\1"))
                 if int(dut.gap.value):
-                    await step(good(6), 6, 0)                                  # a message that fits, then the heartbeat
+                    await step(good(6), 6, 1)                                  # one message that fits is in front of the gap and says nothing about it (audit finding 26)
+                    await step(good(6), 6, 0)                                  # the second heartbeat does
                 await step(S(6, 9), 9, 0)
                 await step(wrong[:43] + (min(10 + ahead, 2**32 - 1) - (wrong[42:43] == b"E")).to_bytes(4, "big") + b"\0\0" + bytes(11), 9, 1)      # wrong once more
                 await step(S(6, 9), 9, 1)                                      # a repeat ...
@@ -249,6 +250,37 @@ async def test_wrong_number(dut):
         await e.frame(f)
         await e.check()
         assert (int(dut.nxt.value), int(dut.gap.value)) == (nxt, gap), (nxt, gap)
+
+
+@cocotb.test()
+async def test_late_heartbeat(dut):
+    """Audit finding 26: a message that was used lies in front of the gap, so it does not make one heartbeat, which may be late, enough to take the gap back.  FITS packets with used
+    messages do, because a heartbeat that is late by that many is not expected."""
+    e = Env(dut)
+    HB, END = lambda n: X.frame(X.data(n, []), CFG), lambda n: X.frame(X.end_of_session(n - 1), CFG)
+    m = [None] + [X.executed(TOK(i), i) for i in range(1, 60)]
+    S = lambda a, b: X.frame(X.data(a, m[a:b]), CFG)
+
+    async def steps(*todo):
+        for k, (f, nxt, gap) in enumerate(todo):
+            await e.frame(f)
+            await e.check(k)
+            assert (int(dut.nxt.value), int(dut.gap.value)) == (nxt, gap), (k, nxt, gap)
+    for hb in (HB, END):
+        # the exchange says 1, a heartbeat, 2.  2 comes first and is not used: until it is, it is missing
+        await e.start()
+        await steps((S(2, 3), 1, 1), (S(1, 2), 2, 1), (hb(2), 2, 1), (S(2, 3), 3, 0), (hb(3), 3, 0))
+        # the same with a loss that the host has asked for, message by message
+        await e.start()
+        await steps((S(1, 3), 3, 0), (S(6, 9), 3, 1), (S(3, 4), 4, 1), (S(4, 5), 5, 1), (hb(5), 5, 1), (S(5, 9), 9, 0))
+        # exactly FITS packets, however many messages they have; repeats and heartbeats from before are none
+        for n, gap in ((X.FITS - 1, 1), (X.FITS, 0)):
+            await e.start()
+            await steps((hb(50), 1, 1), (S(1, 4), 4, 1), *((S(4 + i, 5 + i), 5 + i, 1) for i in range(n - 1)), (S(1, 4), 3 + n, 1), (hb(3), 3 + n, 1), (hb(3 + n), 3 + n, gap))
+        # a higher number starts the count again
+        await e.start()
+        await steps((hb(50), 1, 1), *((S(1 + i, 2 + i), 2 + i, 1) for i in range(X.FITS - 1)), (hb(51), X.FITS, 1), (S(X.FITS, X.FITS + 1), X.FITS + 1, 1), (hb(X.FITS + 1), X.FITS + 1, 1),
+                    (hb(X.FITS + 1), X.FITS + 1, 0))
 
 
 @cocotb.test()

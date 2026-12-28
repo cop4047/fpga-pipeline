@@ -14,6 +14,7 @@ ACC, DEAD, EXE, CXL, REJ, BRK, ERR = range(7)
 MSG_LEN = {"A": 66, "E": 40, "G": 45, "C": 28, "D": 38, "J": 24, "B": 32}       # the messages that change something
 OTHER_LEN = {"S": 10, "U": 80, "P": 23, "I": 23, "T": 36, "M": 28}              # the others
 MIN_LEN, MAX_LEN = 10, 1465
+FITS = 16                # so many packets with messages that were used speak as loud against a number as a heartbeat
 RING = 1024
 
 
@@ -91,7 +92,8 @@ class Session:
     def __init__(self, cfg, first: int = 1, places: int = 64):
         self.cfg, self.next, self.seen, self.places = cfg, first, first, places
         self.pkt = self.ahead = self.bad = self.msg = 0
-        self.fits = False        # since `seen` went up, a message was used or a heartbeat said `next`
+        self.fits = False        # since `seen` went up a heartbeat has said `next`, or FITS packets have brought messages that were used
+        self.used = 0            # packets that have since then
 
     @property
     def gap(self) -> bool:
@@ -136,14 +138,16 @@ class Session:
         if damaged or len(msgs) != count or len(recs) > self.places:
             self.bad += 1
             return []
-        # The highest number that was ever named holds until everything up to there has come, or until it is refuted: by a heartbeat that says `next`, if something else has fitted as well
+        # The highest number that was ever named holds until everything up to there has come, or until it is refuted: by a heartbeat that says `next`, if another one or FITS used packets have said the same.
+        # A few used messages do not: they are in front of the gap, and the heartbeat may be from between them and what is missing (docs/AUDIT.md, 26)
         if num + count > self.seen:
-            self.seen, self.fits = num + count, False
+            self.seen, self.fits, self.used = num + count, False, 0
         else:
             right = count == 0 and num == self.next
             if right and self.fits:
                 self.seen = num
-            self.fits |= right or bool(new)
+            self.used += bool(new)
+            self.fits |= right or self.used >= FITS
         if num > self.next:
             self.ahead += 1
             return []
