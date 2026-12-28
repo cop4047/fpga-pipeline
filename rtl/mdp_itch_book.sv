@@ -15,16 +15,17 @@
 //   c1 .. c4: the four best levels per {symbol, side} (flops), c1 to c3 with their sizes and counts, so the new top of
 //             book needs no priority encode and no RAM read in the decision path.
 //
-// Trigger: best ask <= cfg_buy_px, and with cfg_sig_en also "the ask is within
+// Trigger: best ask <= cfg_buy_px of the stock, and with cfg_sig_en also "the ask is within
 // cfg_sig_edge/16 tick of the size-weighted microprice" (exact, no divider).
-// While a stock is halted, paused or only quoted, the condition is false, whatever its book says.
+// While a stock is halted, paused or only quoted, the condition is false, whatever its book says.  With cfg_x_guard it is also false while the own
+// best bid is at or above the own best ask: an exchange that trades has no such book, so what it offers is not there any more.
 // A trigger then has to pass the pre-trade risk gate (order size, price collar, open
 // exposure per symbol, kill switch) in the same cycle, or it is reported on rej_*.
-// Prices live in a window of N_LVL ticks (TICK price units each) from cfg_base_px.
+// Prices live in a window of N_LVL ticks (TICK price units each), and every stock has its own: from cfg_base_px[32*i +: 32] on.
 //
 // Pipeline, cycles counted from the cycle the message is accepted:
 //   accept   capture the message, issue the order-table read of its set                 (cycle 0)
-//   DX       decode; price -> level (equality against a registered price table); order-table
+//   DX       decode; price -> level in the window of every stock, then the stock picks its one; order-table
 //            entry with the results of the three messages ahead forwarded into it; remaining -
 //            shares; a place for a new order; a replace issues the read for its new order   (cycle 1)
 //   RD       final accept/drop decision; level read; new best bid/ask, sizes, spread      (cycle 2)
@@ -53,6 +54,7 @@ module mdp_itch_book #(
     parameter int WAY_W  = 2,           // ... of 2^WAY_W orders each
     parameter int TICK   = 100,
     parameter int TS_W   = 40,
+    parameter int EP_W   = 13,          // bits of the number of a stock's clears that an order takes along
     parameter int SIG_QW = 24           // microprice signal only while bid + ask size < 2^SIG_QW shares
 ) (
     input  logic         clk,
@@ -66,29 +68,38 @@ module mdp_itch_book #(
     output logic         ready,        // init sweep finished (RAMs cleared)
     output logic         busy,         // a message is in the pipeline
     // configuration (static while running)
-    input  logic [31:0]  cfg_base_px,
-    input  logic [31:0]  cfg_buy_px,
+    input  logic [(1<<SYM_W)*32-1:0] cfg_base_px,    // prices of stock i at [32*i +: 32]: lowest price of its window ...
+    input  logic [(1<<SYM_W)*32-1:0] cfg_buy_px,     // ... and the most the trigger pays
     input  logic [31:0]  cfg_qty,
     input  logic         cfg_en,
     input  logic [(1<<SYM_W)-1:0] cfg_trading,   // taken over while rst is high: stock i trades already.  0: not before the feed says so
     input  logic         cfg_sig_en,    // 1: the microprice condition must hold as well
     input  logic [3:0]   cfg_sig_edge,  // largest (best ask - microprice), in 1/16 tick; 0 never fires
+    input  logic         cfg_x_guard,   // 1: no order for a stock whose own book is locked or crossed
     input  logic [31:0]  cfg_max_qty,   // risk: largest order size (an order of 0 shares is always refused)
     input  logic [31:0]  cfg_max_exp,   // risk: most shares sent per symbol since its last clear
-    input  logic [31:0]  cfg_col_lo,    // risk: price collar, inclusive
-    input  logic [31:0]  cfg_col_hi,
+    input  logic [(1<<SYM_W)*32-1:0] cfg_col_lo,     // risk: price collar per stock, inclusive
+    input  logic [(1<<SYM_W)*32-1:0] cfg_col_hi,
     // live controls, synchronous to clk
     input  logic         kill,          // while high no order leaves
     input  logic [(1<<SYM_W)-1:0] exp_clr,   // rising edge: open exposure of symbol i back to 0
+    // shares of an earlier order that will not be executed any more (one-cycle pulse, from mdp_order_track): the exposure of the stock goes down by rel_sh, if the
+    // order was counted since the last clear, which its epoch tells.  0 for good: the exposure only counts shares sent
+    input  logic             rel_valid,
+    input  logic [SYM_W-1:0] rel_sym,
+    input  logic [EP_W-1:0]  rel_ep,
+    input  logic [19:0]      rel_sh,
     input  logic [(1<<SYM_W)*64-1:0] cfg_watch,   // 8-byte stock names, symbol i at [64*i +: 64]
-    // order request out (one-cycle pulse); price = cfg_base_px + ord_lvl * TICK
+    // order request out (one-cycle pulse); price = ord_base + ord_lvl * TICK
     // the same decision one cycle earlier, NOT registered: ord_valid rises at the next edge if
     // fire_px || (fire_sig && fire_neg).  Kept in parts because fire_neg, the microprice sign, arrives last.
     output logic         fire_px, fire_sig, fire_neg,
     output logic         ord_valid,
     output logic [15:0]  ord_sym,
     output logic [LVL_W-1:0] ord_lvl,
+    output logic [31:0]  ord_base,      // cfg_base_px of the stock
     output logic [31:0]  ord_qty,
+    output logic [EP_W-1:0] ord_ep,     // epoch of the stock's exposure in which the order was counted
     output logic [TS_W-1:0] ord_ts,     // ingress timestamp of the message that triggered the order
     // order refused by the risk gate (one-cycle pulse); reason bits: 0 size, 1 collar, 2 exposure, 3 kill
     output logic         rej_valid,
@@ -222,55 +233,46 @@ module mdp_itch_book #(
     wire [31:0] r_shs_r = raw[135:104];    // E/C/X bytes 19..22
     wire [31:0] r_shs_u = raw[71:40];      // U    bytes 27..30
 
-    // Price -> level without arithmetic on the message.  lvl_tab[k] = cfg_base_px + k*TICK is kept in flops
-    // (low DW bits plus the carry out of them), so "which level is this price?" is N_LVL short equality
-    // tests plus two shared compares of the upper bits (with and without that carry).  Off-tick prices and
-    // prices outside the window match nothing.  A single adder walks the table continuously; after a change of
-    // cfg_base_px it is valid again within 2*N_LVL cycles (cfg is static while running).
-    logic [DW:0]       lvl_tab [0:N_LVL-1];
-    logic [DW:0]       tab_acc;
-    logic [LVL_W-1:0]  tab_k;
-    logic [31-DW:0]    base_hi, base_hi1;
-    logic              base_top;             // base_hi + 1 would pass 2^32: such levels do not exist
-    always_ff @(posedge clk) begin
-        base_hi  <= cfg_base_px[31:DW];
-        base_hi1 <= cfg_base_px[31:DW] + 1'b1;
-        base_top <= &cfg_base_px[31:DW];
-        if (rst) begin
-            tab_k   <= '0;
-            tab_acc <= {1'b0, cfg_base_px[DW-1:0]};
-        end else begin
-            lvl_tab[tab_k] <= tab_acc;
-            tab_k          <= tab_k + 1'b1;
-            tab_acc        <= (&tab_k) ? {1'b0, cfg_base_px[DW-1:0]} : tab_acc + (DW+1)'(TICK);
-        end
-    end
+    // Price -> level.  Every stock has a window of its own, and which stock it is turns out only at the end of DX (from the name), or in RD (a replace: from
+    // the order it replaces).  So the level is worked out for every stock at the same time and selected last.  At the capture edge the low DW bits of
+    // the base price are subtracted, one short carry chain per stock; DX compares the difference with the N_LVL multiples of TICK, which are
+    // constants, and the upper bits of the price with those of the base, plus 1 if the subtraction borrowed.  Off-tick prices and prices outside the
+    // window match nothing.
+    logic [N_SYM-1:0][31:0] base_q;
+    always_ff @(posedge clk) base_q <= cfg_base_px;
 
     // Only A, F and U carry a price that is used: bytes 32..35 of an A or F, 31..34 of a U.  Type bit 4 alone tells U (0x55) from
     // A (0x41) and F (0x46).  Selected while the message is captured, and the low part is already compared with the table there, 3 bits
     // per LUT: DX only ANDs the results (run 22 with better placement: price register -> match -> encode -> a_lvl, -0.116 ns).
-    localparam int PXC = (DW + 2) / 3;                         // 3-bit pieces of the low part
     wire  [31:0]  in_px = in_data[284] ? in_data[39:8] : in_data[31:0];
     logic [31:DW] px_c;
     always_ff @(posedge clk) if (accept) px_c <= in_px[31:DW];
-    wire        px_hi0 = (px_c == base_hi);
-    wire        px_hi1 = (px_c == base_hi1) && !base_top;
-    logic [N_LVL-1:0] px_lo, px_hit;
-    logic             px_ok_c;
-    logic [LVL_W-1:0] lvl_c;                 // meaningful only when px_ok_c
-    for (genvar k = 0; k < N_LVL; k++) begin : g_px
-        wire  [3*PXC-1:0] diff = (3*PXC)'(in_px[DW-1:0] ^ lvl_tab[k][DW-1:0]);
-        logic [PXC-1:0]   eq;
-        for (genvar c = 0; c < PXC; c++) begin : g_eq
-            always_ff @(posedge clk) if (accept) eq[c] <= (diff[3*c +: 3] == 3'd0);
+    logic [N_SYM-1:0]            px_ok_s;    // the price is a level of stock i ...
+    logic [N_SYM-1:0][LVL_W-1:0] px_lvl_s;   // ... this one
+    for (genvar i = 0; i < N_SYM; i++) begin : g_px
+        logic [31-DW:0]   base_hi, base_hi1;
+        logic             base_top;          // base_hi + 1 would pass 2^32: such levels do not exist
+        logic [DW:0]      off;               // price - base, low part; bit DW: borrow
+        logic             on_tick;
+        logic [LVL_W-1:0] lvl_i;
+        always_ff @(posedge clk) begin
+            base_hi  <= base_q[i][31:DW];
+            base_hi1 <= base_q[i][31:DW] + 1'b1;
+            base_top <= &base_q[i][31:DW];
+            if (accept) off <= {1'b0, in_px[DW-1:0]} - {1'b0, base_q[i][DW-1:0]};
         end
-        assign px_lo[k]  = &eq;
-        assign px_hit[k] = px_lo[k] && (lvl_tab[k][DW] ? px_hi1 : px_hi0);
-    end
-    always_comb begin
-        lvl_c = '0;
-        for (int k = 0; k < N_LVL; k++) if (px_lo[k]) lvl_c |= LVL_W'(k);   // low parts all differ: at most one matches
-        px_ok_c = |px_hit;
+        wire px_hi0 = (px_c == base_hi);
+        wire px_hi1 = (px_c == base_hi1) && !base_top;
+        always_comb begin
+            on_tick = 1'b0;
+            lvl_i   = '0;
+            for (int k = 0; k < N_LVL; k++) if (off[DW-1:0] == DW'(k * TICK)) begin       // at most one matches
+                on_tick = 1'b1;
+                lvl_i  |= LVL_W'(k);
+            end
+        end
+        assign px_ok_s[i]  = on_tick && (off[DW] ? px_hi1 : px_hi0);
+        assign px_lvl_s[i] = lvl_i;
     end
 
     // Stock name against the watch list, split over the capture edge: 3 name bits against 3 list bits are one LUT in front of a
@@ -288,6 +290,22 @@ module mdp_itch_book #(
     always_comb begin
         idx_c = '0;
         for (int i = N_SYM-1; i >= 0; i--) if (hit_c[i]) idx_c = SYM_W'(i);   // lowest index wins
+    end
+    // The level of an A or F, one-hot by the same rule: a name that is in the list twice may have two windows, and the lower index counts.
+    logic             px_ok_c;
+    logic [LVL_W-1:0] lvl_c;                 // meaningful only when px_ok_c
+    logic             hit_seen;
+    always_comb begin
+        px_ok_c  = 1'b0;
+        lvl_c    = '0;
+        hit_seen = 1'b0;
+        for (int i = 0; i < N_SYM; i++) begin
+            if (hit_c[i] && !hit_seen) begin
+                px_ok_c |= px_ok_s[i];
+                lvl_c   |= px_lvl_s[i];
+            end
+            hit_seen |= hit_c[i];
+        end
     end
 
     // Trading Action (H, 25 bytes): the stock is in bytes 11..18, where the other types have their reference, so it is in k_ref; the new state is byte
@@ -315,6 +333,7 @@ module mdp_itch_book #(
     // ------------------------------------------------------------- DX -> RD registers
     logic              t_add, t_red, t_del, t_ign, t_rep, len_ok;
     logic              side_ok, w_hit, px_ok_r, n_shs_z;
+    logic [N_SYM-1:0]  u_ok;                                   // a replace: is the new price a level of stock i?  Its stock comes out of the order table
     logic              e_hit;                                  // the table has this order
     logic              e_occ;                                  // the table cannot take this order: its key is in use or its set is full
     logic [ORD_AW-1:0] a_idx;
@@ -409,6 +428,7 @@ module mdp_itch_book #(
         side_ok   <= (r_side == 8'h42) || (r_side == 8'h53);
         w_hit     <= |hit_c;
         px_ok_r   <= px_ok_c;
+        u_ok      <= px_ok_s;
         n_shs_z   <= (shs_c == 32'd0);
         e_hit     <= f_a ? hit_a : hit_o;
         e_occ     <= a_ok ? occ_1 : occ_0;
@@ -420,8 +440,8 @@ module mdp_itch_book #(
         if (dx_ph || is_a || is_f) a_way <= a_ok ? free_way(u1) : free_way(u0);
         else                       a_way <= f_a ? a_way : (f_w ? w_way : (f_l ? l_way : m_way));
         a_ts      <= raw_ts;
-        if (dx_ph) begin                                       // the replacement: symbol and side stay
-            a_lvl   <= lvl_c;
+        if (dx_ph) begin                                       // the replacement: symbol and side stay, and the symbol is in a_sym by now
+            a_lvl   <= px_lvl_s[a_sym];
             a_delta <= r_shs_u;
             a_sub   <= 1'b0;
         end else if (is_a || is_f) begin
@@ -463,9 +483,9 @@ module mdp_itch_book #(
             end else if (t_del) begin
                 if (!e_hit)         begin dec_drop = 1'b1; dec_reason = R_UNK_REF;     end
             end else begin                                    // replace
-                if      (!px_ok_r)  begin dec_drop = 1'b1; dec_reason = R_BAD_PRICE;   end
+                if      (!e_hit)      begin dec_drop = 1'b1; dec_reason = R_UNK_REF;   end    // first: without the order the stock is not known, nor its window
+                else if (!u_ok[a_sym]) begin dec_drop = 1'b1; dec_reason = R_BAD_PRICE; end
                 else if (n_shs_z)   begin dec_drop = 1'b1; dec_reason = R_BAD_QTY;     end
-                else if (!e_hit)    begin dec_drop = 1'b1; dec_reason = R_UNK_REF;     end
                 else if (occ_new)   begin dec_drop = 1'b1; dec_reason = R_COLLISION; dec_new = 1'b1; end
             end
         end
@@ -921,52 +941,46 @@ module mdp_itch_book #(
         end
     end
 
-    // ------------------------------------------------ trigger threshold (level domain)
-    // thr_lvl = floor((cfg_buy_px - cfg_base_px) / TICK) clamped to the window,
-    // found by a LVL_W-step binary search on registers (cfg is static; the search
-    // re-runs continuously, so it settles a few cycles after cfg changes).
-    logic [31:0]       thr_diff_q;
-    logic              thr_ge_q, thr_never;
-    logic [LVL_W-1:0]  thr_acc, thr_lvl;
-    logic [3:0]        thr_step;
-    wire  [LVL_W-1:0]  thr_cand = thr_acc | (LVL_W'(1) << thr_step);
-    wire               thr_ok   = (32'(thr_cand) * 32'(TICK) <= thr_diff_q);
-    wire  [LVL_W-1:0]  thr_nacc = thr_ok ? thr_cand : thr_acc;
+    // ------------------------------------------------ trigger threshold and price collar (level domain)
+    // One bit per stock and level each: is the price of this level at or below cfg_buy_px, and is it inside the collar?  One walk over all stocks and
+    // levels keeps them up to date, one level per cycle, so a changed setting is in force after at most two walks (2*N_SYM*N_LVL cycles and a few).
+    // The sweep after a reset is at least that long.  A finished row of a stock goes into distributed RAM.  RD reads the row of its stock into registers,
+    // so WR has only a level to select, as with one threshold for all stocks.
+    logic [SYM_W+LVL_W-1:0] wk, wk1, wk2;                  // {stock, level}
+    logic [32:0]            wk_px, wk_px1;                 // price of that level; bit 32: it does not exist
+    logic [31:0]            wk_buy, wk_lo, wk_hi;
+    logic                   wk_thr, wk_ge, wk_le;
+    logic [N_LVL-1:0]       row_thr, row_col;              // the row that is being put together
+    logic [N_LVL-1:0]       w_thr, w_col;                  // the row of the stock in WR
+    (* ram_style = "distributed" *) logic [2*N_LVL-1:0] lim_mem [0:N_SYM-1];              // {collar, threshold}
+    initial for (int i = 0; i < N_SYM; i++) lim_mem[i] = '0;
+    wire [SYM_W-1:0]        wk_s   = wk[LVL_W +: SYM_W];
+    wire                    wk_end = &wk[LVL_W-1:0];
+    logic                   row_done;
+    logic [SYM_W-1:0]       row_s;
     always_ff @(posedge clk) begin
-        thr_diff_q <= cfg_buy_px - cfg_base_px;
-        thr_ge_q   <= (cfg_buy_px >= cfg_base_px);
         if (rst) begin
-            thr_step <= 4'(LVL_W - 1);
-            thr_acc  <= '0;
-        end else if (thr_step == 4'd0) begin
-            thr_lvl   <= thr_nacc;
-            thr_never <= !thr_ge_q;
-            thr_acc   <= '0;
-            thr_step  <= 4'(LVL_W - 1);
+            wk       <= '0;
+            wk_px    <= {1'b0, cfg_base_px[31:0]};
         end else begin
-            thr_acc  <= thr_nacc;
-            thr_step <= thr_step - 4'd1;
+            wk       <= wk + 1'b1;
+            wk_px    <= wk_end ? {1'b0, cfg_base_px[32*(SYM_W'(wk_s + 1'b1)) +: 32]} : wk_px + 33'(TICK);
         end
-    end
-    // One registered bit per level: "is this level at or below the threshold?"
-    logic [N_LVL-1:0] thr_mask;
-    always_ff @(posedge clk)
-        for (int k = 0; k < N_LVL; k++) thr_mask[k] <= !thr_never && (LVL_W'(k) <= thr_lvl);
-
-    // --------------------------------------------------------- price collar, level domain
-    // col_mask[k] = cfg_col_lo <= price of level k <= cfg_col_hi, computed one level per cycle by the same kind of
-    // walk as lvl_tab (static configuration; valid again within 2*N_LVL cycles of a change).
-    logic [32:0]      col_acc;
-    logic [LVL_W-1:0] col_k;
-    logic             col_ge, col_le;
-    logic [N_LVL-1:0] col_mask;
-    always_ff @(posedge clk) begin
-        if (rst)         col_acc <= {1'b0, cfg_base_px};
-        else             col_acc <= (&tab_k) ? {1'b0, cfg_base_px} : col_acc + 33'(TICK);
-        col_k           <= tab_k;
-        col_ge          <= (col_acc >= {1'b0, cfg_col_lo});
-        col_le          <= (col_acc <= {1'b0, cfg_col_hi});
-        col_mask[col_k] <= col_ge && col_le;
+        wk1    <= wk;
+        wk_px1 <= wk_px;
+        wk_buy <= cfg_buy_px[32*wk_s +: 32];
+        wk_lo  <= cfg_col_lo[32*wk_s +: 32];
+        wk_hi  <= cfg_col_hi[32*wk_s +: 32];
+        wk2    <= wk1;
+        wk_thr <= (wk_px1 <= {1'b0, wk_buy});
+        wk_ge  <= (wk_px1 >= {1'b0, wk_lo});
+        wk_le  <= (wk_px1 <= {1'b0, wk_hi});
+        row_thr[wk2[LVL_W-1:0]] <= wk_thr;
+        row_col[wk2[LVL_W-1:0]] <= wk_ge && wk_le;
+        row_done <= &wk2[LVL_W-1:0];
+        row_s    <= wk2[LVL_W +: SYM_W];
+        if (row_done) lim_mem[row_s] <= {row_col, row_thr};
+        {w_col, w_thr} <= lim_mem[a_sym];
     end
 
     // ------------------------------------------------------------------ microprice test (WR)
@@ -981,13 +995,14 @@ module mdp_itch_book #(
     function automatic z_t maj3(input z_t a, b, c);
         return ((a & b) | (a & c) | (b & c)) << 1;
     endfunction
-    logic       en_q, sig_en_q;
+    logic       en_q, sig_en_q, x_guard_q;
     logic       w_on;                                      // the stock in WR trades, and orders are enabled
     logic [3:0] edge_q, edge_m1_q;
     always_ff @(posedge clk) begin
         en_q      <= cfg_en;
         w_on      <= en_q && trading[a_sym];
         sig_en_q  <= cfg_sig_en;
+        x_guard_q <= cfg_x_guard;
         edge_q    <= cfg_sig_edge;
         edge_m1_q <= cfg_sig_edge - 4'd1;
     end
@@ -1017,7 +1032,8 @@ module mdp_itch_book #(
     wire sig_usable = n_bid_vld && (n_spr[LVL_W:5] == '0) && (n_spr[4:0] != 5'd0) &&
                       (n_bid_sz[LQ_W-1:SIG_QW] == '0) && (n_ask_sz[LQ_W-1:SIG_QW] == '0);
     // The sign of Z is the last thing to arrive, so the trigger condition is kept as  c_px | (c_sig & sign).
-    wire px_ok      = w_on && n_ask_vld && thr_mask[n_ask_lvl];
+    wire crossed    = n_bid_vld && n_ask_vld && (n_spr[LVL_W] || n_spr == '0);        // or locked
+    wire px_ok      = w_on && n_ask_vld && w_thr[n_ask_lvl] && !(x_guard_q && crossed);
     wire c_px       = px_ok && !sig_en_q;                  // price-only mode
     wire c_sig      = px_ok &&  sig_en_q && sig_usable;    // the microprice decides
     wire z_neg      = z_sum[ZW-1];
@@ -1030,6 +1046,23 @@ module mdp_itch_book #(
     logic             qty_bad_q;
     logic [N_SYM-1:0] exp_ok, exp_clr_q;
     logic [31:0]      exposure [0:N_SYM-1];
+    // Shares come back (rel_*).  They are taken off one cycle after they have arrived, and exp_ok sees the lower value another cycle later: never too early, and the compare in
+    // front of exp_ok gets no fourth operand.
+    // A clear starts to count again from 0.  An order from before it is not in the new count, so its shares must not come off it: every clear starts a new epoch, an order
+    // takes the number of its epoch along, and a release from another epoch is ignored.  The number never comes round: it stops at the last one, 2^EP_W - 1, and orders of that
+    // epoch give nothing back.  After so many clears of one stock without a reset only the host's clears bring its exposure down: too strict, never too loose.
+    logic             rl_v;
+    logic [SYM_W-1:0] rl_sym;
+    logic [EP_W-1:0]  rl_ep;
+    logic [19:0]      rl_sh;
+    logic [N_SYM-1:0][EP_W-1:0] ep_now;                         // epoch in this cycle, a clear in this very cycle included
+    always_ff @(posedge clk) begin
+        rl_v <= rel_valid && !rst;                          // rel_ep is not looked at here: with two clocks it comes out of a FIFO's memory, and only flops with an enable may see that
+        if (rel_valid) begin
+            rl_sym <= rel_sym; rl_ep <= rel_ep; rl_sh <= rel_sh;
+        end
+    end
+    assign ord_ep = ep_now[ord_sym[SYM_W-1:0]];
     logic signed [33:0] exp_room;                          // limit - qty (negative: not even one order fits)
     always_ff @(posedge clk) begin
         qty_bad_q <= (cfg_qty == 32'd0) || (cfg_qty > cfg_max_qty);
@@ -1041,13 +1074,25 @@ module mdp_itch_book #(
         wire        sent = ord_valid && ord_sym == 16'(i);
         wire [31:0] base = clr  ? 32'd0   : exposure[i];
         wire [31:0] inc  = sent ? cfg_qty : 32'd0;
+        logic [EP_W-1:0] ep_q;
+        logic       last_q;                                 // ep_q is the last number
+        wire        back = rl_v && !last_q && rl_sym == SYM_W'(i) && rl_ep == ep_q && !clr;
+        wire [31:0] dec  = back ? 32'(rl_sh) : 32'd0;
+        assign ep_now[i] = ep_q + EP_W'(clr && !last_q);
+        always_ff @(posedge clk) begin
+            ep_q   <= rst ? '0 : ep_now[i];
+            last_q <= !rst && ep_now[i] == '1;
+        end
         always_ff @(posedge clk) begin
             exp_ok[i] <= ($signed({2'b00, base}) + $signed({2'b00, inc}) <= exp_room);
             if (rst) exposure[i] <= '0;
-            else     exposure[i] <= base + inc;
+            else     exposure[i] <= base + inc - dec;
+`ifndef SYNTHESIS
+            if (!rst && back && exposure[i] < 32'(rl_sh)) $fatal(1, "mdp_itch_book: more shares come back than were sent");
+`endif
         end
     end
-    wire [3:0] rj_c = {kill, !exp_ok[w_sym], !col_mask[n_ask_lvl], qty_bad_q};
+    wire [3:0] rj_c = {kill, !exp_ok[w_sym], !w_col[n_ask_lvl], qty_bad_q};
 
     // ------------------------------------------------------------------ fire decision
     // fired[s] = the condition was true after the last update of s, so an order needs a false -> true change.  It is set
@@ -1088,12 +1133,13 @@ module mdp_itch_book #(
     assign drop_reason = drop_dup_q ? R_DUP_REF : drop_reas_q;
 
     // top-of-book tap: registered levels, price formed on the way out
+    logic [31:0]      w_base;                               // window of the stock in WR
     logic             tb_bid_vld_q, tb_ask_vld_q;
     logic [LVL_W-1:0] tb_bid_lvl_q, tb_ask_lvl_q;
     assign tob_bid_vld = tb_bid_vld_q;
     assign tob_ask_vld = tb_ask_vld_q;
-    assign tob_bid_px  = tb_bid_vld_q ? (cfg_base_px + 32'(tb_bid_lvl_q) * 32'(TICK)) : 32'd0;
-    assign tob_ask_px  = tb_ask_vld_q ? (cfg_base_px + 32'(tb_ask_lvl_q) * 32'(TICK)) : 32'd0;
+    assign tob_bid_px  = tb_bid_vld_q ? (ord_base + 32'(tb_bid_lvl_q) * 32'(TICK)) : 32'd0;
+    assign tob_ask_px  = tb_ask_vld_q ? (ord_base + 32'(tb_ask_lvl_q) * 32'(TICK)) : 32'd0;
 
     // --------------------------------------------------------------- pipeline registers and results
     always_ff @(posedge clk) begin
@@ -1115,6 +1161,7 @@ module mdp_itch_book #(
         w_delta <= d_c;
         w_half  <= t_rep && !a_ph && !dec_drop;
         w_ts    <= a_ts;
+        w_base  <= base_q[a_sym];
         // results
         drop_reas_q  <= len_ok ? dec_reason : R_BAD_LEN;
         drop_dup_q   <= len_ok && dec_new && tag_new;       // block RAM -> 52-bit compare ends here
@@ -1125,6 +1172,7 @@ module mdp_itch_book #(
         tb_ask_lvl_q <= n_ask_lvl;
         ord_sym      <= 16'(w_sym);
         ord_lvl      <= n_ask_lvl;
+        ord_base     <= w_base;                              // also for the top-of-book tap: its registers are written every cycle, like these
         ord_qty      <= cfg_qty;
         ord_ts       <= w_ts;
         rej_sym      <= 16'(w_sym);

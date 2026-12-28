@@ -14,7 +14,7 @@ import os
 import random
 import struct
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, Union
 
 import mdp_model as L  # legacy ITCH-lite model: Cfg, Tob
 
@@ -72,11 +72,30 @@ def be(b: bytes) -> int:
     return int.from_bytes(b, "big")
 
 
+PerStock = Union[int, List[int]]     # a price setting: one value for all stocks, or one per stock
+
+
+def at(v: PerStock, sym: int) -> int:
+    return v if isinstance(v, int) else v[sym]
+
+
+def each(v: PerStock) -> List[int]:
+    v = [v] * N_SYM if isinstance(v, int) else list(v)
+    assert len(v) == N_SYM and all(0 <= x < 1 << 32 for x in v), v
+    return v
+
+
+def bus(v: PerStock) -> int:
+    """The setting as the RTL takes it: stock i at bits [32*i +: 32]."""
+    return sum(x << (32 * i) for i, x in enumerate(each(v)))
+
+
 # --------------------------------------------------------------------- config
 @dataclass
 class Cfg(L.Cfg):
-    base_px: int = 1_500_000           # Price(4): $150.0000 = level 0
-    buy_px: int = 1_500_000 + 25 * 100  # fire when best ask <= buy_px
+    # Prices.  base_px, buy_px, col_lo and col_hi may be a list with one value per stock
+    base_px: PerStock = 1_500_000      # Price(4): $150.0000 = level 0
+    buy_px: PerStock = 1_500_000 + 25 * 100  # fire when best ask <= buy_px
     tick: int = 100                    # $0.01
     session: bytes = b"MDPIPE0001"
     watch: List[bytes] = field(default_factory=lambda: list(STOCKS))
@@ -85,11 +104,12 @@ class Cfg(L.Cfg):
     # microprice signal: with sig_en, also require  best ask - microprice <= sig_edge / 16 tick
     sig_en: int = 0
     sig_edge: int = 8                  # 0..15 sixteenths of a tick; 0 never fires
+    x_guard: int = 0                   # 1: no order for a stock whose own book is locked or crossed
     # pre-trade risk limits (defaults: wide open)
     max_qty: int = 0xFFFFFFFF          # largest order; an order of 0 shares is always refused
     max_exp: int = 0xFFFFFFFF          # largest sum of order shares sent per symbol since the last clear
-    col_lo: int = 0                    # price collar, inclusive
-    col_hi: int = 0xFFFFFFFF
+    col_lo: PerStock = 0               # price collar, inclusive
+    col_hi: PerStock = 0xFFFFFFFF
     kill: int = 0
     # OUCH 4.2 Enter Order fields that are the same for every order
     tok_prefix: bytes = b"MDPIPE"      # 6 characters; must change whenever the order counter restarts within a day
@@ -101,6 +121,10 @@ class Cfg(L.Cfg):
     min_qty: int = 0
     cross: bytes = b"N"                # continuous market
     customer: bytes = b"N"
+
+    def px(self, sym: int, lvl: int) -> int:
+        """Price of a level of a stock."""
+        return at(self.base_px, sym) + lvl * self.tick
 
     def ip_csum(self) -> int:
         """IPv4 header checksum of the (constant) outbound header."""
@@ -259,11 +283,12 @@ class Model:
     def _drop(self, r: int) -> None:
         self.drops.append(r)
 
-    def _level(self, px: int) -> Optional[int]:
+    def _level(self, px: int, sym: int) -> Optional[int]:
         c = self.cfg
-        if px < c.base_px:
+        base = at(c.base_px, sym)
+        if px < base:
             return None
-        d = px - c.base_px
+        d = px - base
         if d % c.tick:
             return None
         lv = d // c.tick
@@ -309,7 +334,8 @@ class Model:
                 return self._drop(R_BAD_SIDE)
             if stock not in self.cfg.watch:
                 return self._drop(R_NOT_WATCHED)
-            lv = self._level(px)
+            sym = self.cfg.watch.index(stock)
+            lv = self._level(px, sym)
             if lv is None:
                 return self._drop(R_BAD_PRICE)
             if shs == 0:
@@ -317,7 +343,6 @@ class Model:
             why = self._no_place(ref)
             if why is not None:
                 return self._drop(why)
-            sym = self.cfg.watch.index(stock)
             self._store(ref, sym, 1 if side == SIDE_S else 0, lv, shs)
             return self._post_update(sym)
         if ch in "EC" or ch == "X":
@@ -329,13 +354,14 @@ class Model:
             return self._reduce(be(m[11:19]), None)
         # 'U' replace: the exchange has cancelled the old order in any case, so it goes even if the new one cannot be stored
         old, new, shs, px = be(m[11:19]), be(m[19:27]), be(m[27:31]), be(m[31:35])
-        lv, e = self._level(px), self._lookup(old)
-        why = R_BAD_PRICE if lv is None else R_BAD_QTY if shs == 0 else R_UNK_REF if e is None else self._no_place(new, gone=old)
+        e = self._lookup(old)
+        if e is None:
+            return self._drop(R_UNK_REF)            # before the price is looked at: only the old order tells the stock, and with it the window
+        _, sym, sd, olv, rem = e
+        lv = self._level(px, sym)
+        why = R_BAD_PRICE if lv is None else R_BAD_QTY if shs == 0 else self._no_place(new, gone=old)
         if why is not None:
             self._drop(why)
-        if e is None:
-            return
-        _, sym, sd, olv, rem = e
         self.lvl[(sym, sd, olv)] -= rem
         self._forget(old)
         if why is None:
@@ -360,8 +386,8 @@ class Model:
         c = self.cfg
         bids = [l for (s, sd, l), q in self.lvl.items() if s == sym and sd == 0 and q]
         asks = [l for (s, sd, l), q in self.lvl.items() if s == sym and sd == 1 and q]
-        bid = (1, c.base_px + max(bids) * c.tick) if bids else (0, 0)
-        ask = (1, c.base_px + min(asks) * c.tick) if asks else (0, 0)
+        bid = (1, c.px(sym, max(bids))) if bids else (0, 0)
+        ask = (1, c.px(sym, min(asks))) if asks else (0, 0)
         return bid, ask
 
     def signal(self, sym: int, bp: int, ap: int) -> Optional[bool]:
@@ -374,8 +400,8 @@ class Model:
         """
         c = self.cfg
         s = (ap - bp) // c.tick
-        b = self.lvl[(sym, 0, (bp - c.base_px) // c.tick)]
-        a = self.lvl[(sym, 1, (ap - c.base_px) // c.tick)]
+        b = self.lvl[(sym, 0, (bp - at(c.base_px, sym)) // c.tick)]
+        a = self.lvl[(sym, 1, (ap - at(c.base_px, sym)) // c.tick)]
         if not 1 <= s <= SIG_MAX_SPREAD or a + b >= 1 << SIG_QW or c.sig_edge == 0:
             return None
         return 16 * s * a <= c.sig_edge * (a + b)
@@ -384,7 +410,7 @@ class Model:
         """Pre-trade checks; 0 = send, otherwise the mask of every limit the order breaks."""
         c = self.cfg
         return ((RJ_QTY if c.qty == 0 or c.qty > min(c.max_qty, OUCH_MAX_QTY) else 0)
-                | (RJ_COLLAR if not c.col_lo <= px <= min(c.col_hi, OUCH_MAX_PX) else 0)
+                | (RJ_COLLAR if not at(c.col_lo, sym) <= px <= min(at(c.col_hi, sym), OUCH_MAX_PX) else 0)
                 | (RJ_EXPOSURE if self.exposure[sym] + c.qty > c.max_exp else 0)
                 | (RJ_KILL if c.kill else 0))
 
@@ -394,7 +420,9 @@ class Model:
     def _post_update(self, sym: int) -> None:
         (bv, bp), (av, ap) = self._best(sym)
         self.tobs.append(L.Tob(sym, bv, bp, av, ap))
-        cond = bool(self.cfg.en and self.trading[sym] and av and ap <= self.cfg.buy_px)
+        cond = bool(self.cfg.en and self.trading[sym] and av and ap <= at(self.cfg.buy_px, sym))
+        if self.cfg.x_guard and bv and bp >= ap:
+            cond = False                        # an exchange that trades has no such book: what this one offers is gone
         if cond and self.cfg.sig_en:
             sig = self.signal(sym, bp, ap) if bv else None
             self.sig_stats["no_signal" if sig is None else "true" if sig else "false"] += 1
@@ -427,8 +455,9 @@ def gen_traffic(rng: random.Random, cfg: Cfg, nframes: int, max_msgs: int = 10, 
     jumps: how often packets with a wrong sequence number or a long outage come between, see jump; 0 changes nothing either.
     """
     gm = Model(cfg)
-    base, tick = cfg.base_px, cfg.tick
-    thr = (cfg.buy_px - base) // tick
+    tick = cfg.tick
+    own = not isinstance(cfg.base_px, int)                        # every stock has its own window
+    thrs = [(b - a) // tick for a, b in zip(each(cfg.base_px), each(cfg.buy_px))]
     st = {"ref": 10**12, "ts": 34_200_000_000_000, "seq": 1}
     frames: List[bytes] = []
     last_data: List[Optional[bytes]] = [None]
@@ -442,14 +471,26 @@ def gen_traffic(rng: random.Random, cfg: Cfg, nframes: int, max_msgs: int = 10, 
         st["ref"] += 1
         return st["ref"] * N_SET + rng.randrange(4) if rng.random() < 0.25 else st["ref"]
 
-    def px_of(lvl: int) -> int:
-        return base + lvl * tick
+    def px_of(lvl: int, who=0) -> int:                            # who: a stock, or the reference of an order that a replace takes out
+        if isinstance(who, bytes):
+            who = cfg.watch.index(who) if who in cfg.watch else 0
+        return cfg.px(who, lvl) % 2**32
 
-    def add(side: int, lo: int, hi: int, stock: Optional[bytes] = None) -> bytes:
+    def px_for(lvl: int, ref: int) -> int:
+        e = gm._lookup(ref)
+        return px_of(lvl, e[1] if e else 0)
+
+    def add(side: int, lo: int, hi: int, stock: Optional[bytes] = None, thr: bool = False) -> bytes:       # thr: lo and hi count from the threshold
         stock = stock or rng.choice(cfg.watch)
-        lvl = rng.randint(max(lo, 0), min(hi, N_LVL - 1))
-        return pack_add(fresh_ref(), side, rng.randint(1, 5000), stock, px_of(lvl),
+        d = thrs[cfg.watch.index(stock)] if thr else 0
+        lvl = rng.randint(max(lo + d, 0) if lo > -N_LVL else 0, min(max(hi + d, 1 if side == SIDE_B else 0), N_LVL - 1))
+        return pack_add(fresh_ref(), side, rng.randint(1, 5000), stock, px_of(lvl, stock),
                         mpid=rng.random() < 0.2, ts=ts())
+
+    def odd(side: int, shs: int, lvl: int, ref: Optional[int] = None) -> bytes:
+        ref = fresh_ref() if ref is None else ref
+        stock = rng.choice(cfg.watch)
+        return pack_add(ref, side, shs, stock, px_of(lvl, stock), ts=ts())
 
     def live_refs() -> List[int]:
         return [e[0] for e in gm.tbl.values()]
@@ -464,20 +505,22 @@ def gen_traffic(rng: random.Random, cfg: Cfg, nframes: int, max_msgs: int = 10, 
             t = rng.choice(list(MSG_LEN))
             return pack_other(t, MSG_LEN[t] + rng.choice((-3, -1, 1, 5)), ts())
         if kind == 1:
-            return pack_add(fresh_ref(), 0x58, 10, rng.choice(cfg.watch), px_of(5), ts=ts())
+            return odd(0x58, 10, 5)
         if kind == 2:                                             # off-tick / below / beyond window
-            p = rng.choice((px_of(7) + 1, px_of(7) + tick - 1, base - tick, px_of(N_LVL), 0, 0xFFFFFFFF))
-            return pack_add(fresh_ref(), SIDE_S, 10, rng.choice(cfg.watch), p, ts=ts())
+            k = rng.randrange(8 if own else 6)
+            ref, stock = fresh_ref(), rng.choice(cfg.watch)
+            other = rng.choice(cfg.watch) if k > 5 else stock     # a level of another stock is mostly none of this one
+            p = (px_of(7, stock) + 1, px_of(7, stock) + tick - 1, px_of(-1, stock), px_of(N_LVL, stock), 0, 0xFFFFFFFF, px_of(20, other), px_of(20, other))[k]
+            return pack_add(ref, SIDE_S, 10, stock, p % 2**32, ts=ts())
         if kind == 3:
-            return pack_add(fresh_ref(), SIDE_B, 0, rng.choice(cfg.watch), px_of(5), ts=ts())
+            return odd(SIDE_B, 0, 5)
         if kind == 4:                                             # duplicate ref
             lr = live_refs()
-            return pack_add(rng.choice(lr) if lr else fresh_ref(), SIDE_B, 5,
-                            rng.choice(cfg.watch), px_of(9), ts=ts())
+            return odd(SIDE_B, 5, 9, rng.choice(lr) if lr else fresh_ref())
         if kind == 5:                                             # same set and key, different ref
             lr = live_refs()
             r = (rng.choice(lr) if lr else 7) + N_KEY * rng.randint(1, 3)
-            return pack_add(r, SIDE_B, 5, rng.choice(cfg.watch), px_of(9), ts=ts())
+            return odd(SIDE_B, 5, 9, r)
         if kind == 6:                                             # unknown refs
             r = rng.choice([10**11 + rng.randrange(10**6), (unwatched_refs or [123])[-1]])
             return rng.choice((pack_delete(r, ts()), pack_exec(r, 5, ts=ts()),
@@ -486,15 +529,18 @@ def gen_traffic(rng: random.Random, cfg: Cfg, nframes: int, max_msgs: int = 10, 
             lr = live_refs()
             r = rng.choice(lr) if lr else 5
             return rng.choice((pack_exec(r, 0, ts=ts()), pack_cancel(r, 0, ts()),
-                               pack_replace(r, fresh_ref(), 0, px_of(4), ts())))
+                               pack_replace(r, fresh_ref(), 0, px_for(4, r), ts())))
         if kind == 8:                                             # replace with bad price
             lr = live_refs()
-            return pack_replace(rng.choice(lr) if lr else 5, fresh_ref(), 5, px_of(N_LVL + 3), ts())
+            r = rng.choice(lr) if lr else 5
+            if own and rng.random() < 0.5:                        # a level of another stock
+                return pack_replace(r, fresh_ref(), 5, px_of(20, rng.choice(cfg.watch)), ts())
+            return pack_replace(r, fresh_ref(), 5, px_for(N_LVL + 3, r), ts())
         if kind == 9:                                             # replace by a reference that is in use
             lr = live_refs()
             if len(lr) >= 2:
                 a, b = rng.sample(lr, 2)
-                return pack_replace(a, b, 5, px_of(6), ts())
+                return pack_replace(a, b, 5, px_for(6, a), ts())
             return pack_other(ord("S"), ts=ts())
         return pack_add(fresh_ref(), SIDE_S, 10, rng.choice(OTHER_STOCKS), px_of(5), ts=ts())
 
@@ -520,11 +566,11 @@ def gen_traffic(rng: random.Random, cfg: Cfg, nframes: int, max_msgs: int = 10, 
             return m
         r = rng.random()
         if r < 0.26:
-            return add(SIDE_S, thr - 10, thr + 25)
+            return add(SIDE_S, -10, 25, thr=True)
         if r < 0.38:
-            return add(SIDE_S, 0, thr)                           # re-fire candidate
+            return add(SIDE_S, -N_LVL, 0, thr=True)              # re-fire candidate
         if r < 0.52:
-            return add(SIDE_B, 0, max(thr - 3, 1))
+            return add(SIDE_B, -N_LVL, -3, thr=True)
         if r < 0.72:                                              # delete best ask (flips condition)
             ref = best_ask_ref(rng.randrange(N_SYM))
             if ref is not None:
@@ -545,7 +591,8 @@ def gen_traffic(rng: random.Random, cfg: Cfg, nframes: int, max_msgs: int = 10, 
                 return pack_exec(ref, q, with_price=True, px=px_of(rng.randint(0, 63)), ts=ts())
             if k == 2:
                 return pack_cancel(ref, q, ts())
-            return pack_replace(ref, fresh_ref(), rng.randint(1, 3000), px_of(rng.randint(0, thr + 20)), ts())
+            new, shs = fresh_ref(), rng.randint(1, 3000)
+            return pack_replace(ref, new, shs, px_for(rng.randint(0, max(thrs[gm.tbl[ref % N_KEY][1]] + 20, 0)), ref), ts())
         return add(SIDE_B, 0, 20)
 
     def jump() -> List[bytes]:
@@ -727,13 +774,13 @@ def gen_quotes(rng: random.Random, cfg: Cfg, nframes: int, max_msgs: int = 10, h
             best = [e for e in mine if e[3] == (ba if side else bb)]
             if fits and (len(mine) < 2 or (r < 0.45 and len(mine) < 12)):
                 ref += 1
-                m = pack_add(ref, SIDE_S if side else SIDE_B, shs, cfg.watch[sym], cfg.base_px + lvl * cfg.tick)
+                m = pack_add(ref, SIDE_S if side else SIDE_B, shs, cfg.watch[sym], cfg.px(sym, lvl))
             elif best:
                 e = rng.choice(best if r < 0.9 else mine)
                 q = rng.choice((1, max(e[4] // 2, 1), e[4]))
                 if fits and r > 0.75:
                     ref += 1
-                    m = pack_replace(e[0], ref, shs, cfg.base_px + lvl * cfg.tick)
+                    m = pack_replace(e[0], ref, shs, cfg.px(sym, lvl))
                 else:
                     m = rng.choice((pack_delete(e[0]), pack_exec(e[0], q), pack_cancel(e[0], q)))
             else:

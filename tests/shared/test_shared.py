@@ -71,16 +71,44 @@ def test_random_traffic_agrees():
 
 
 # ------------------------------------------------------------------ packets
-@bug(8, "one packet with too high a sequence number silences the design")
-@pytest.mark.parametrize("kind", ("data", "heartbeat"))
-def test_bug_one_wrong_sequence_number(kind):
-    second = frame(2, SYSTEM) if kind == "data" else frame(2)
-    wrong = bytearray(second)
-    wrong[54] ^= 0x01                                                # one bit: 2 becomes 2 + 2^40
+@pytest.mark.parametrize("kind", ("data", "heartbeat", "end of session"))
+def test_one_wrong_sequence_number(kind):
+    """Until 2026-12-27 the five intact packets with the right numbers behind it counted as duplicates, and so did everything else until a reset."""
+    second = frame(2, SYSTEM) if kind == "data" else frame(2, count=0 if kind == "heartbeat" else I.EOS_COUNT)
     good = [frame((3 if kind == "data" else 2) + i, sell(10 + i, 20 - i)) for i in range(5)]
-    due = lambda x: (lambda r: r.best() == (None, px(16)) and r.n["orders"] == 1)(same([frame(1, sell(1, 30)), bytes(x)] + good))
-    control(due(second))
-    assert due(wrong)                                                # five intact packets with the right numbers follow
+    due = lambda r: r.best() == (None, px(16)) and r.n["orders"] == 1 and r.n["dups"] == 0
+    assert due(same([frame(1, sell(1, 30)), second] + good))
+    for bit in range(64):                                            # one bit of the number is wrong
+        wrong = bytearray(second)
+        wrong[59 - bit // 8] ^= 1 << bit % 8
+        r = same([frame(1, sell(1, 30)), bytes(wrong)] + good)
+        if bit >= 7:                                                 # 128 or more ahead: not used, and one message is missing if it had one
+            assert due(r) and (r.n["far"], r.n["gaps"]) == (1, kind == "data")
+
+
+@pytest.mark.parametrize("bit", range(2, 7))
+def test_limit_a_slightly_wrong_number_is_believed(bit):
+    """Less than 128 ahead looks like a loss.  The packets behind it count as duplicates until the feed has got there, and no longer."""
+    wrong = frame(2 + (1 << bit), SYSTEM)
+    r = same([frame(1, sell(1, 30)), wrong] + [frame(3 + i, sell(10 + i, 29 - i % 8)) for i in range(140)])
+    assert (r.n["far"], r.n["gaps"], r.n["dups"]) == (0, 1, 1 << bit) and r.n["msgs"] == 2 + 140 - (1 << bit)
+
+
+def test_after_a_long_outage_the_second_packet_counts():
+    r = same([frame(1, sell(1, 30)), frame(1000, sell(2, 20)), frame(1001, sell(3, 24)), frame(1002, sell(4, 23))])
+    assert (r.n["far"], r.n["gaps"], r.n["msgs"]) == (1, 1, 3) and r.orders() == [(AAPL, 100, px(24))] and r.best() == (None, px(23))
+    r = same([frame(1, sell(1, 30)), frame(1000, sell(2, 20)), frame(1001), frame(1001), frame(1001, sell(3, 24))])      # a heartbeat confirms nothing
+    assert (r.n["far"], r.n["gaps"], r.n["msgs"]) == (3, 1, 2) and r.orders() == [(AAPL, 100, px(24))]
+
+
+def test_two_wrong_numbers_that_do_not_agree():
+    r = same([frame(1, sell(1, 30)), frame(5000, SYSTEM), frame(90_000, SYSTEM), frame(5001, SYSTEM), frame(2, sell(2, 20))])
+    assert (r.n["far"], r.n["gaps"], r.n["msgs"]) == (3, 0, 2) and r.n["orders"] == 1
+
+
+def test_limit_two_wrong_numbers_that_agree():
+    r = same([frame(1, sell(1, 30)), frame(5000, SYSTEM), frame(5001, SYSTEM)] + [frame(2 + i, sell(10 + i, 20)) for i in range(5)])
+    assert (r.n["far"], r.n["gaps"], r.n["dups"], r.n["orders"]) == (1, 1, 5, 0)     # nothing in the feed tells this from an outage: silence, as before
 
 
 def test_limit_packet_that_arrives_late():
@@ -96,16 +124,16 @@ def test_limit_trades_on_with_messages_missing():
 
 
 def test_limit_start_in_the_middle_of_the_day():
-    r = same([frame(5_000_000, sell(1, 20))])
-    assert r.n["gaps"] == 0 and r.n["orders"] == 1                   # 4,999,999 messages are missing: no counter says so
+    r = same([frame(5_000_000, sell(1, 20)), frame(5_000_001, sell(2, 24))])
+    assert (r.n["far"], r.n["gaps"]) == (1, 1) and r.orders() == [(AAPL, 100, px(24))]      # the first packet is not used.  5,000,000 messages are missing: one gap
 
 
 def test_limit_new_session_and_end_of_session():
     r = same([frame(1, sell(1, 30)), frame(2, count=I.EOS_COUNT), frame(2, sell(2, 20))])
     assert r.n["eos"] == 1 and r.best() == (None, px(20)) and r.n["orders"] == 1    # the end of the session clears nothing and stops nothing
-    r = same([frame(900, sell(1, 30)), frame(1, sell(2, 20), session=b"MDPIPE0002")])
+    r = same([frame(90, sell(1, 30)), frame(1, sell(2, 20), session=b"MDPIPE0002")])
     assert r.n["frm_bad"] == 1 and r.best() == (None, px(30))
-    r = same([frame(900, sell(1, 30)), frame(1, sell(2, 20))])       # and after the host has set the new name the numbers start again: only a reset helps
+    r = same([frame(90, sell(1, 30)), frame(1, sell(2, 20))])       # and after the host has set the new name the numbers start again: only a reset helps
     assert r.n["dups"] == 1 and r.best() == (None, px(30))
 
 
@@ -121,11 +149,9 @@ def test_limit_vlan_tag_and_ip_options():
     assert same([tagged, options]).n["frm_bad"] == 2
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG of the model only: its sequence number does not wrap at 2^64, docs/research/SHARED.md")
-def test_bug_model_sequence_number_beyond_64_bits():
-    r = run([(CFG, [frame(2**64 - 1, sell(1, 30)), frame(0, sell(2, 28))])])[0]
-    control(r["rtl"] == r["cpp"] and r["rtl"].n["msgs"] == 2)
-    assert r["model"] == r["rtl"]
+def test_sequence_number_beyond_64_bits():
+    r = same([frame(2**64 - 3, SYSTEM), frame(2**64 - 2, sell(1, 30), SYSTEM), frame(0, sell(2, 28))])
+    assert (r.n["far"], r.n["gaps"], r.n["msgs"]) == (1, 1, 3) and r.best() == (None, px(28))
 
 
 # ------------------------------------------------------------------ messages
@@ -222,7 +248,10 @@ def test_limit_drops_do_not_tell_a_loss_from_a_foreign_message():
     assert (lost.drop, foreign.drop) == ([COLLISION, UNK_REF], [NOT_WATCHED, UNK_REF])
     left = same([frame(1, sell(1, 30)), frame(2, I.pack_replace(1, 2, 100, px(I.N_LVL)))])          # an order of a watched stock leaves the window
     never = same([frame(1, sell(1, 30)), frame(2, I.pack_replace(77, 2, 100, px(I.N_LVL)))])        # one of a foreign stock was never in it
-    assert (left.drop, left.n) == (never.drop, never.n) and left.best() != never.best()
+    assert (left.drop, never.drop) == ([BAD_PRICE], [UNK_REF]) and left.best() != never.best()      # until 2026-12-27 both were BAD_PRICE
+    left = same([frame(1, sell(1, 30)), frame(2, I.pack_replace(1, 2, 100, px(I.N_LVL))), frame(3, I.pack_replace(2, 3, 100, px(20)))])        # it comes back: lost
+    never = same([frame(1, sell(1, 30)), frame(2, I.pack_replace(77, 2, 100, px(I.N_LVL))), frame(3, I.pack_replace(2, 3, 100, px(20)))])     # never ours
+    assert (left.drop[1:], never.drop[1:]) == ([UNK_REF], [UNK_REF]) and left.best() == (None, None) and never.best() == (None, px(30))
 
 
 def test_limit_buys_on_a_crossed_book():
@@ -230,6 +259,14 @@ def test_limit_buys_on_a_crossed_book():
     r = same(frames)
     assert r.best() == (px(22), px(20)) and r.n["orders"] == 1
     assert same(frames, I.Cfg(sig_en=1, sig_edge=15)).n["orders"] == 0                              # with the microprice condition nothing leaves
+
+
+def test_guard_against_a_crossed_book():
+    crossed, on = [frame(1, buy(1, 22)), frame(2, sell(2, 20))], I.Cfg(x_guard=1)
+    assert same(crossed, on).orders() == [] and same(crossed, on).best() == (px(22), px(20))
+    assert same(crossed + [frame(3, I.pack_delete(1))], on).orders() == [(AAPL, 100, px(20))]       # the bid goes, and the offer is one that can exist
+    assert same([frame(1, buy(1, 20)), frame(2, sell(2, 20))], on).orders() == []                  # locked
+    assert same([frame(1, buy(1, 19)), frame(2, sell(2, 20))], on).orders() == [(AAPL, 100, px(20))]
 
 
 # ------------------------------------------------------------------ trigger and order

@@ -2,6 +2,7 @@
 //
 // Written from Nasdaq's specification (MoldUDP64, V 1.00) and the rules of docs/ITCH50.md.  The RTL, the C++ port and the Python model go through a packet block by block
 // and count.  Here a packet is taken apart first, and then every message has a number: `next` is the lowest one that nobody has seen yet, and nothing below it is wanted.
+// A packet FAR or more numbers above `next` is not believed.  It only shows a place, and the next one that begins there, or less than FAR behind it, and has a message proves it right.
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -11,6 +12,7 @@
 
 namespace mold {
 constexpr size_t HEADERS = 62;                                               // Ethernet 14, IPv4 20, UDP 8, MoldUDP64 20
+constexpr uint64_t FAR = 128;                                                // more messages than a packet of 1,514 bytes has
 constexpr unsigned END = 0xFFFF, SHORTEST = 12;                              // count: end of session.  Length: a shorter block ends the packet, see docs/ITCH50.md
 
 inline uint64_t big(const uint8_t* p, int n) { uint64_t v = 0; while (n--) v = v << 8 | *p++; return v; }
@@ -40,31 +42,41 @@ inline Packet read(const uint8_t* f, size_t n, unsigned port, const uint8_t* ses
     return p;
 }
 
-// What a packet is to a receiver, for the count of what the traffic has covered.  what: heartbeat, end of session, data.  where: its number is behind, as expected, ahead, or behind with
-// some messages that are new.  whole: yes, cut behind a complete message, cut before the first one
+// What a packet is to a receiver, for the count of what the traffic has covered.  what: heartbeat, end of session, data.  where: its number is behind, as expected, ahead, behind with
+// some messages that are new, so far ahead that it is not used, or that far but confirmed.  whole: yes, cut behind a complete message, cut before the first one
 struct Kind { int what, where, whole; };
 
 struct Receiver {
-    std::optional<uint64_t> next;                                            // nothing before the first packet, whose number is taken as it is
-    struct { uint32_t good, bad, heartbeats, ends, gaps, cut, fresh, again; } n{};
+    uint64_t next = 1;                                                       // the first message of the day has number 1
+    std::optional<uint64_t> shown;                                           // where a feed far ahead would go on, if the one packet that says so is right
+    struct { uint32_t good, bad, heartbeats, ends, gaps, cut, fresh, again, far; } n{};
+    static bool from_on(uint64_t place, uint64_t x) { return x >= place && x - place < FAR; }
+    enum Where { BEHIND, EXPECTED, AHEAD, PARTLY, UNUSED, CONFIRMED };
+    Where where(const Packet& p) const {
+        const uint64_t size = p.blocks.size();
+        if (p.number < next) return size > next - p.number ? PARTLY : BEHIND;
+        if (from_on(next, p.number)) return p.number == next ? EXPECTED : AHEAD;
+        return shown && size && from_on(*shown, p.number) ? CONFIRMED : UNUSED;
+    }
     std::optional<Kind> kind(const Packet& p) const {                        // before take()
         if (!p.ours) return {};
-        const uint64_t from = next.value_or(p.number);
-        const int what = p.count == 0 ? 0 : p.count == END ? 1 : 2;
-        return Kind{what, p.number > from ? 2 : p.number == from ? 1 : what == 2 && p.number + p.blocks.size() > from ? 3 : 0, !p.cut ? 0 : p.blocks.empty() ? 2 : 1};
+        return Kind{p.count == 0 ? 0 : p.count == END ? 1 : 2, where(p), !p.cut ? 0 : p.blocks.empty() ? 2 : 1};
     }
-    size_t take(const Packet& p) {                                           // how many messages at the front of the packet have been there before.  The others are new
+    size_t take(const Packet& p) {                                           // how many messages at the front of the packet are not wanted.  The others are new
         if (!p.ours) { n.bad++; return 0; }
-        const uint64_t size = p.blocks.size(), from = next.value_or(p.number);
-        const size_t old = size_t(p.number < from ? std::min(from - p.number, size) : 0);
+        const uint64_t size = p.blocks.size();
         n.good++;
+        n.cut += p.cut;
+        const Where w = where(p);
+        if (w == UNUSED) { n.far++; shown = p.number + size; return size_t(size); }
+        const size_t old = size_t(p.number < next ? std::min(next - p.number, size) : 0);
         n.heartbeats += p.count == 0;
         n.ends += p.count == END;
-        n.gaps += p.number > from;
-        n.cut += p.cut;
+        n.gaps += p.number > next;
         n.again += uint32_t(old);
         n.fresh += uint32_t(size - old);
-        next = std::max(from, p.number + size);
+        if (p.number >= next) shown.reset();                                 // the feed is where it should be.  An old packet says nothing about that
+        next = p.number >= next ? p.number + size : std::max(next, p.number + size);       // behind 2^64 - 1 comes 0
         return old;
     }
 };

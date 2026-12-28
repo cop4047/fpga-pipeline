@@ -2,7 +2,7 @@
 // each packet that moves the design's book.  Everything else stays as it was, up to the end of the window.  RTL, port and model do the same with a gap: packets.cpp, line.cpp.
 //
 //   loss go FOLDER PART PARTS         the design as it is: it goes on with the next packet
-//   loss reset FOLDER PART PARTS      a reset at the gap instead: the book starts again, empty.  Here every EACH-th packet, as a gap does not tell what is missing
+//   loss reset FOLDER PART PARTS      a reset at the gap instead: the book starts again, empty, and without the next packet, whose number the framer does not believe yet.  Here every EACH-th packet, as a gap does not tell what is missing
 //
 // One line per lost packet, see COLUMNS in run.py.  "Wrong" compares with the same design without the loss, "gone" with the exchange's own book.
 #include <algorithm>
@@ -85,7 +85,8 @@ struct Exchange {                                                            // 
     }
     uint64_t mask(int s, int side) const {                                   // the levels of the design's price window at which somebody has an order
         uint64_t x = 0;
-        for (auto it = book[s][side].lower_bound(c.base_px); it != book[s][side].end() && it->first < c.base_px + N_LVL * TICK; ++it) if ((it->first - c.base_px) % TICK == 0) x |= 1ull << (it->first - c.base_px) / TICK;
+        const uint32_t base = c.base_px[size_t(s)];
+        for (auto it = book[s][side].lower_bound(base); it != book[s][side].end() && it->first < base + N_LVL * TICK; ++it) if ((it->first - base) % TICK == 0) x |= 1ull << (it->first - base) / TICK;
         return x;
     }
 };
@@ -163,7 +164,7 @@ int main_(const std::string& how, const std::string& dir, size_t part, size_t pa
                 const Step& t = steps[j];
                 Seen s;
                 own += about[t.sym];
-                b->message(t.m, t.len, s);
+                if (!reset || j >= first[std::min(i + 2, v.fr.size())]) b->message(t.m, t.len, s);      // after a reset the next packet is far ahead and only the one behind it is believed
                 const Top top(b->mask_[t.sym][0], b->mask_[t.sym][1]);
                 if (!(top == t.top)) { wrong++; last = t.at - t0; }
                 gone += (top.bid < 64 && !(t.bids >> top.bid & 1)) || (top.ask < 64 && !(t.asks >> top.ask & 1));
@@ -184,7 +185,7 @@ int main_(const std::string& how, const std::string& dir, size_t part, size_t pa
                 off += !(top == Top(end->mask_[s][0], end->mask_[s][1]));
                 ghost_top += ask_gone || (top.bid < 64 && !(bids[s] >> top.bid & 1));
                 // nobody offers at the limit or below, but the design thinks so: the trigger is used up, and the next offer brings no order
-                stuck += ask_gone && v.cfg.base_px + uint32_t(top.ask) * TICK <= v.cfg.buy_px && (x.book[s][1].empty() || x.book[s][1].begin()->first > v.cfg.buy_px);
+                stuck += ask_gone && v.cfg.base_px[size_t(s)] + uint32_t(top.ask) * TICK <= v.cfg.buy_px[size_t(s)] && (x.book[s][1].empty() || x.book[s][1].begin()->first > v.cfg.buy_px[size_t(s)]);
             }
             std::printf("%zu %zu %zu %llu %llu %llu %llu %llu %zu %zu %zu %zu %zu %llu %llu %llu %llu\n", i, first[i + 1] - first[i], steps.size() - first[i + 1], (unsigned long long)own, (unsigned long long)(steps.back().at - t0), (unsigned long long)wrong,
                         (unsigned long long)gone, (unsigned long long)last, ghosts, holes, off, ghost_top, stuck, (unsigned long long)orders, (unsigned long long)missing, (unsigned long long)more, (unsigned long long)empty);

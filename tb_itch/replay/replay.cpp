@@ -117,10 +117,17 @@ int main(int argc, char** argv) {
     VerilatedContext ctx;
     ctx.commandArgs(argc, argv);
     Vmdp_itch_top d{&ctx};
+    d.m_tready = 1;                                  // a MAC that takes every beat at once
     auto num = [&](const char* k) { return std::stoull(cfg.at(k)); };
-    d.cfg_md_dport = num("md_dport"); d.cfg_base_px = num("base_px"); d.cfg_buy_px = num("buy_px"); d.cfg_qty = num("qty");
+    const auto per_stock = [&](auto& port, const char* k) {          // one value for all stocks, or one per stock with commas between them
+        std::istringstream is(cfg.at(k));
+        std::string one;
+        for (int i = 0; i < 8; i++) { if (i == 0 || is.peek() != EOF) std::getline(is, one, ','); port[i] = uint32_t(std::stoull(one)); }
+    };
+    d.cfg_md_dport = num("md_dport"); per_stock(d.cfg_base_px, "base_px"); per_stock(d.cfg_buy_px, "buy_px"); d.cfg_qty = num("qty");
     d.cfg_en = num("en"); d.cfg_sig_en = num("sig_en"); d.cfg_sig_edge = num("sig_edge"); d.cfg_max_qty = num("max_qty");
-    d.cfg_max_exp = num("max_exp"); d.cfg_col_lo = num("col_lo"); d.cfg_col_hi = num("col_hi"); d.risk_kill = num("kill");
+    d.cfg_max_exp = num("max_exp"); per_stock(d.cfg_col_lo, "col_lo"); per_stock(d.cfg_col_hi, "col_hi"); d.risk_kill = num("kill");
+    d.cfg_x_guard = cfg.count("x_guard") ? num("x_guard") : 0;          // folders from before 2026-12-27 do not say
     d.cfg_dst_mac = num("dst_mac"); d.cfg_src_mac = num("src_mac"); d.cfg_src_ip = num("src_ip"); d.cfg_dst_ip = num("dst_ip");
     d.cfg_sport = num("sport"); d.cfg_odport = num("o_dport"); d.cfg_tif = num("tif"); d.cfg_min_qty = num("min_qty");
     d.cfg_trading = cfg.count("trading") ? num("trading") : 0xFF;       // folders from before 2026-12-24 do not say

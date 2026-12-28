@@ -73,6 +73,8 @@ struct Out {                                                                 // 
     bool bid = false, ask = false, whole = false;                            // whole: an E, C or X that takes the whole order
     uint32_t bpx = 0, apx = 0, px = 0, px2 = 0;                              // best prices; price of the order; U: its new price
     int why = -1;                                                            // -1: no decision.  0: an order at apx.  else: the reasons of the risk gate
+    bool elsewhere = false;                                                  // coverage only: refused for its price, which is a level of another stock
+    bool held = false;                                                       // coverage only: the guard against a locked or crossed book held an order back
     int others = 0;                                                          // coverage only: how many orders were in the set of a new one
 };
 
@@ -135,11 +137,13 @@ struct Ref {
         }
         return why == TAKEN && others == WAYS ? COLLISION : why;
     }
-    bool in_window(uint32_t px) const { return px >= c.base_px && (px - c.base_px) % STEP == 0 && (px - c.base_px) / STEP < uint32_t(LEVELS); }
+    bool in_window(int s, uint32_t px) const { const uint32_t b = c.base_px[size_t(s)]; return px >= b && (px - b) % STEP == 0 && (px - b) / STEP < uint32_t(LEVELS); }
+    bool nowhere(uint32_t px) const { for (int s = 0; s < SYMS; s++) if (in_window(s, px)) return false; return true; }        // coverage only, for a message whose stock is not known
 
     bool wants(int s) const {                                                // the trigger's condition
         const auto &a = book[s][ASK], &b = book[s][BID];
-        if (!c.en || a.empty() || a.begin()->first > c.buy_px) return false;
+        if (!c.en || a.empty() || a.begin()->first > c.buy_px[size_t(s)]) return false;
+        if (c.x_guard && !b.empty() && b.rbegin()->first >= a.begin()->first) return false;                // the own book is locked or crossed
         if (!c.sig_en) return true;
         if (b.empty() || b.rbegin()->first >= a.begin()->first) return false;
         const uint64_t ticks = (a.begin()->first - b.rbegin()->first) / STEP, as = a.begin()->second.shs, sum = as + b.rbegin()->second.shs;
@@ -151,10 +155,11 @@ struct Ref {
         if ((o.ask = !a.empty())) o.apx = a.begin()->first;
         const bool now = wants(o.sym);
         if (now && !was[o.sym]) {
-            o.why = (c.qty == 0 || c.qty > c.max_qty || c.qty >= 1'000'000 ? 1 : 0) | (o.apx < c.col_lo || o.apx > std::min(c.col_hi, 1'999'999'900u) ? 2 : 0) |
+            o.why = (c.qty == 0 || c.qty > c.max_qty || c.qty >= 1'000'000 ? 1 : 0) | (o.apx < c.col_lo[size_t(o.sym)] || o.apx > std::min(c.col_hi[size_t(o.sym)], 1'999'999'900u) ? 2 : 0) |
                     (sent[o.sym] + c.qty > c.max_exp ? 4 : 0) | (c.kill ? 8 : 0);
             if (!o.why) sent[o.sym] += c.qty;
         }
+        o.held = c.x_guard && !now && o.bid && o.ask && o.bpx >= o.apx && c.en && !c.sig_en && o.apx <= c.buy_px[size_t(o.sym)];
         was[o.sym] = now;
     }
     Out apply(const Msg& m) {
@@ -171,11 +176,12 @@ struct Ref {
             int sym = SYMS;
             while (--sym >= 0 && c.watch[sym] != get(b + 24, 8)) {}
             const int full = taken(ref, ~ref, o.others);
-            o.also = uint16_t((sym < 0) << NOT_WATCHED | !in_window(px) << BAD_PRICE | !shs << BAD_QTY | (full ? 1 << full : 0));
+            for (int i = 0; i < sym; i++) if (c.watch[i] == c.watch[sym]) sym = i;               // listed twice: the first counts, and its window
+            const bool no_level = sym < 0 ? nowhere(px) : !in_window(sym, px);
+            o.also = uint16_t((sym < 0) << NOT_WATCHED | no_level << BAD_PRICE | !shs << BAD_QTY | (full ? 1 << full : 0));
             if (b[19] != 'B' && b[19] != 'S') return refuse(BAD_SIDE);
             if (sym < 0) return refuse(NOT_WATCHED);
-            for (int i = 0; i < sym; i++) if (c.watch[i] == c.watch[sym]) sym = i;               // listed twice: the first counts
-            if (!in_window(px)) return refuse(BAD_PRICE);
+            if (no_level) { o.elsewhere = !nowhere(px); return refuse(BAD_PRICE); }
             if (!shs) return refuse(BAD_QTY);
             if (full) return refuse(full);
             o.moved = true;
@@ -190,8 +196,10 @@ struct Ref {
         const uint64_t ref2 = get(b + 19, 8);
         const auto it = live.find(ref);
         const int full = t == 'U' ? taken(ref2, ref, o.others) : 0;
-        o.also = uint16_t((t != 'D' && !shs) << BAD_QTY | (it == live.end()) << UNK_REF | (full ? 1 << full : 0));
-        if (t == 'U' && !in_window(px2)) o.what = BAD_PRICE;
+        const bool no_level = t == 'U' && (it == live.end() ? nowhere(px2) : !in_window(it->second.sym, px2));
+        o.also = uint16_t((t != 'D' && !shs) << BAD_QTY | no_level << BAD_PRICE | (it == live.end()) << UNK_REF | (full ? 1 << full : 0));
+        if (t == 'U' && it == live.end()) o.what = UNK_REF;                  // first: only the old order tells the stock, and with it the window
+        else if (no_level) { o.what = BAD_PRICE; o.elsewhere = !nowhere(px2); }
         else if (t != 'D' && !shs) o.what = BAD_QTY;
         else if (it == live.end()) o.what = UNK_REF;
         else o.what = uint8_t(full);
@@ -247,7 +255,7 @@ struct Cover {
     // last: about the last place of a set.  0: an order gets it d cycles after it was given back.  1: an order is refused d cycles after it was taken.
     // WHO: an Add, the new order of a replace, the same with the old one in the same set
     uint64_t set[3][5][4] = {}, last[2][3][4] = {};
-    uint64_t slot[8][5][3][4] = {}, level[3][3][5][4] = {}, reason[7][10] = {}, full[7][10] = {}, both[7][10][10] = {}, half[10] = {}, fire[8] = {}, risk[4] = {}, run[8] = {}, ignored = 0;
+    uint64_t slot[8][5][3][4] = {}, level[3][3][5][4] = {}, reason[7][10] = {}, full[7][10] = {}, both[7][10][10] = {}, half[10] = {}, fire[8] = {}, risk[4] = {}, run[8] = {}, window[2] = {}, guard = 0, ignored = 0;
     struct Write { long t; int kind; uint64_t ref; };
     struct Step { long t; int kind, sym, side; uint32_t px; };
     std::deque<Write> writes;
@@ -290,6 +298,8 @@ struct Cover {
         }
         if (o.why >= 0) fire[o.what ? 7 : k]++;
         for (int i = 0; i < 4; i++) risk[i] += o.why > 0 && o.why >> i & 1;
+        if (o.elsewhere) window[k == 6]++;
+        if (o.held) guard++;
         const bool asked = o.what == TAKEN || o.what == COLLISION || o.what == DUP_REF;
         if (k < 2 && asked) place(t, 0, ref, o);
         auto wrote = [&](long at, int kind, uint64_t x) { writes.push_back({at, kind, x}); };
@@ -323,6 +333,7 @@ struct Cover {
         for (int a = 0; a < 8; a++) std::printf("fire %c %llu\n", a < 7 ? TYPES[a] : 'H', (unsigned long long)fire[a]);
         for (int i = 0; i < 4; i++) std::printf("risk %d %llu\n", i, (unsigned long long)risk[i]);
         for (int i = 0; i < 8; i++) std::printf("run %d %llu\n", 1 << (i + 1), (unsigned long long)run[i]);
+        std::printf("window A %llu\nwindow U %llu\nguard held %llu\n", (unsigned long long)window[0], (unsigned long long)window[1], (unsigned long long)guard);
         std::printf("count ignored %llu\n", (unsigned long long)ignored);
     }
 };
@@ -381,7 +392,7 @@ struct Bench {
     Sink sink;
     Queue q;
     uint64_t seq = 1;
-    struct { uint32_t good, hb, fcs, msgs, ign, drop, ord, rej, sent, lost, bad, eos, gap, dup, cut; } n{};      // the last five stay 0 here: tests/mold/line.cpp has traffic for them
+    struct { uint32_t good, hb, fcs, msgs, ign, drop, ord, rej, sent, lost, bad, eos, gap, dup, cut, far; } n{}; // the last six stay 0 here: tests/mold/line.cpp has traffic for them
     template <class T> struct Due { long at; T v; };
     std::deque<Due<Out>> tob, rej;
     std::deque<Due<int>> drop;
@@ -402,7 +413,8 @@ struct Bench {
         std::vprintf(fmt, a);
         std::printf("\n");
         va_end(a);
-        std::printf("base %u buy %u qty %u en %d signal %d edge %u limits %u %u collar %u..%u kill %d\n", c.base_px, c.buy_px, c.qty, c.en, c.sig_en, c.sig_edge, c.max_qty, c.max_exp, c.col_lo, c.col_hi, c.kill);
+        std::printf("qty %u en %d signal %d edge %u limits %u %u kill %d guard %d\n", c.qty, c.en, c.sig_en, c.sig_edge, c.max_qty, c.max_exp, c.kill, c.x_guard);
+        for (size_t s = 0; s < size_t(SYMS); s++) std::printf("  stock %zu: base %u buy %u collar %u..%u\n", s, c.base_px[s], c.buy_px[s], c.col_lo[s], c.col_hi[s]);
         for (const Past& p : past) {
             std::printf("  cycle %ld: %s ->", p.at, text(p.m).c_str());
             if (p.o.what) std::printf(p.o.moved ? " new order refused %d" : " refused %d", p.o.what);
@@ -501,15 +513,18 @@ struct Bench {
         q = Queue{};
         waiting = 0;
         n = {};
-        seq = junk();
+        seq = 1;                                                             // other numbers: tests/mold/line.cpp
         past.clear();
         tob.clear();
         drop.clear();
         rej.clear();
         ord.clear();
         [](auto& x) { if constexpr (requires { x.cfg_trading; }) x.cfg_trading = CData((1 << SYMS) - 1); }(d);      // commit a77cf2e gives the design trading halts.  This traffic has none
-        d.cfg_md_dport = c.md_dport; d.cfg_base_px = c.base_px; d.cfg_buy_px = c.buy_px; d.cfg_qty = c.qty; d.cfg_en = c.en; d.cfg_sig_en = c.sig_en; d.cfg_sig_edge = CData(c.sig_edge);
-        d.cfg_max_qty = c.max_qty; d.cfg_max_exp = c.max_exp; d.cfg_col_lo = c.col_lo; d.cfg_col_hi = c.col_hi; d.risk_kill = c.kill; d.risk_exp_clr = 0;
+        d.m_tready = 1;                                                      // a MAC that takes every beat at once
+        const auto prices = [](auto& port, const PerStock& v) { if constexpr (requires { port[0]; }) for (size_t i = 0; i < size_t(SYMS); i++) port[i] = v[i]; else port = QData(v[1]) << 32 | v[0]; };    // 2 stocks: 64 bits, not an array
+        prices(d.cfg_base_px, c.base_px); prices(d.cfg_buy_px, c.buy_px); prices(d.cfg_col_lo, c.col_lo); prices(d.cfg_col_hi, c.col_hi); d.cfg_x_guard = c.x_guard;
+        d.cfg_md_dport = c.md_dport; d.cfg_qty = c.qty; d.cfg_en = c.en; d.cfg_sig_en = c.sig_en; d.cfg_sig_edge = CData(c.sig_edge);
+        d.cfg_max_qty = c.max_qty; d.cfg_max_exp = c.max_exp; d.risk_kill = c.kill; d.risk_exp_clr = 0;
         d.cfg_dst_mac = c.dst_mac; d.cfg_src_mac = c.src_mac; d.cfg_src_ip = c.src_ip; d.cfg_dst_ip = c.dst_ip; d.cfg_sport = c.sport; d.cfg_odport = c.o_dport; d.cfg_ip_csum = ip_sum(c);
         d.cfg_session[0] = IData(get(c.session + 6, 4)); d.cfg_session[1] = IData(get(c.session + 2, 4)); d.cfg_session[2] = IData(get(c.session, 2));
         for (int i = 0; i < SYMS; i++) { d.cfg_watch[2 * i] = IData(c.watch[i]); d.cfg_watch[2 * i + 1] = IData(c.watch[i] >> 32); }
@@ -616,7 +631,7 @@ struct Bench {
             {"lat_cnt", {d.lat_cnt, n.sent}}, {"orders on the wire", {n.sent + n.lost, n.ord}}, {"C++ messages", {port->k.msgs, n.msgs}}, {"C++ ignored", {port->k.ignored, n.ign}},
             {"C++ drops", {port->k.drops, n.drop}}, {"C++ orders", {port->k.orders, n.ord}}, {"C++ rejects", {port->k.rejects, n.rej}}, {"C++ frames", {port->k.frm_good, n.good}}, {"C++ heartbeats", {port->k.heartbeats, n.hb}},
             {"C++ bad frames", {port->k.frm_bad, n.bad}}, {"C++ ends of session", {port->k.eos, n.eos}}, {"C++ gaps", {port->k.gaps, n.gap}}, {"C++ duplicates", {port->k.dups, n.dup}},
-            {"C++ cut packets", {port->k.trunc, n.cut}}};
+            {"C++ cut packets", {port->k.trunc, n.cut}}, {"cnt_far", {d.cnt_far, n.far}}, {"C++ packets far ahead", {port->k.far, n.far}}};
         for (const auto& [name, x] : v) if (x[0] != x[1]) fail("%s is %u, expected %u", name, x[0], x[1]);
         if (!TWO && q.peak != waiting) fail("the queue held %d orders at most, expected %d", waiting, q.peak);
         account();
@@ -633,7 +648,8 @@ struct Gen {
     std::array<Named, 4> last{};                                             // what the last four messages named, newest first
     long left = 0;
     int pair[SYMS] = {}, empty[SYMS] = {};                                   // touch(): 1 + side whose best level goes next, 1 + side that is being emptied
-    int target = 0, sym = 0, sym2 = 0, mid = 32, width = 32, scale = 0, levels = LEVELS, run = 0;
+    int target = 0, sym = 0, sym2 = 0, width = 32, scale = 0, run = 0;
+    int mid[SYMS], levels[SYMS];
     bool filling = false, stack = false, tiny = false, wear = false;         // stack: the whole table on one level.  tiny: a packet of the shortest messages.  wear: orders of one stock, without end
     bool restart = false;                                                    // goes on after a reset where the last episode was cut off: same setup, same prices
     std::array<uint64_t, 28> hot{};                                          // four sets, seven references each
@@ -642,13 +658,14 @@ struct Gen {
     int run_sym = 0, run_side = 0;
 
     Gen(Rng& rng, const Cfg& cfg, Ref& ref) : r(rng), c(cfg), k(ref) {
-        levels = int(std::min<uint64_t>(LEVELS, (0xFFFFFFFFull - c.base_px) / STEP + 1));           // prices above 2^32 do not exist
-        for (Named& x : last) x = {r(), r(), 0, 0, c.base_px};
+        for (int s = 0; s < SYMS; s++) { levels[s] = int(std::min<uint64_t>(LEVELS, (0xFFFFFFFFull - c.base_px[size_t(s)]) / STEP + 1)); mid[s] = 32; }           // prices above 2^32 do not exist
+        for (Named& x : last) x = {r(), r(), 0, 0, c.base_px[0]};
     }
     uint64_t n(uint64_t m) { return r() % m; }
     bool p(int percent) { return n(100) < uint64_t(percent); }
-    uint32_t px(int lvl) const { return c.base_px + uint32_t(std::clamp(lvl, 0, levels - 1)) * STEP; }
-    int lvl(uint32_t x) const { return int((x - c.base_px) / STEP); }
+    uint32_t px(int s, int lvl) const { return c.base_px[size_t(s)] + uint32_t(std::clamp(lvl, 0, levels[s] - 1)) * STEP; }
+    int lvl(int s, uint32_t x) const { return int((x - c.base_px[size_t(s)]) / STEP); }
+    int turn(int s) const { return lvl(s, std::max(c.buy_px[size_t(s)], c.base_px[size_t(s)])); }       // the level where the trigger turns
 
     int first(int s) const { for (int i = 0; i < s; i++) if (c.watch[i] == c.watch[s]) return i; return s; }      // a stock listed twice has the first place only
     void phase(long budget) {
@@ -669,15 +686,15 @@ struct Gen {
         sym2 = first(p(40) ? 0 : int(n(SYMS)));
         for (int i = 0; i < SYMS; i++) pair[i] = empty[i] = 0;
         width = p(40) ? 3 + int(n(4)) : 32;
-        mid = std::clamp(p(60) ? lvl(std::max(c.buy_px, c.base_px)) - 2 + int(n(4)) : int(n(64)), 1, levels - 1);
+        for (int s = 0; s < SYMS; s++) mid[s] = std::clamp(p(60) ? turn(s) - 2 + int(n(4)) : int(n(64)), 1, std::max(levels[s] - 1, 1));
         scale = int(n(5));
         stack = filling && p(35);
         run = 0;
         if (stack) {
-            const int top = std::clamp(lvl(std::max(c.buy_px, c.base_px)), 2, levels - 2);
             run_sym = sym;
+            const int top = std::clamp(turn(run_sym), 2, std::max(levels[run_sym] - 2, 2));
             run_side = int(n(2));
-            run_px = p(70) ? px(top - (run_side == ASK ? 0 : 1)) : price(run_sym, run_side);
+            run_px = p(70) ? px(run_sym, top - (run_side == ASK ? 0 : 1)) : price(run_sym, run_side);
             scale = p(75) ? 3 : 0;
         }
         for (size_t s = 0; s < 4; s++) {
@@ -718,15 +735,16 @@ struct Gen {
     uint32_t price(int s, int side) {
         const auto& b = k.book[s][side];
         const int how = int(n(100));
-        if (how < 30) return px(lvl(last[n(4)].px));
-        if (how < 40) return px(lvl(last[n(2)].px) + int(n(5)) - 2);
+        const auto as = [&](const Named& x) { return lvl(x.sym, x.px); };    // the same level, if it was another stock
+        if (how < 30) return px(s, as(last[n(4)]));
+        if (how < 40) return px(s, as(last[n(2)]) + int(n(5)) - 2);
         if (how < 65 && !b.empty()) {                                        // one of the best levels, or next to the best
             const int step = int(n(7)) - 3;
-            if (p(50)) return px(lvl(side == ASK ? b.begin()->first : b.rbegin()->first) + step);
+            if (p(50)) return px(s, lvl(s, side == ASK ? b.begin()->first : b.rbegin()->first) + step);
             return best(s, side, n(5));
         }
         const int away = int(n(uint64_t(width)));
-        return p(88) ? px(side == ASK ? mid + away : mid - 1 - away) : px(int(n(64)));
+        return p(88) ? px(s, side == ASK ? mid[s] + away : mid[s] - 1 - away) : px(s, int(n(64)));
     }
     uint32_t best(int s, int side, uint64_t i) {                             // price of the i-th best level, or of the last one there is
         const auto& b = k.book[s][side];
@@ -791,9 +809,11 @@ struct Gen {
     Msg replace(uint64_t ref, uint64_t ref2, uint32_t shs, uint32_t x) { Msg m = blank('U', 35); put(put(put(put(&m.b[11], ref, 8), ref2, 8), shs, 4), x, 4); return m; }
 
     uint32_t off(uint32_t x) {                                               // a price near x that has no level, if not by accident
-        const uint32_t beyond = c.base_px + uint32_t(n(LEVELS)) * STEP;      // the window may end at 2^32: the levels behind that do not exist, and their prices must not be taken for small ones
-        const uint32_t bad[] = {x + 1, x - 1, x ^ 1u << n(32), c.base_px - STEP, c.base_px - 1, c.base_px + LEVELS * STEP, uint32_t(r()), 0, 0xFFFFFFFF, beyond};
-        return bad[n(10)];
+        const size_t s = p(60) ? size_t(last[0].sym) : n(SYMS), other = n(SYMS);
+        const uint32_t base = c.base_px[s], beyond = base + uint32_t(n(LEVELS)) * STEP;      // the window may end at 2^32: the levels behind that do not exist, and their prices must not be taken for small ones
+        const uint32_t bad[] = {x + 1, x - 1, x ^ 1u << n(32), base - STEP, base - 1, base + LEVELS * STEP, uint32_t(r()), 0, 0xFFFFFFFF, beyond,
+                                c.base_px[other] + uint32_t(n(LEVELS)) * STEP, c.base_px[other] + uint32_t(n(LEVELS)) * STEP, x - base + c.base_px[other]};      // a level of another stock
+        return bad[n(13)];
     }
     Msg misfit(Msg m) {                                                      // a replace whose new order cannot be stored
         if (p(25)) put(&m.b[27], 0, 4); else put(&m.b[31], off(uint32_t(get(&m.b[31], 4))), 4);
@@ -820,9 +840,9 @@ struct Gen {
     Msg touch() {
         const int s = p(75) ? sym : sym2;
         const auto &a = k.book[s][ASK], &b = k.book[s][BID];
-        const int top = std::clamp(lvl(std::max(c.buy_px, c.base_px)) - 1, 1, levels - 1);
+        const int top = std::clamp(turn(s) - 1, 1, std::max(levels[s] - 1, 1));
         const auto front = [&](int side) -> const Ref::Level& { return side == ASK ? a.begin()->second : b.rbegin()->second; };
-        const auto behind = [&](int side, int i, int ticks) { return px(lvl(best(s, side, uint64_t(i))) + (side == ASK ? ticks : -ticks)); };
+        const auto behind = [&](int side, int i, int ticks) { return px(s, lvl(s, best(s, side, uint64_t(i))) + (side == ASK ? ticks : -ticks)); };
         if (pair[s] && p(85)) {
             const int side = pair[s] - 1;
             pair[s] = 0;
@@ -833,10 +853,10 @@ struct Gen {
             if (!k.book[s][side].empty()) return whole(at_price(s, side, best(s, side, 0)));
             empty[s] = 0;
         }
-        if (a.empty() || a.begin()->first > c.buy_px || p(4)) return add(new_ref(r()), s, ASK, size_near(s, BID), px(top - int(n(3))));
+        if (a.empty() || a.begin()->first > c.buy_px[size_t(s)] || p(4)) return add(new_ref(r()), s, ASK, size_near(s, BID), px(s, top - int(n(3))));
         if (b.empty() || b.rbegin()->first >= a.begin()->first || p(4)) {
             if (!b.empty() && b.rbegin()->first >= a.begin()->first) return whole(at_price(s, BID, b.rbegin()->first));            // no signal on a crossed book
-            return add(new_ref(r()), s, BID, size_near(s, ASK), px(lvl(a.begin()->first) - 1 - int(n(p(80) ? 2 : 34))));
+            return add(new_ref(r()), s, BID, size_near(s, ASK), px(s, lvl(s, a.begin()->first) - 1 - int(n(p(80) ? 2 : 34))));
         }
         if (p(1)) empty[s] = 1 + int(n(2));
         if (p(30)) {
@@ -878,14 +898,14 @@ struct Gen {
         const auto l = here.find(run_px);
         const uint64_t many = l == here.end() ? 0 : l->second.who.size();
         // A small order opposite, so that the microprice condition looks at the total here.  Around 2^k orders some go: a count that is too short takes one for the last.
-        if (other.empty() && p(20)) return add(free_ref(), run_sym, 1 - run_side, 1 + uint32_t(n(5000)), px(lvl(run_px) + (run_side == ASK ? -1 : 1) * (1 + int(n(2)))));
+        if (other.empty() && p(20)) return add(free_ref(), run_sym, 1 - run_side, 1 + uint32_t(n(5000)), px(run_sym, lvl(run_sym, run_px) + (run_side == ASK ? -1 : 1) * (1 + int(n(2)))));
         if (many > 2 && ((many & (many - 1)) == 0 || ((many - 1) & (many - 2)) == 0) && p(40)) return whole(at_price(run_sym, run_side, run_px));
         return add(free_ref(), run_sym, run_side, shares(run_sym, run_side, run_px), run_px);
     }
     Msg take(uint64_t ref, uint32_t shs) { const char t = "ECX"[n(3)]; Msg m = blank(t, want_len(t)); put(put(&m.b[11], ref, 8), shs, 4); return m; }
     Msg whole(uint64_t ref) {                                                // the whole order goes, one way or another
         const int how = int(n(10));
-        return how < 5 ? del(ref) : how < 8 ? take(ref, k.live.at(ref).shs + uint32_t(p(20) && k.live.at(ref).shs < ~0u)) : misfit(replace(ref, new_ref(ref), 1 + uint32_t(n(999)), px(int(n(64)))));
+        return how < 5 ? del(ref) : how < 8 ? take(ref, k.live.at(ref).shs + uint32_t(p(20) && k.live.at(ref).shs < ~0u)) : misfit(replace(ref, new_ref(ref), 1 + uint32_t(n(999)), px(k.live.at(ref).sym, int(n(64)))));
     }
     uint32_t size_near(int s, int side) {                                    // about as much as the best price of that side has
         const auto& o = k.book[s][side];
@@ -905,8 +925,8 @@ struct Gen {
         if (style == FIRE && dice < (wear ? 99 : 92)) {                                    // in and out of the trigger with every message
             const int s = wear ? 0 : p(80) ? sym : int(n(SYMS));
             const auto& b = k.book[s][ASK];
-            if (!b.empty() && b.begin()->first <= c.buy_px) return del(at_price(s, ASK, b.begin()->first));
-            const uint32_t x = px(lvl(std::max(c.buy_px, c.base_px)) - int(n(3)));
+            if (!b.empty() && b.begin()->first <= c.buy_px[size_t(s)]) return del(at_price(s, ASK, b.begin()->first));
+            const uint32_t x = px(s, turn(s) - int(n(3)));
             return add(new_ref(r()), s, ASK, shares(s, ASK, x), x);
         }
         if (!run && p(3)) {                                                  // a run of hits on one level
@@ -954,9 +974,21 @@ Cfg random_cfg(Rng& r) {
     auto n = [&](uint64_t m) { return r() % m; };
     auto p = [&](int percent) { return n(100) < uint64_t(percent); };
     const uint32_t last = 2'000'000'000 - 32 * STEP;                         // half of the window above the highest price OUCH takes as a limit
-    c.base_px = p(50) ? 1'500'000 : p(30) ? uint32_t(r()) : p(30) ? uint32_t(0u - STEP * (1 + n(64)) + n(STEP)) : p(50) ? last : uint32_t(n(3));
-    const uint32_t top = uint32_t(std::min<uint64_t>(0xFFFFFFFFull, uint64_t(c.base_px) + 63ull * STEP));
-    c.buy_px = p(85) ? uint32_t(std::min<uint64_t>(top, uint64_t(c.base_px) + n(64) * STEP + (p(30) ? n(STEP) : 0))) : p(50) ? uint32_t(r()) : c.base_px - uint32_t(n(2));
+    const bool own = p(65), own_buy = p(80), collar = p(25);                 // own: every stock has a window of its own, anywhere or overlapping with that of another one
+    for (size_t s = 0; s < size_t(SYMS); s++) {
+        uint32_t& base = c.base_px[s];
+        if (s && !own) base = c.base_px[0];
+        else if (s && p(40)) base = c.base_px[n(s)] + uint32_t(int32_t(n(130)) - 65) * STEP + (p(30) ? uint32_t(n(STEP)) : 0);
+        else base = p(50) ? 1'500'000 : p(30) ? uint32_t(r()) : p(30) ? uint32_t(0u - STEP * (1 + n(64)) + n(STEP)) : p(50) ? last : uint32_t(n(3));
+        const uint32_t top = uint32_t(std::min<uint64_t>(0xFFFFFFFFull, uint64_t(base) + 63ull * STEP));
+        c.buy_px[s] = s && !own_buy ? c.buy_px[0] : p(85) ? uint32_t(std::min<uint64_t>(top, uint64_t(base) + n(64) * STEP + (p(30) ? n(STEP) : 0))) : p(50) ? uint32_t(r()) : base - uint32_t(n(2));
+        if (collar) {                                                        // price collar, often with a limit right at the prices of the orders
+            const uint32_t lo = p(70) && c.buy_px[s] >= base ? c.buy_px[s] - (c.buy_px[s] - base) % STEP - uint32_t(n(4)) * STEP : base + uint32_t(n(40)) * STEP;
+            c.col_lo[s] = lo + uint32_t(n(3)) - 1;
+            c.col_hi[s] = lo + uint32_t(n(p(50) ? 3 : 40)) * STEP + uint32_t(n(3)) - 1;
+        }
+    }
+    c.x_guard = p(40);
     c.qty = p(70) ? 100 : p(50) ? uint32_t(1 + n(999'999)) : uint32_t(999'998 + n(4)) * uint32_t(n(2));
     c.en = !p(3);
     c.kill = p(9);
@@ -964,11 +996,6 @@ Cfg random_cfg(Rng& r) {
     c.sig_edge = uint32_t(n(16));
     c.max_qty = p(80) ? 0xFFFFFFFF : c.qty + uint32_t(n(3)) - 1;
     c.max_exp = p(50) ? 0xFFFFFFFF : p(75) ? c.qty * uint32_t(n(p(50) ? 20 : 300)) + uint32_t(n(3)) - 1 : uint32_t(r());
-    if (p(25)) {                                                             // price collar, often with a limit right at the prices of the orders
-        const uint32_t lo = p(70) && c.buy_px >= c.base_px ? c.buy_px - (c.buy_px - c.base_px) % STEP - uint32_t(n(4)) * STEP : c.base_px + uint32_t(n(40)) * STEP;
-        c.col_lo = lo + uint32_t(n(3)) - 1;
-        c.col_hi = lo + uint32_t(n(p(50) ? 3 : 40)) * STEP + uint32_t(n(3)) - 1;
-    }
     c.tif = uint32_t(r()); c.min_qty = uint32_t(r()); c.md_dport = uint16_t(r()); c.sport = uint16_t(r()); c.o_dport = uint16_t(r());
     c.dst_mac = r() >> 16; c.src_mac = r() >> 16; c.src_ip = uint32_t(r()); c.dst_ip = uint32_t(r());
     for (uint8_t& x : c.ouch) x = uint8_t(r());
@@ -987,17 +1014,19 @@ struct Dump {                                                                // 
         std::filesystem::create_directories(d);
         bin.open(d + "/frames.bin", std::ios::binary);
         txt.open(d + "/expected.txt");
-        const std::pair<const char*, uint64_t> v[] = {{"base_px", c.base_px}, {"buy_px", c.buy_px}, {"qty", c.qty}, {"en", c.en}, {"md_dport", c.md_dport}, {"dst_mac", c.dst_mac}, {"src_mac", c.src_mac},
+        const auto list = [](const PerStock& v) { std::string t; for (size_t s = 0; s < size_t(SYMS); s++) t += (s ? "," : "") + std::to_string(v[s]); return t; };
+        txt << "CFG base_px " << list(c.base_px) << "\nCFG buy_px " << list(c.buy_px) << "\nCFG col_lo " << list(c.col_lo) << "\nCFG col_hi " << list(c.col_hi) << '\n';
+        const std::pair<const char*, uint64_t> v[] = {{"x_guard", c.x_guard}, {"qty", c.qty}, {"en", c.en}, {"md_dport", c.md_dport}, {"dst_mac", c.dst_mac}, {"src_mac", c.src_mac},
             {"src_ip", c.src_ip}, {"dst_ip", c.dst_ip}, {"sport", c.sport}, {"o_dport", c.o_dport}, {"tick", STEP}, {"sig_en", c.sig_en}, {"sig_edge", c.sig_edge}, {"max_qty", c.max_qty},
-            {"max_exp", c.max_exp}, {"col_lo", c.col_lo}, {"col_hi", c.col_hi}, {"kill", c.kill}, {"tif", c.tif}, {"min_qty", c.min_qty}};
+            {"max_exp", c.max_exp}, {"kill", c.kill}, {"tif", c.tif}, {"min_qty", c.min_qty}};
         for (const auto& [k, x] : v) txt << "CFG " << k << ' ' << x << '\n';
         txt << "CFG session " << hex(c.session, 10) << "\nCFG ouch " << hex(c.ouch, 15) << '\n';
         for (int i = 0; i < SYMS; i++) { uint8_t w[8]; put(w, c.watch[i], 8); txt << "CFG watch" << i << ' ' << hex(w, 8) << '\n'; }
     }
-    uint32_t frames = 0, bad = 0, msgs = 0, ignored = 0, gaps = 0, dups = 0, hb = 0, eos = 0, cut = 0, drops = 0;
+    uint32_t frames = 0, bad = 0, msgs = 0, ignored = 0, gaps = 0, dups = 0, hb = 0, eos = 0, cut = 0, drops = 0, far = 0;
     ~Dump() {
         txt << "COUNTS";
-        for (const uint32_t x : {frames, bad, msgs, ignored, gaps, dups, hb, eos, cut, drops, token}) txt << ' ' << x;
+        for (const uint32_t x : {frames, bad, msgs, ignored, gaps, dups, hb, eos, cut, drops, token, far}) txt << ' ' << x;
         txt << '\n';
     }
     void packet(const Cfg& c, const Bytes& f, const std::vector<Out>& os) {
@@ -1035,8 +1064,10 @@ int run(uint64_t seed, long total, const std::string& folder) {
             cfg.base_px = 1'500'000;
             cfg.buy_px = 1'500'000 + uint32_t(n(64)) * STEP;
             cfg.qty = 999'999 - uint32_t(n(2));
-            cfg.max_qty = cfg.max_exp = cfg.col_hi = 0xFFFFFFFF;
+            cfg.max_qty = cfg.max_exp = 0xFFFFFFFF;
             cfg.col_lo = 0;
+            cfg.col_hi = 0xFFFFFFFF;
+            cfg.x_guard = false;
         }
         t->start(cfg);
         std::unique_ptr<Dump> dump;
@@ -1141,7 +1172,7 @@ int burst(long gap, long core_period, const std::vector<int>& cuts) {
     uint64_t next = 0;
     std::vector<uint64_t> bids[SYMS], asks[SYMS];
     for (int s = 0; s < SYMS; s++) for (int i = 0; i < 2 * each; i++) {      // one ask more than bids: the condition is just not met
-        for (const int side : {ASK, BID}) if (side == ASK || i) { (side == ASK ? asks : bids)[s].push_back(next); ms.push_back(g.add(next++, s, side, 1, g.px(side == ASK ? 20 : 19))); }
+        for (const int side : {ASK, BID}) if (side == ASK || i) { (side == ASK ? asks : bids)[s].push_back(next); ms.push_back(g.add(next++, s, side, 1, g.px(s, side == ASK ? 20 : 19))); }
         if (ms.size() > 30) send(false);
     }
     if (!ms.empty()) send(false);

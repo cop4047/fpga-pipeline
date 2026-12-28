@@ -10,8 +10,10 @@ reset) and a **step** (if they hold, they hold one cycle later). **Cover** point
 | File | Statement | Size | Assumed |
 |---|---|---|---|
 | `fifo.sv` | `mdp_fifo`: every accepted word comes out once, unchanged and in order; count, empty and the report of a dropped word are right in every cycle; a write while full and a read while empty do nothing | as built (120 bit x 128), and 8 x 8 | starts with a reset |
-| `pkt_fifo.sv` | `mdp_pkt_fifo`: the same, and no word of an open or damaged packet is ever offered, none of a good one is withheld for a cycle, an abort takes away exactly the open packet | as built (344 x 128), and 8 x 8 | starts with a reset; never commit and abort at once, which `frame_end.sv` proves for the framer |
-| `async_fifo.sv` | `mdp_async_fifo`: no unread word is overwritten, nothing is read that is not there, words come out unchanged and in order, a dropped word is reported, `wcount` is never too low and `rcount` never too high | as built (344 x 32 and 120 x 128), and 4 x 4 | the two clocks may do anything; the model of the synchroniser and the length of a reset, both below |
+| `pkt_fifo.sv` | `mdp_pkt_fifo`: the same, and no word of an open or damaged packet is ever offered, none of a good one is withheld for a cycle, an abort takes away exactly the open packet | as built (344 x 128; 408 x 256 with two receive lines), and 8 x 8 | starts with a reset; never commit and abort at once, which `frame_end.sv` proves for the framer |
+| `async_fifo.sv` | `mdp_async_fifo`: no unread word is overwritten, nothing is read that is not there, words come out unchanged and in order, a dropped word is reported, `wcount` is never too low and `rcount` never too high | as built (344 x 32 and 120 x 128; 74 x 16 with an output register for a receive line), and 4 x 4 | the two clocks may do anything; the model of the synchroniser and the length of a reset, both below |
+| `rx_cdc.sv` | `mdp_rx_cdc`, in front of its FIFO: a frame of which a beat does not fit never arrives as a good one; its rest is left out and its end arrives, marked as damaged | as built | starts with a reset |
+| `ab_arb.sv` | `mdp_ab_arb`: every message on either line comes out at most once, in order, as one of its two copies, and in the cycle in which it is due. No copy is thrown away before its message is dealt with. It gives a message up only if both lines are ahead, or after `cfg_hold` cycles with a silent line, or when the queue needs its places, and then no later than that | 64-bit numbers, 8 bits of data; cover points with small numbers | the numbers on one line go up and are never 0, and a head stays until it is taken |
 | `book_orders.sv` | Order table: whatever the steps in front do, a step finds its order (or that there is none), what is left of it, and a free place, exactly as if all of them had been written already. Every write changes the one order it is meant for | as built, and the smallest | starts with a reset; nothing about the messages |
 | `book_sums.sv` | Level RAM: total and count of every level are the sum over the orders in the table | as built, and the smallest | every write does what `book_orders.sv` proves |
 | `book_rows.sv` | Cached book: in every cycle the four best levels of each side, three sizes and counts and the size total are those of the level RAM. In WR, where the trigger looks, best bid and ask with their sizes, the total and the spread are those after this very step | the smallest, both stocks; as built, stock 0 | what follows for a sum from its terms, below |
@@ -34,22 +36,23 @@ As built: 8 stocks, 64 levels, 4,096 sets of 4 orders. The smallest the design a
 
 - The trigger behind the best prices: price test, microprice, risk limits, the `fired` bit, trading halts.
 - Decoding: that the bytes of a message are read as docs/ITCH50.md says, and which reason a refusal reports.
+- That the arbiter is wired to the right signals, and the numbers that the framer gives the messages (an assertion in the framer checks them in simulation).
 - The framer (apart from `frame_end.sv`), the transmitter, the wiring in `mdp_itch_top.sv`, and Vivado's netlist.
 - Whatever the design does as documented and the exchange does not: findings 7 and 11 of the audit stay as they are.
 
 ## Results
 
-[formal] 2026-12-27, Yosys 0.72+141 (af1f8ac0d), Ryzen 9 8945HX under WSL2, other proofs running next to them.
+[formal] 2026-12-27, and 2026-12-28 for the FIFOs, the framer's end, the crossing of a line and the arbiter; Yosys 0.72+141 (af1f8ac0d), Ryzen 9 8945HX under WSL2, other jobs running next to them. The proofs of the book are of 2026-12-27; `mdp_itch_book.sv` has not changed since.
 
 | Command | Result | Time |
 |---|---|---|
-| `make check` | all proofs hold; all 34 cover points reached: 17 for the FIFOs and the framer, 17 for the book | 7 min |
+| `make check` | all proofs hold; all 42 cover points reached: 17 for the FIFOs and the framer, 8 for the crossing and the arbiter, 17 for the book | 7 min, and 15 min for the part without the book on a busy machine |
 | `make built`, order table and level totals | hold | 9 min |
 | `make built`, cached book, stock 0 | 573 of 573 facts hold | 12 min |
-| `make faults` | 47 of 47 found | 9 min |
+| `make faults` | 60 of 60 found | 10 min |
 
 ## Would they notice a wrong design?
 
-`make faults` plants 47 faults in copies of the design, one at a time, and all 47 are found: 6 in `mdp_fifo`, 8 in `mdp_pkt_fifo`, 7 in `mdp_async_fifo`, 12 in the order table, 4 in the level totals and 10 in the
+`make faults` plants 60 faults in copies of the design, one at a time, and all 60 are found: 6 in `mdp_fifo`, 8 in `mdp_pkt_fifo`, 9 in `mdp_async_fifo` (2 in its output register), 4 in `mdp_rx_cdc`, 7 in `mdp_ab_arb`, 12 in the order table, 4 in the level totals and 10 in the
 cached book. Among them is each forwarding path of the order table and of the level RAM, removed or given the wrong priority. In the FIFOs "found" means that the ports do something wrong in the cycles after a reset. In the
 book it means that the step no longer goes through: there is a state that agrees with all facts and in which one of them breaks a cycle later.

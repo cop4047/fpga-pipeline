@@ -3,6 +3,7 @@
 trading resumes?
 
   halts.py FILE ...        all messages of one stock each, written by census
+  halts.py --guard FILE .. the same with cfg_x_guard: no order either while the stock's own best bid is at its best ask or above it
   halts.py --day FILE ...  every message of those files from the first one of the day, in packets of 1 to 12 messages.  The design starts with cfg_trading = 0, and the
                            trigger is the price that the best ask crosses most often while the stock does not trade.  No order may leave then
 
@@ -61,35 +62,37 @@ def halts(path):
     return out
 
 
-def case(h, sig):
-    cfg = I.Cfg(base_px=h.ask - WINDOW // 2, buy_px=h.ask - 100, sig_en=sig, watch=[h.stock] + I.STOCKS[1:])
+def case(h, sig, guard=0):
+    cfg = I.Cfg(x_guard=guard, base_px=h.ask - WINDOW // 2, buy_px=h.ask - 100, sig_en=sig, watch=[h.stock] + I.STOCKS[1:])
     return cfg, [I.build_frame([m], cfg, 1 + i) for i, m in enumerate(h.opening + h.msgs)]
 
 
 class Seen:
-    """The sell orders that can be known to a design that sees `width` prices from `base` on; one that starts outside stays unknown."""
+    """The orders that can be known to a design that sees `width` prices from `base` on; one that starts outside stays unknown."""
 
     def __init__(self, base, width):
-        self.base, self.width, self.asks = base, width, {}           # reference -> [price, shares, number of the message that brought it]
+        self.base, self.width, self.asks, self.bids = base, width, {}, {}      # reference -> [price, shares, number of the message that brought it]
 
     def apply(self, m, i=-1):
         t, ref = chr(m[0]), I.be(m[11:19])
         inside = lambda p: 0 <= p - self.base < self.width and (self.width > WINDOW or (p - self.base) % 100 == 0)
         if t in "AF":
             px = I.be(m[32:36])
-            if m[19] == I.SIDE_S and inside(px):
-                self.asks[ref] = [px, I.be(m[20:24]), i]
-        elif t in "DUECX" and ref in self.asks:
-            o = self.asks[ref]
+            if inside(px):
+                (self.asks if m[19] == I.SIDE_S else self.bids)[ref] = [px, I.be(m[20:24]), i]
+        elif t in "DUECX" and (ref in self.asks or ref in self.bids):
+            side = self.asks if ref in self.asks else self.bids
+            o = side[ref]
             o[1] -= I.be(m[19:23]) if t in "ECX" else o[1]
             if o[1] <= 0:
-                del self.asks[ref]
+                del side[ref]
             if t == "U" and inside(I.be(m[31:35])):
-                self.asks[I.be(m[19:27])] = [I.be(m[31:35]), I.be(m[27:31]), i]
+                side[I.be(m[19:27])] = [I.be(m[31:35]), I.be(m[27:31]), i]
 
 
 def due(h, cfg, changed=None):
-    """[(message number, price, sold)] of the orders that are due: one whenever "trading and the best ask is at or below the trigger" becomes true.
+    """[(message number, price, sold)] of the orders that are due: one whenever "trading and the best ask is at or below the trigger" becomes true,
+    with the guard: "and above the best bid, if there is one".
     changed: the messages that the design reports as a change of its book, for the 64 prices it sees.  It looks after each of them, buy orders included.
     None: all prices, and every message about an order.
     sold: the offer was there before trading resumed, below the price of the auction.  The auction has taken it, but the message that says so is still to come."""
@@ -104,7 +107,7 @@ def due(h, cfg, changed=None):
         if m[0] not in b"AFECXDU" if changed is None else i not in changed:
             continue
         best = min((o[0] for o in seen.asks.values()), default=None)
-        now = trading and best is not None and best <= cfg.buy_px
+        now = trading and best is not None and best <= cfg.buy_px and not (cfg.x_guard and any(o[0] >= best for o in seen.bids.values()))
         if now and not was:
             out.append((i, best, h.auction is not None and best < h.auction and all(k <= h.n for p, _, k in seen.asks.values() if p == best)))
         was = now
@@ -192,11 +195,12 @@ def whole_day(paths):
 def main():
     if sys.argv[1:2] == ["--day"]:
         return whole_day(sys.argv[2:])
-    hs = [h for p in sys.argv[1:] for h in halts(p)]
+    guard = int(sys.argv[1:2] == ["--guard"])
+    hs = [h for p in sys.argv[1 + guard:] for h in halts(p)]
     if not hs:
         print("no halts: census writes the files, see the Makefile")
         return 2
-    cases = [case(h, sig) for sig in (0, 1) for h in hs]
+    cases = [case(h, sig, guard) for sig in (0, 1) for h in hs]
     res = run(cases)
     bad = [i for i, r in enumerate(res) if not r["rtl"] == r["cpp"] == r["model"]]
     if bad:

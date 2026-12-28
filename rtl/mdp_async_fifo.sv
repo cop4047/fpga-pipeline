@@ -16,7 +16,8 @@
 // slower clock); resetting one side alone corrupts the pointers.
 module mdp_async_fifo #(
     parameter int W  = 64,
-    parameter int AW = 4                     // depth 2**AW, AW >= 2
+    parameter int AW = 4,                    // depth 2**AW, AW >= 2
+    parameter int REG_OUT = 0                // 1: rd_data comes from a register, see below; no cycle later
 ) (
     input  logic          wclk,
     input  logic          wrst,
@@ -44,7 +45,8 @@ module mdp_async_fifo #(
         for (int i = AW - 1; i >= 0; i--) g2b[i] = g2b[i+1] ^ g[i];
     endfunction
 
-    logic [W-1:0] mem [0:(1<<AW)-1];
+    // distributed: with REG_OUT = 1 Vivado would make a block RAM of memory and register, for 16 words, and cdc_ab.xdc would not find the register
+    (* ram_style = "distributed" *) logic [W-1:0] mem [0:(1<<AW)-1];
     logic [AW:0]  rbin, rgray_r;             // read side pointers (declared first: used by both halves)
     logic [AW:0]  wgray_r;                   // write pointer, in the rclk domain
 
@@ -93,7 +95,16 @@ module mdp_async_fifo #(
             rempty  <= (rgray_n == wgray_r);
         end
     end
-    assign rd_data = mem[rbin[AW-1:0]];
+    // REG_OUT = 0: rd_data is the memory itself.  While the FIFO is empty it moves with the OTHER clock, so whatever looks at it needs a clock enable.
+    // REG_OUT = 1: the word is loaded at the same edge at which rempty falls, or at which the word in front of it is taken, so it costs no cycle.
+    // The register only takes words whose pointer has crossed, and nothing behind it ever sees the memory move.
+    if (REG_OUT != 0) begin : g_out
+        logic [W-1:0] out_q;
+        always_ff @(posedge rclk) if (rgray_n != wgray_r) out_q <= mem[rbin_n[AW-1:0]];
+        assign rd_data = out_q;
+    end else begin : g_out
+        assign rd_data = mem[rbin[AW-1:0]];
+    end
     assign rcount  = g2b(wgray_r) - rbin;
 
 `ifndef SYNTHESIS

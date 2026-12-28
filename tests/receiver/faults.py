@@ -46,9 +46,14 @@ FAULTS = [                                                                      
     ("the port of the sender is not compared", RX, "be32(s_tdata, 2) == {cfg_ex_port, cfg_my_port};", "be32(s_tdata, 2) >> 16 != 0 && 16'(be32(s_tdata, 2)) == cfg_my_port;"),
     ("one heartbeat takes a gap back", RX, "if (right_q && agree_q) seen_q", "if (right_q) seen_q"),
     ("a gap is never taken back", RX, "if (right_q && agree_q) seen_q <= far_q;", ""),
-    ("a used message does not count as having fitted", RX, "if (right_q || some_q)  agree_q", "if (right_q)  agree_q"),
-    ("any packet counts as having fitted", RX, "if (right_q || some_q)  agree_q", "agree_q"),
-    ("what has fitted before a higher number still counts", RX, "agree_q <= 1'b0;\n                end else", "end else"),
+    ("used packets never count", RX, "if (right_q || (some_q && fits_q == '1)) agree_q", "if (right_q) agree_q"),
+    ("one used packet is enough", RX, "if (right_q || (some_q && fits_q == '1)) agree_q", "if (right_q || some_q) agree_q"),
+    ("any packet counts like a heartbeat", RX, "if (right_q || (some_q && fits_q == '1)) agree_q", "agree_q"),
+    ("a second heartbeat does not count", RX, "if (right_q || (some_q && fits_q == '1)) agree_q", "if (some_q && fits_q == '1) agree_q"),
+    ("15 used packets are enough", RX, "(some_q && fits_q == '1)", "(some_q && fits_q >= 4'd14)"),
+    ("packets that were not used are counted", RX, "if (some_q && fits_q != '1)", "if (fits_q != '1)"),
+    ("the count of used packets outlives a higher number", RX, "                    fits_q  <= '0;\n", ""),
+    ("what has fitted before a higher number still counts", RX, "agree_q <= 1'b0;\n                    fits_q", "fits_q"),
     ("an old heartbeat counts as a right one", RX, "right_q  <= !ahead_q && skip_q == '0 && count_q == '0;", "right_q  <= !ahead_q && count_q == '0;"),
     ("a repeat counts as a heartbeat", RX, "right_q  <= !ahead_q && skip_q == '0 && count_q == '0;", "right_q  <= !ahead_q && skip_q == '0;"),
     ("only heartbeats show a gap", RX, "far_q    <= start_q + 32'(count_q);", "far_q    <= start_q;"),
@@ -75,7 +80,7 @@ def one(k):
             text = text.replace(old, new)
         open(os.path.join(d, os.path.basename(f)), "w", encoding="utf-8").write(text)
     b = subprocess.run(["verilator", "--cc", "--exe", "--build", "-j", "1", "-O3", "+define+SYNTHESIS", "--x-initial", "unique", "-Wno-fatal", "-Wno-lint", "-Wno-style", "--top-module", "mdp_ouch_rx",
-                        "-CFLAGS", "-O1 -std=c++20", "--Mdir", os.path.join(d, "obj"), "-o", "../receiver", *[os.path.join(d, os.path.basename(f)) for f in FILES], os.path.join(HERE, "receiver.cpp")],
+                        "-CFLAGS", "-O1 -std=c++20 -DN_FITS=16", "--Mdir", os.path.join(d, "obj"), "-o", "../receiver", *[os.path.join(d, os.path.basename(f)) for f in FILES], os.path.join(HERE, "receiver.cpp")],
                        capture_output=True, text=True)
     if b.returncode:
         return name, None, b.stderr[-600:]

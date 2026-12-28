@@ -1,0 +1,5 @@
+run:        43-answers-fixed
+date:       2026-12-28 11:40
+git commit: 5846ea0   (rtl: clean)
+top:        mdp_itch_top   ASYNC_CORE=0   part=xc7k70tfbg676-2   period=6.4 ns   core_period=4.0 ns   AB=0
+flow:       effort=normal place=Explore margin=0.100 ns (place and margin only used with effort=high)

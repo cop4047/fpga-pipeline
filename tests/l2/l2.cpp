@@ -207,6 +207,7 @@ struct Held : Book {                                                         // 
         if (!f.len_ok) return BAD_LEN;
         if (f.t == 'A' || f.t == 'F')
             return f.side < 0 ? BAD_SIDE : f.sym < 0 ? NOT_WATCHED : !in_window(f.px) ? BAD_PRICE : !f.shs ? BAD_QTY : full(f.ref);
+        if (f.t == 'U' && !ord.count(f.ref)) return UNK_REF;                 // first: the old order tells the stock, and with it the window
         if (f.t == 'U' && !in_window(f.px)) return BAD_PRICE;
         if (f.t != 'D' && !f.shs) return BAD_QTY;
         if (!ord.count(f.ref)) return UNK_REF;
@@ -285,9 +286,10 @@ struct Bench {
         q.clear();
         last.clear();
         bubble = false;
-        d->cfg_base_px = c.base; d->cfg_buy_px = c.buy; d->cfg_qty = 100; d->cfg_en = c.en; d->cfg_sig_en = c.sig; d->cfg_sig_edge = CData(c.edge);
-        d->cfg_max_qty = d->cfg_max_exp = d->cfg_col_hi = ~0u;
-        d->cfg_col_lo = 0; d->kill = 0; d->exp_clr = 0; d->in_valid = 0;
+        for (size_t i = 0; i < N_SYM; i++) { d->cfg_base_px[i] = c.base; d->cfg_buy_px[i] = c.buy; d->cfg_col_lo[i] = 0; d->cfg_col_hi[i] = ~0u; }       // one window for all stocks
+        d->cfg_x_guard = 0; d->cfg_qty = 100; d->cfg_en = c.en; d->cfg_sig_en = c.sig; d->cfg_sig_edge = CData(c.edge);
+        d->cfg_max_qty = d->cfg_max_exp = ~0u;
+        d->kill = 0; d->exp_clr = 0; d->in_valid = 0;
         for (size_t i = 0; i < N_SYM; i++) {
             const auto* w = reinterpret_cast<const uint8_t*>(c.watch[i].data());
             d->cfg_watch[2 * i + 1] = IData(get(w, 4));

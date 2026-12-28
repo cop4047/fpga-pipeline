@@ -6,10 +6,11 @@ scoreboarded against it:
   * top-of-book tap  -> after every message the book applies
   * drop tap         -> every rejected message with its 4-bit reason
   * risk-reject tap  -> every order the pre-trade gate refused, with its reason mask
-  * order AXI-Stream -> the exact bytes of every transmitted order frame, 12 consecutive beats, legal tkeep / tlast
+  * order AXI-Stream -> the exact bytes of every transmitted order frame, 12 beats, legal tkeep / tlast; without a hole as long as the MAC is ready,
+    and every beat unchanged until the MAC takes it when it is not (Env.mac)
   * statistics counters (frames, heartbeats, gaps, duplicates, messages, ignored, ...); cnt_fcs is the number of damaged frames
   * hardware timestamps: the latency the RTL measures for every order must equal what the
-    testbench derives, from the simulator's own clock, as (launch edge of the order) minus
+    testbench derives, from the simulator's own clock, as (launch edge of the order, or the last one before the MAC takes it) minus
     (capture edge of the last byte of the message that triggered it)
 Directed tests pin down each rule; constrained-random tests (several seeds, idle
 cycles inside and between frames, damaged headers, bad messages) hammer the
@@ -47,6 +48,7 @@ def now_ps():
 RESULTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results_pipeline.json")
 TTT = 4                                # tick-to-trade, one clock, idle pipeline, message alone in its packet (cycles)
 FRAME_BEATS = 12
+WIRE_BURST = 197 + 2 * (I.N_SYM < 8) # orders in the densest burst that a MAC at wire rate loses nothing of (test_mac_at_wire_rate); the first order of a stock needs half the bytes
 
 
 def _save(key, value):
@@ -80,14 +82,16 @@ class Env:
         self._mon = []
         self._clk = False
         self._cur = bytearray()
+        self.mac = None                      # None: always ready.  Else a function (cycle, inside a frame?) -> is the MAC ready in this cycle?
 
     def _apply_cfg(self):
         d, c = self.dut, self.cfg
         d.cfg_md_dport.value = c.md_dport
         d.cfg_session.value = int.from_bytes(c.session, "big")
         d.cfg_watch.value = sum(int.from_bytes(w, "big") << (64 * i) for i, w in enumerate(c.watch))
-        d.cfg_base_px.value = c.base_px
-        d.cfg_buy_px.value = c.buy_px
+        d.cfg_base_px.value = I.bus(c.base_px)
+        d.cfg_buy_px.value = I.bus(c.buy_px)
+        d.cfg_x_guard.value = c.x_guard
         d.cfg_qty.value = c.qty
         d.cfg_en.value = c.en
         d.cfg_trading.value = c.trading
@@ -125,8 +129,8 @@ class Env:
         d.cfg_sig_edge.value = c.sig_edge
         d.cfg_max_qty.value = c.max_qty
         d.cfg_max_exp.value = c.max_exp
-        d.cfg_col_lo.value = c.col_lo
-        d.cfg_col_hi.value = c.col_hi
+        d.cfg_col_lo.value = I.bus(c.col_lo)
+        d.cfg_col_hi.value = I.bus(c.col_hi)
         d.cfg_qty.value = c.qty
         d.risk_kill.value = c.kill
 
@@ -140,7 +144,8 @@ class Env:
         self.dut.risk_exp_clr.value = sum(1 << s for s in clear)
         for s in clear:
             self.model.clear_exposure(s)
-        for _ in range(300):                         # the collar table walks 64 levels, in the core clock domain
+        walk = test_book.WALK * (self.core_ps if ASYNC else self.net_ps) // self.net_ps + 10
+        for _ in range(walk):                        # the collar table walks all levels of all stocks, in the core clock domain
             await RisingEdge(self.dut.clk)
         self.dut.risk_exp_clr.value = 0
         for _ in range(10):
@@ -213,6 +218,10 @@ class Env:
         d.s_tvalid.value = 0
         d.s_tlast.value = 0
         d.s_tuser.value = 0
+        d.m_tready.value = 1
+        for s in (d.ox_tdata, d.ox_tkeep, d.ox_tvalid, d.ox_tlast, d.ox_tuser, d.cfg_pos_en):     # answers of the exchange: test_exec.py
+            s.value = 0
+        d.cfg_ox_first.value = 1
         self._apply_cfg()
         for _ in range(4):
             await RisingEdge(d.clk)
@@ -268,12 +277,17 @@ class Env:
     async def _monitor_net(self):
         """Network-domain observation: the order AXI-Stream and the hardware latency stream."""
         d = self.dut
+        ready, waits = True, None                                    # of the cycle that ends with this edge; the beat that has not been taken
         while True:
             await RisingEdge(d.clk)
             t = now_ps()
             if int(d.lat_valid.value):
                 self.lats.append(int(d.lat_value.value))
-            if int(d.m_tvalid.value):
+            taken = ready and int(d.m_tvalid.value)
+            if waits is not None:
+                assert int(d.m_tvalid.value) and waits == (int(d.m_tdata.value), int(d.m_tkeep.value), int(d.m_tlast.value)), "a beat changed before the MAC took it"
+            waits = (int(d.m_tdata.value), int(d.m_tkeep.value), int(d.m_tlast.value)) if not ready and int(d.m_tvalid.value) else None
+            if taken:
                 data = int(d.m_tdata.value).to_bytes(8, "little")
                 keep, last = int(d.m_tkeep.value), int(d.m_tlast.value)
                 if not self._cur:
@@ -285,8 +299,11 @@ class Env:
                 if int(d.m_tlast.value):
                     self.orders.append(bytes(self._cur))
                     self._cur = bytearray()
-            else:
+            elif ready:
                 assert not self._cur, f"gap inside an order frame after {len(self._cur)} bytes"
+            if self.mac or not ready:
+                ready = bool(self.mac(t // PERIOD_PS, bool(self._cur))) if self.mac else True
+                d.m_tready.value = int(ready)
 
     async def send_frame(self, f, rng=None, gap=0, idle_in_frame=0.0, flow_ctl=True, bad=False):
         """Drive one frame; returns the time (ps) of the edge that captured its last beat.
@@ -332,7 +349,7 @@ class Env:
         quiet = 0
         for _ in range(400000):
             await RisingEdge(d.clk)
-            busy = (int(d.dbg_msgq_count.value) or int(d.dbg_ordq_count.value)
+            busy = (int(d.dbg_msgq_count.value) or int(d.dbg_ordq_count.value) or int(d.dbg_txq_count.value)
                     or int(d.u_book.busy.value) or int(d.m_tvalid.value)
                     or int(d.u_frame.bidx.value) != 0 or int(d.u_frame.m_valid.value))
             quiet = 0 if busy else quiet + 1
@@ -380,7 +397,7 @@ class Env:
         m = self.model
         fno, off = m.emit_pos[m.order_msg[i]]
         t_cap = self.frame_beats[fno][off // 8]            # edge that captured the beat holding the last byte
-        t_launch = self.order_first_t[i] - self.net_ps     # edge that launched beat 0 (seen one edge later)
+        t_launch = self.order_first_t[i] - self.net_ps     # edge that launched beat 0 (seen, and taken by the MAC, one edge later)
         # both timestamps are taken in the cycle BEFORE their edge
         return (self.rtc_ts(t_launch - self.net_ps) - self.rtc_ts(t_cap - self.net_ps)) & TS_MASK
 
@@ -433,7 +450,7 @@ class Env:
 
 # --------------------------------------------------------------- shorthands
 def add(ref, side, shs, sym, lvl, cfg, mpid=False):
-    return I.pack_add(ref, side, shs, cfg.watch[sym], cfg.base_px + lvl * cfg.tick, mpid=mpid)
+    return I.pack_add(ref, side, shs, cfg.watch[sym], cfg.px(sym, lvl), mpid=mpid)
 
 
 def px(cfg, lvl):
@@ -947,6 +964,33 @@ async def test_random(dut):
 
 
 @cocotb.test()
+async def test_wrong_sequence_number(dut):
+    """Finding 8 of docs/AUDIT.md, with the book and the orders behind it: one packet with a good checksum and a number that is far too high is counted
+    and not used, and the feed goes on.  Before, every later packet counted as a duplicate until the next reset.  Then random traffic with wrong
+    numbers, long outages and second packets that agree, against the golden model."""
+    env, rng = Env(dut), random.Random(88)
+    cfg = I.Cfg()
+    await env.start(cfg)
+    ask = lambda ref: add(ref, I.SIDE_S, 100, 0, 21, cfg)
+    for f in (I.build_frame([ask(1)], cfg, 1), I.build_frame([ask(2)], cfg, 1 << 40), I.build_frame([ask(3), I.pack_delete(1)], cfg, 2)):
+        await env.send_frame(f, rng)
+    await env.drain()
+    env.check()
+    assert int(dut.cnt_far.value) == 1 and int(dut.cnt_dup.value) == 0 and len(env.tobs) == 3
+    far = 0
+    for seed in (81, 82):
+        await env.start(cfg)
+        for f in I.gen_traffic(random.Random(seed), cfg, int(os.environ.get("ITCH_FRAMES", "1500")) // 4, jumps=0.2):
+            await env.send_frame(f, rng, gap=rng.choice((0, 0, 1, 7)))
+        await env.drain()
+        env.check()
+        far += int(dut.cnt_far.value)
+        assert env.orders
+    dut._log.info(f"{far} packets far ahead not used")
+    assert far > 50
+
+
+@cocotb.test()
 async def test_microprice_boundary(dut):
     """The microprice test is exact: for every edge setting and many spreads and sizes, the smallest bid size that
     satisfies 16*S*ask <= E*(bid+ask) fires and one share less does not.  Also the no-signal rules: spread 0,
@@ -1269,9 +1313,12 @@ async def test_order_burst(dut):
     peak = [0]
 
     async def watch():
+        # With two clocks the places that are really taken, seen by the writer's clock.  dbg_ordq_count is what the reader knows: it is late, and shows 127 or 128 for a full
+        # queue, depending on how the synchronisers resolved, so on how many random numbers the tests in front have used.
+        f = dut.g_oq.u_ord_fifo if ASYNC else None
         while True:
-            await RisingEdge(dut.clk)
-            peak[0] = max(peak[0], int(dut.dbg_ordq_count.value))
+            await RisingEdge(dut.clk_core if ASYNC else dut.clk)
+            peak[0] = max(peak[0], (int(f.wbin.value) - int(f.rbin.value)) % 256 if ASYNC else int(dut.dbg_ordq_count.value))
     for n in (64, limit, limit + 1, 300):
         await env.start(cfg)
         prep, burst = fastest_orders(cfg, n)
@@ -1296,8 +1343,163 @@ async def test_order_burst(dut):
             env.check()
             assert n < limit or peak[0] == 128, "the burst does not use the depth it is meant to prove"
         else:
-            assert (ovf == 1 if n == limit + 1 else ovf > 1) and peak[0] >= 127 and int(dut.lat_cnt.value) == sent
+            assert (ovf == 1 if n == limit + 1 else ovf > 1) and peak[0] == 128 and int(dut.lat_cnt.value) == sent
             assert [parse_ouch(o)["token"][6:] for o in env.orders] == [b"%08X" % (i + 1) for i in range(sent)]
+
+
+@cocotb.test()
+async def test_mac_not_ready(dut):
+    """Finding 4 of docs/AUDIT.md: a MAC that stops now and then, anywhere in a frame.  Every order leaves whole and bit-exact, and its latency
+    counts until the MAC has taken it.  Before the TX FIFO each beat offered in such a cycle was gone."""
+    env, rng = Env(dut), random.Random(77)
+    deepest = 0
+    for seed, p in ((1, 0.9), (2, 0.6), (3, None), (4, None)):
+        cfg = I.Cfg(sig_en=1, sig_edge=12, max_exp=(1 << 32) - 1)
+        state = [True]
+
+        def mac(cycle, inside):
+            if p:
+                return rng.random() < p
+            state[0] ^= rng.random() < (0.02 if state[0] else 0.01 if seed == 3 else 0.05)       # stops of 100 or 20 cycles
+            return state[0]
+        env.mac = mac
+        await env.start(cfg)
+        for f in I.gen_quotes(random.Random(300 + seed), cfg, int(os.environ.get("ITCH_FRAMES", "800")) // 4):
+            await env.send_frame(f, rng, gap=rng.choice((0, 0, 1, 5)))
+            deepest = max(deepest, int(dut.dbg_txq_count.value))
+        await env.drain()
+        env.check()
+        dut._log.info(f"seed {seed}: {len(env.orders)} orders, latency up to {max(env.lats) / 2 ** (TS_W - 32):.0f} ns")
+        assert len(env.orders) > 20
+    env.mac = None
+    assert deepest > 20, deepest
+
+
+@cocotb.test()
+async def test_mac_stopped(dut):
+    """The MAC takes nothing during a whole burst: five frames wait in the TX FIFO and 128 orders in the order FIFO, so 133 orders are kept.  One more is lost
+    and counted.  Then the MAC goes on, and all that were kept leave whole and in order."""
+    env = Env(dut)
+    cfg = I.Cfg(sig_en=1, sig_edge=8, max_exp=(1 << 32) - 1)
+    cfg.buy_px = cfg.base_px + 63 * cfg.tick
+    for n in (3, 5, 6, 40, 133, 134):
+        go = [False]
+        env.mac = lambda cycle, inside: go[0]
+        await env.start(cfg)
+        prep, burst = fastest_orders(cfg, max(n, I.N_SYM))
+        seq = await send_all(env, prep, 1)
+        await send_all(env, burst if n > I.N_SYM else burst[:n], seq, flow_ctl=False)      # the first messages fire one order each
+        for _ in range(400):
+            await RisingEdge(dut.clk)
+        waiting, stored, ovf = int(dut.dbg_ordq_count.value), int(dut.dbg_txq_count.value), int(dut.cnt_ovf.value)
+        assert not env.orders and int(dut.cnt_ord.value) == n and int(dut.lat_cnt.value) == 0
+        assert (stored, waiting, ovf) == (FRAME_BEATS * min(n, 5), min(max(n - 5, 0), 128), max(n - 133, 0)), (n, stored, waiting, ovf)
+        go[0] = True
+        await env.drain()
+        if not ovf:
+            env.check()
+        assert len(env.orders) == n - ovf == int(dut.lat_cnt.value)
+        assert [parse_ouch(o)["token"][6:] for o in env.orders] == [b"%08X" % (i + 1) for i in range(n - ovf)]
+    # orders on the price alone, far apart: each finds the transmitter idle, and with one clock it would start on the decision itself
+    cfg = I.Cfg(max_exp=(1 << 32) - 1)
+    go = [False]
+    env.mac = lambda cycle, inside: go[0]
+    await env.start(cfg)
+    for s in range(I.N_SYM):
+        await env.send_frame(I.build_frame([add(s + 1, I.SIDE_S, 100, s, 20, cfg)], cfg, s + 1))
+        for _ in range(60):
+            await RisingEdge(dut.clk)
+    n = min(I.N_SYM, 5)
+    assert int(dut.cnt_ord.value) == I.N_SYM and not env.orders
+    assert (int(dut.dbg_txq_count.value), int(dut.dbg_ordq_count.value)) == (FRAME_BEATS * n, I.N_SYM - n)
+    go[0] = True
+    await env.drain()
+    env.check()
+    env.mac = None
+
+
+@cocotb.test()
+async def test_mac_at_wire_rate(dut):
+    """The densest burst of orders into a MAC that keeps to a 10 Gb/s wire: 14.4 cycles per frame, not 12.  It takes one frame after the other without
+    a pause, and as the queue empties more slowly, fewer orders fit than with a MAC that buffers."""
+    env = Env(dut)
+    cfg = I.Cfg(sig_en=1, sig_edge=8, max_exp=(1 << 32) - 1)
+    cfg.buy_px = cfg.base_px + 63 * cfg.tick
+    for n in (64, WIRE_BURST, WIRE_BURST + 1):
+        free, was = [0.0], [False]
+
+        def mac(cycle, inside):                                      # called at an edge, for the cycle behind it: may a beat be taken?
+            if inside and not was[0]:                                # beat 0 was taken in the cycle before: the wire is busy for 115 bytes, from where the last frame ended or from there
+                free[0] = (free[0] if free[0] > cycle - 2 else cycle - 1) + 115 / 8
+            was[0] = inside
+            return inside or cycle >= free[0]
+        env.mac = mac
+        await env.start(cfg)
+        prep, burst = fastest_orders(cfg, n)
+        seq = await send_all(env, prep, 1)
+        await env.drain()
+        await send_all(env, burst, seq, flow_ctl=False)
+        await env.drain()
+        ovf, sent = int(dut.cnt_ovf.value), len(env.orders)
+        t = [x // PERIOD_PS for x in env.order_first_t]
+        gaps = [b - a for a, b in zip(t, t[1:])]
+        dut._log.info(f"wire rate, {n} orders: {sent} sent, {ovf} lost, a frame every {(t[-1] - t[1]) / (sent - 2):.3f} cycles, "
+                      f"last order waited {max(env.lats) / 2 ** (TS_W - 32):.0f} ns")
+        assert int(dut.cnt_ord.value) == n == sent + ovf == int(dut.lat_cnt.value) + ovf
+        assert set(gaps[1:]) <= {14, 15} and abs((t[-1] - t[1]) / (sent - 2) - 115 / 8) < 0.02, "the wire had to wait for an order"
+        assert (ovf == 0) == (n <= WIRE_BURST), ovf
+        if not ovf:
+            env.check()
+    env.mac = None
+
+
+@cocotb.test()
+async def test_kill_behind_a_slow_mac(dut):
+    """The kill switch while whole frames wait in the TX FIFO: the one that has begun is finished, the others are taken out and counted, and none leaves later.
+    A pulse of one cycle is enough, and a new trigger fires afterwards."""
+    env = Env(dut)
+    cfg = I.Cfg(sig_en=1, sig_edge=8, max_exp=(1 << 32) - 1)
+    cfg.buy_px = cfg.base_px + 63 * cfg.tick
+    in_fifo = 0
+    for n, taken, pulse in [(30, k, 1) for k in range(0, 27, 1 if not ASYNC else 5)] + [(I.N_SYM + 2, k, 30) for k in (0, 5, 11, 12, 13, 30)]:
+        room = [0]                                                    # beats that the MAC may still take
+
+        def mac(cycle, inside):
+            return room[0] > 0
+        env.mac = mac
+        await env.start(cfg)
+        prep, burst = fastest_orders(cfg, n)
+        seq = await send_all(env, prep, 1)
+        await env.drain()
+        seq = await send_all(env, burst, seq, flow_ctl=False)
+        for _ in range(150):
+            await RisingEdge(dut.clk)
+        for _ in range(taken):
+            room[0] = 1
+            await RisingEdge(dut.clk)
+            await RisingEdge(dut.clk)
+            room[0] = 0
+            await RisingEdge(dut.clk)
+        for _ in range(20):
+            await RisingEdge(dut.clk)
+        begun = (12 * len(env.orders) + len(env._cur) // 8) // 12 + 1          # the first beat of the next one is on m_axis, taken or not
+        stored = int(dut.dbg_txq_count.value)
+        in_fifo += stored > 24
+        dut.risk_kill.value = 1
+        for _ in range(max(pulse, 20 if ASYNC else 1)):
+            await RisingEdge(dut.clk)
+        dut.risk_kill.value = 0
+        for _ in range(200):                                          # the MAC still takes nothing: the kill has to wait for it
+            await RisingEdge(dut.clk)
+        env.mac = None
+        await env.drain()
+        sent, disc = len(env.orders), int(dut.cnt_kill.value)
+        assert (sent, disc) == (begun, n - begun), (sent, disc, begun, n)
+        assert env.orders == env.model.orders_tx[:sent] and int(dut.lat_cnt.value) == sent and int(dut.cnt_ovf.value) == 0
+        await env.send_frame(I.build_frame([add(4000, I.SIDE_S, 1000, 0, 21, cfg), add(4001, I.SIDE_B, 2000, 0, 20, cfg)], cfg, seq))   # off, on
+        await env.drain()
+        assert len(env.orders) == sent + 1, "a new trigger must fire after the kill"
+    assert in_fifo > 5
 
 
 @cocotb.test()
@@ -1738,6 +1940,56 @@ async def test_replay_burst(dut):
     assert alone > 50
     dut._log.info(f"{len(frames)} frames, {len(lat)} book updates ({alone} alone in their frame), {len(env.orders)} orders; "
                   f"last byte -> book p50 {pct(lat, 50)}, p99 {pct(lat, 99)}, max {max(lat)} cycles")
+
+
+@cocotb.test()
+async def test_random_own(dut):
+    """Random traffic with a window, a threshold and a collar per stock and the guard against a locked or crossed book.  Prices of one stock often are
+    levels of another one.  Everything is compared with the model."""
+    env = Env(dut)
+    seeds = [int(s) for s in os.environ.get("ITCH_SEEDS", "1,2,3").split(",")]
+    n = int(os.environ.get("ITCH_FRAMES", "1500")) // 3
+    for seed in seeds:
+        orders = held = 0
+        for part, gen in enumerate((I.gen_traffic, I.gen_quotes, I.gen_traffic)):
+            rng = random.Random(seed * 10 + part)
+            cfg = test_book.own_cfg(rng, turn=((20, 30), (35, 45), (55, 63))[part], x_guard=int(part < 2), sig_en=int(part == 1), sig_edge=12)
+            if part == 2:
+                cfg.col_lo = [cfg.px(s, rng.randint(0, 20)) % 2**32 for s in range(I.N_SYM)]
+                cfg.col_hi = [min(x + rng.randint(5, 40) * 100, 2**32 - 1) for x in cfg.col_lo]
+            await env.start(cfg)
+            for f in gen(random.Random(seed * 10 + part), cfg, n):
+                await env.send_frame(f, rng, idle_in_frame=0.02, gap=rng.choice((0, 0, 1, 3)))
+            await env.drain()
+            env.check()
+            orders += len(env.orders)
+            held += sum(bool(cfg.x_guard and t[1] and t[3] and t[2] >= t[4] and t[4] <= cfg.buy_px[t[0]]) for t in env.tobs)
+        dut._log.info(f"seed {seed}: {orders} orders, {held} updates with a locked or crossed book at the threshold and the guard on")
+        assert n < 300 or (orders > 50 and held > 50)
+
+
+@cocotb.test()
+async def test_own_latency(dut):
+    """A window per stock and the guard take no cycle: from the last beat of the frame to the first beat of the order 4 cycles, for every stock, and the price
+    in the order is the one of the offer.  In one session a price of $200,000 or more in a stock's window is refused by the collar of its own."""
+    env = Env(dut)
+    base = [1_500_000 + 1_000_037 * s for s in range(I.N_SYM - 1)] + [1_999_999_900 - 500]
+    cfg = I.Cfg(base_px=base, buy_px=[b + 6300 for b in base], x_guard=1)
+    await env.start(cfg)
+    cycles, seq = [], 1
+    for s in range(I.N_SYM):
+        await env.send_frame(I.build_frame([add(100 + s, I.SIDE_B, 5, s, 3, cfg)], cfg, seq))
+        t = await env.send_frame(I.build_frame([add(200 + s, I.SIDE_S, 5, s, 4 + s % 2, cfg)], cfg, seq + 1), gap=20)
+        seq += 2
+        await env.drain()
+        cycles.append(round((env.order_first_t[-1] - t) / PERIOD_PS) - 1)
+    last = I.N_SYM - 1
+    await env.send_frame(I.build_frame([I.pack_delete(200 + last), add(300, I.SIDE_S, 5, last, 6, cfg)], cfg, seq))         # $200,000.00
+    await env.drain()
+    env.check()
+    assert [(cfg.watch.index(o["stock"]), o["price"]) for o in map(parse_ouch, env.orders)] == [(s, base[s] + (4 + s % 2) * 100) for s in range(I.N_SYM)]
+    assert env.rejects == [(last, I.RJ_COLLAR)]
+    assert ASYNC or cycles == [TTT] * I.N_SYM, cycles
 
 
 @cocotb.test()

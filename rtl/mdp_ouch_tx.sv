@@ -33,6 +33,7 @@ module mdp_ouch_tx #(
     /* verilator lint_off UNUSEDSIGNAL */
     input  logic [79:0] req_data,       // {sym[15:0], px[31:0], qty[31:0]}; only SYM_W bits of sym are used
     /* verilator lint_on UNUSEDSIGNAL */
+    output logic [31:0] take_id,        // and this is the number in its token
     // static configuration
     input  logic [47:0] cfg_dst_mac,
     input  logic [47:0] cfg_src_mac,
@@ -51,7 +52,7 @@ module mdp_ouch_tx #(
     input  logic [31:0] cfg_min_qty,
     input  logic [7:0]  cfg_cross,
     input  logic [7:0]  cfg_customer,
-    // AXI-Stream out (no back-pressure: once started, a frame leaves in 12 consecutive cycles)
+    // AXI-Stream out (no back-pressure: once started, a frame leaves in 12 consecutive cycles; mdp_tx_fifo behind it waits for the MAC)
     output logic [63:0] m_tdata,
     output logic [7:0]  m_tkeep,
     output logic        m_tvalid,
@@ -70,6 +71,7 @@ module mdp_ouch_tx #(
 
     wire idle = (cnt == 4'd0);
     assign take = (cnt == 4'd1);
+    assign take_id = seq;
 
     // Everything except fire_neg first (as in the book): run 11 had two LUTs in series after the sign.
     (* keep = "true" *) wire vld_a  = !idle || start || fire_px;

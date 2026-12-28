@@ -27,6 +27,7 @@ endmodule
 module async_fifo_props #(
     parameter int W  = 344,
     parameter int AW = 5,
+    parameter int REG_OUT = 0,
     parameter int HOLD = 3                                     // edges of each clock, both resets on, after the first such edge of the other one
 ) (
     input logic wclk, wrst, wr_en, rclk, rrst, rd_en, pick,
@@ -37,7 +38,7 @@ module async_fifo_props #(
     logic         wfull, wovf, rempty;
     logic [AW:0]  wcount, rcount;
     logic [W-1:0] rd_data;
-    mdp_async_fifo #(.W(W), .AW(AW)) dut (.*);
+    mdp_async_fifo #(.W(W), .AW(AW), .REG_OUT(REG_OUT)) dut (.*);
 
     function automatic ptr g2b(input ptr g);
         for (int i = 0; i <= AW; i++) g2b[i] = ^(g >> i);
@@ -109,6 +110,7 @@ module async_fifo_props #(
         i_full:   assert (wfull || ptr'(wn - q2) != ptr'(N));
         i_mark:   assert (!trk || (wn != at && ptr'(wn - at) <= ptr'(N)));                // one of the last N words
         i_mem:    assert (!live || dut.mem[at[AW-1:0]] == val);
+        i_out:    assert (rempty || rd_data == dut.mem[rn[AW-1:0]]);
         i_wrst:   assert (!wrst || (wn == '0 && !wfull && !trk));                    // still on: this side has not started
         i_rrst:   assert (!rrst || (rn == '0 && rempty));
     end

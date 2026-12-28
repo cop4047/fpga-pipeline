@@ -17,7 +17,7 @@ struct Line : Bench {
     mold::Receiver rx;
     std::vector<Msg> ms;                                                     // of the packet that is on its way: what the receiver takes out of it, and what comes of that
     std::vector<Out> os;
-    uint64_t cover[3][4][3] = {}, foreign = 0, damaged = 0, news = 0, gone = 0, packets = 0;      // cover: see mold::Kind.  gone: messages about an order the receiver does not have
+    uint64_t cover[3][6][3] = {}, foreign = 0, damaged = 0, news = 0, gone = 0, packets = 0;      // cover: see mold::Kind.  gone: messages about an order the receiver does not have
     using Bench::Bench;
 
     void begin(const Cfg& cfg) { start(cfg); rx = {}; }
@@ -43,8 +43,8 @@ struct Line : Bench {
         send(f.data(), len, bad, gaps, ms, os);
         packets++;
         const auto& k = rx.n;
-        n.good = k.good; n.bad = k.bad; n.hb = k.heartbeats; n.eos = k.ends; n.gap = k.gaps; n.dup = k.again; n.cut = k.cut; n.msgs = k.fresh;
-        if (dump) { dump->frames = k.good; dump->bad = k.bad; dump->hb = k.heartbeats; dump->eos = k.ends; dump->gaps = k.gaps; dump->dups = k.again; dump->cut = k.cut; }
+        n.good = k.good; n.bad = k.bad; n.hb = k.heartbeats; n.eos = k.ends; n.gap = k.gaps; n.dup = k.again; n.cut = k.cut; n.msgs = k.fresh; n.far = k.far;
+        if (dump) { dump->frames = k.good; dump->bad = k.bad; dump->hb = k.heartbeats; dump->eos = k.ends; dump->gaps = k.gaps; dump->dups = k.again; dump->cut = k.cut; dump->far = k.far; }
     }
 };
 
@@ -72,7 +72,7 @@ struct Exchange {                                                            // 
         std::vector<Msg> ms;
         for (size_t len = mold::HEADERS + size_t(tail); ms.size() < most;) {
             Msg m = at(number + ms.size());
-            if (other && t.rx.next && number + ms.size() < *t.rx.next) m = gen.next();
+            if (other && number + ms.size() < t.rx.next) m = gen.next();
             if ((len += 2 + size_t(m.len)) > room) break;
             ms.push_back(m);
         }
@@ -111,7 +111,7 @@ int run(uint64_t seed, long total, const std::string& folder) {
         t->begin(random_cfg(r));
         std::unique_ptr<Dump> dump;
         if (!folder.empty()) dump = std::make_unique<Dump>(folder + "/" + std::to_string(t->episode), t->c);
-        // The first number of the day is 1, but the design starts anywhere.  Or just in front of a carry
+        // The first number of the day is 1.  A design that starts later uses the second packet it sees.  Or just in front of a carry
         const uint64_t first = p(30) ? 1 : p(50) ? (1ull << (8 + n(55))) - n(3000) % (1ull << 8) : r() >> 1;
         Exchange x(*t, r, first);
         const bool cut_off = folder.empty() && p(25);                        // ends with a reset in the middle of a packet
@@ -140,7 +140,7 @@ int run(uint64_t seed, long total, const std::string& folder) {
             if (p(fine)) {                                                   // in order
                 f = x.packet(next, most, room, tail, false);
                 next += get(&f[60], 2);
-            } else switch (n(9)) {
+            } else switch (n(12)) {
             case 0: case 1:                                                  // one or more packets are lost
                 next += 1 + n(p(70) ? most : 100);
                 f = x.packet(next, most, room, tail, false);
@@ -165,6 +165,16 @@ int run(uint64_t seed, long total, const std::string& folder) {
                 next = std::max(next, uint64_t(get(&f[52], 8)));
                 break;
             }
+            case 8:                                                          // a wrong number, in one bit or anywhere.  Sometimes the packet comes twice, and then the two agree
+                f = x.packet(next, most, room, tail, false);
+                put(&f[52], p(50) ? get(&f[52], 8) ^ 1ull << n(64) : p(50) ? next + mold::FAR - 2 + n(5) : r(), 8);
+                if (p(10) && get(&f[52], 8) < next + 1000) offer(f);
+                break;
+            case 9: case 10:                                                 // a long outage, or one that is just not long
+                next += p(40) ? mold::FAR - 2 + n(5) : mold::FAR + n(p(80) ? 200 : 5000);
+                f = x.packet(next, most, room, tail, false);
+                next += get(&f[60], 2);
+                break;
             default:                                                         // for somebody else, or too short to be anything
                 f = x.packet(next, most, room, tail, false);
                 if (p(30)) { f.resize(1 + n(mold::HEADERS - 1)); f.resize(f.size() + 64); }
@@ -174,12 +184,12 @@ int run(uint64_t seed, long total, const std::string& folder) {
             offer(f);
             sent.push_back(f);
             if (sent.size() > 20) sent.pop_front();
-            if (t->rx.next && *t->rx.next < next && p(50)) next = std::max(*t->rx.next, first);      // the rest of a cut packet comes again in order
+            if (t->rx.next < next && next - t->rx.next < mold::FAR && t->rx.next >= first && p(50)) next = t->rx.next;      // the rest of a cut packet comes again in order
             for (auto& l : late) l.first--;
             while (!late.empty() && late.front().first < 0) { const Bytes y = std::move(late.front().second); late.pop_front(); offer(y); }
         }
-        if (p(25)) {                                                         // finding 8 of docs/AUDIT.md: a number far ahead, and everything behind it counts as seen
-            t->seq = std::max(t->rx.next.value_or(first), first) + (1ull << n(62));
+        if (p(25)) {                                                         // finding 8 of docs/AUDIT.md: one number far ahead, and right ones behind it, which count
+            t->seq = std::max(t->rx.next, first) + (1ull << n(62));
             Bytes f = t->packet({}, 0);
             offer(f);
             for (int i = 0; i < 20; i++) { f = x.packet(next, 1 + n(100), 1514, 0, false); next += get(&f[60], 2); offer(f); }
@@ -193,7 +203,7 @@ int run(uint64_t seed, long total, const std::string& folder) {
     }
     std::printf("line %llu messages, %llu packets, %d episodes, %llu orders, %llu unknown, %llu resets, %llu cycles", (unsigned long long)t->news, (unsigned long long)t->packets, t->episode, (unsigned long long)t->orders,
                 (unsigned long long)t->gone, (unsigned long long)t->resets, (unsigned long long)t->cycles);
-    for (int w = 0; w < 3; w++) for (int k = 0; k < 4; k++) for (int c = 0; c < 3; c++) std::printf(" %d%d%d=%llu", w, k, c, (unsigned long long)t->cover[w][k][c]);
+    for (int w = 0; w < 3; w++) for (int k = 0; k < 6; k++) for (int c = 0; c < 3; c++) std::printf(" %d%d%d=%llu", w, k, c, (unsigned long long)t->cover[w][k][c]);
     std::printf(" foreign=%llu damaged=%llu: no difference\n", (unsigned long long)t->foreign, (unsigned long long)t->damaged);
     return 0;
 }

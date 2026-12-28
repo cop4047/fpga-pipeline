@@ -7,7 +7,8 @@
 #   make faults        four faults planted in the shadow trigger, each of which has to be noticed
 #   make microprice    the shadow trigger must be WRONG with the microprice signal on
 #   make enable        and WRONG once per stock when the trigger is switched on while the book already holds low sell orders
-#   make direct        REPRODUCES A LIMIT: m_axis wired straight to a MAC loses beats when orders follow each other
+#   make direct        orders that follow each other through the TX FIFO; and the bug this was until it was built in, by hiding the MAC's
+#                      tready from the design: beats are lost
 #   make badfcs        a frame with a wrong checksum sends no order; and the bug this was until 2026-12-24, by hiding the MAC's error flag from
 #                      the design
 #   make damage        0 to 2 damaged frames in front of every frame of the stress, lane and pair cases: the same results as without them
@@ -21,7 +22,7 @@ B     ?= build
 OUT   ?= out
 MAC   := third_party/verilog-ethernet
 RTL    = $(addprefix $(ROOT)/rtl/, mdp_fifo.sv mdp_pkt_fifo.sv mdp_sync2.sv mdp_async_fifo.sv mdp_rst_sync.sv mdp_ptp_rtc.sv mdp_lat_stats.sv mdp_lat_hist.sv \
-           mdp_itch_unit.sv mdp_itch_frame.sv mdp_itch_book.sv mdp_ouch_tx.sv mdp_itch_top.sv)
+           mdp_itch_unit.sv mdp_itch_frame.sv mdp_itch_book.sv mdp_ouch_tx.sv mdp_tx_fifo.sv mdp_rx_cdc.sv mdp_ab_arb.sv mdp_ouch_rx.sv mdp_order_track.sv mdp_itch_top.sv)
 SEEDS ?= 1 2 3 4 5 6
 SETS   = $(SEEDS:%=$(OUT)/stress%) $(SEEDS:%=$(OUT)/hot%)
 SIM    = $(B)/Vw2w_top

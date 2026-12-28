@@ -20,7 +20,10 @@ Corrected after the first runs, in the bench only: a packet that is arriving whe
 middle of a packet came up less than 100 times in three builds.
 Left out on purpose, because they are open findings: outages of 128 messages and wrong numbers on a line (16 to 19), a MAC that is not reset together with the design (20), clears of one cycle (21), answers that
 overtake each other (26).  After a reset the feed starts at number 1 again.
-test_bug_* are strict xfails, open findings of docs/AUDIT.md: green while the bug is there, red once it is fixed.
+Finding 27 is fixed (docs/FIXES.md, 10): `ox_next` goes up only when everything in front of it is booked.  So test_fill_in_neither_run is a plain test now, and the random traffic asks for more than before: no answer in front of
+`ox_next` may be missing in the books, where 66 were allowed; an answer counts in the exposure 40 cycles behind it, not 300; and every share bought is in the position noted at a reset or reported by `pos_err` behind it, without a remainder.
+Shares that are in the noted position and are reported again, because the reset came while their packet was being booked, are counted (`again`); they have to come up.
+A new open finding gets a strict xfail (`bug`): green while the bug is there, red once it is fixed.
 """
 import os
 import subprocess
@@ -76,10 +79,9 @@ def test_reset_before_the_verdict(build, fills):
     assert r["judged"] == 0 and r["before"] == 0 and r["asked"] and r["pos_err"] == 255 and r["next"] == r["said"] + 1 and not r["gap"], r
 
 
-@bug(27, "a reset while answers wait to be booked: the fills are in no position, and no warning says so")
 @BUILDS
 @pytest.mark.parametrize("fills", [1, 8, 34])
-def test_bug_fill_in_neither_run(build, fills):
+def test_fill_in_neither_run(build, fills):
     rs = many(build, [("cut", fills, w) for w in range(161)])
     control(all(r["next"] == r["said"] + 1 and not r["gap"] and not r["err_before"] and r["after"] == 0 for r in rs), "every answer that was asked for has to come")
     control(known(rs[0]) and known(rs[-1]), "the first and the last cycle")
@@ -92,7 +94,7 @@ def test_bug_fill_in_neither_run(build, fills):
 def test_random(build):
     rs = many(build, [("random", s, PACKETS) for s in SEEDS])
     total = {k: sum(r[k] for r in rs) for k in rs[0]}
-    total["most_vanished"] = max(r["most_vanished"] for r in rs)
+    total["most_ahead"] = max(r["most_ahead"] for r in rs)
     print(build, total)
-    free = {"strict", "vanished", "vanished_resets", "most_vanished", "silent", "paused"} | (set() if build[1] == "1" else {"only_a", "only_b"})
-    assert all(total[k] >= 100 for k in total if k not in free), total
+    free = {"strict", "again_resets", "most_ahead", "paused"} | (set() if build[1] == "1" else {"only_a", "only_b"})
+    assert all(total[k] >= 100 for k in total if k not in free) and total["again_resets"] >= 5, total

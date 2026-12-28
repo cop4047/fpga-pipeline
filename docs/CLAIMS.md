@@ -1,19 +1,20 @@
 # Where each claim of the README comes from
 
-Audit item A6, 2026-12-27, for the README of commit 80d38c0. One row per claim, in the order of the README. The tables between the `evidence` markers are not repeated here: `make evidence-check` compares them with
-their logs, and finding 13 of the [audit](AUDIT.md) says what that check does not see.
+Audit item A6, 2026-12-27, for the README of commit 80d38c0. Rows 16, 26, 36, 38, 39, 41, 44 and 49 to 52 were brought up to date on 2026-12-28, together with the RTL of [FIXES.md](FIXES.md), 9 and 10, by its author and not by the audit.
+One row per claim, in the order of the README; rows 50 to 52 came later. The tables between the `evidence` markers are not repeated here: `make evidence-check` compares them with
+their logs, and the regression log with the RTL (since 2026-12-28; finding 13 of the [audit](AUDIT.md) says what it did not see before).
 
 `python3 -m pytest -q -rx tests/claims` keeps this list honest. It fails if a quoted sentence is no longer in the README, if a number there has no row here, if a file or test named as evidence is missing, or if a
 number differs from its raw report.
 
 | Verdict | Means | Rows |
 |---|---|---|
-| log | a raw report or a log in git says it | 13 |
-| test | a test in the repository fails if it is not so | 13 |
-| code | it can be read in the source or in a script | 9 |
+| log | a raw report or a log in git says it | 15 |
+| test | a test in the repository fails if it is not so | 18 |
+| code | it can be read in the source or in a script | 8 |
 | rerun | the raw output is not in git, because it comes from Nasdaq's file. Repeated for this list, runs R1 to R3 below, and confirmed | 8 |
 | **text only** | no log, no test, and not confirmed | 1 |
-| **wrong** | the evidence says something else | 5 |
+| **wrong** | the evidence says something else | 2 |
 
 A row can be right and still say more than its evidence. Then the evidence column says so.
 
@@ -34,17 +35,17 @@ A row can be right and still say more than its evidence. Then the evidence colum
 | 13 | «two extraction units take turns, each rotates the beat once» | `rtl/mdp_itch_frame.sv`; `test_fixed_latency_all_lanes` | code |
 | 14 | «its messages wait for the MAC's verdict; a damaged packet changes nothing but a counter» | `test_damaged_frames`, `test_damaged_trigger` | test |
 | 15 | «results forwarded over 1, 2 and 3 messages; nothing stalls, one message per cycle» | `formal/book_orders.sv`, `formal/book_rows.sv`; `test_hazards_random`, `test_throughput`. A replace takes 2 cycles, as the table below says | test |
-| 16 | «cross-multiplied and compared exactly, no divider and no DSP» | `test_microprice_boundary`; 0 DSP in `syn/runs/33-trading-halts/utilization_flat.rpt` | log |
+| 16 | «cross-multiplied and compared exactly, no divider and no DSP» | `test_microprice_boundary`; 0 DSP in `syn/runs/49-gap-and-reset/utilization_flat.rpt` | log |
 | 17 | «one bit per stock makes its trigger condition false, so no order leaves until it trades again» | `test_trading_halt`, `test_halt_on_the_wire`. Said too widely: an order that is already in the queue when the halt comes still leaves (`docs/FIXES.md`, 4, limits) | test |
 | 18 | «its first 42 bytes do not: the frame starts on the decision, and nothing is sent on speculation or aborted» | `rtl/mdp_ouch_tx.sv`; every order frame is compared whole, `test_ouch_fields` | test |
 | 19 | «128-place queue, sized from the densest traffic the wire can carry» | `test_order_burst`. A denser cut into packets exists: row 25 | test |
 | 20 | «Gray-coded FIFOs; every crossing has a bound and is checked after routing» | `syn/runs/29-postroute-from-26/clock_interaction.rpt`, `syn/cdc_check.tcl`; an older RTL. Configuration and counters are not crossings of the design but of whoever connects them (row 40) | log |
-| 21 | «Risk gate: order size, price collar, shares sent per symbol, kill switch.» | `test_risk_gate`, `test_kill_switch_live` | test |
+| 21 | «Risk gate: order size, price collar, exposure per symbol (position plus open shares), kill switch.» | `test_risk_gate`, `test_kill_switch_live`; `tb_itch/test_exec.py` | test |
 | 22 | «with the microprice signal and all risk limits on. An order caused by a replace takes 1 cycle more.» | `test_latency_signal`; `tb_itch/results_pipeline.json`: replace 5 | log |
 | 23 | «**250 MHz has no reserve.** Placement noise is about ±0.5 ns.» | one netlist at one core clock came out at -0.145 to -0.691 ns: `syn/runs/02-bram-order-table` | log |
 | 24 | «The +0.070 ns needs the RTL *and* the high-effort flow, and the +0.001 ns with two clocks is the best of several builds; the others miss.» | `syn/runs/25-parallel-compare`, `syn/runs/23-late-selects` (-0.093), `syn/runs/29-postroute-from-26`, 26 (-0.097), 27 (-0.012). That the *older* RTL misses with the high-effort flow (-0.132, -0.175) is only a sentence in `docs/TIMING_LOG.md` | log |
 | 25 | «**0 lost orders holds for bursts of up to 213** (212 with two clocks), not without end.» | 207 (206) when the burst is cut into packets differently: finding 10, `tests/random/test_burst.py` | **wrong** |
-| 26 | «Both numbers are of an older RTL. Today's RTL has only been built with the default flow: it meets 156.25 MHz with +0.212 ns and misses 200, 222 and 250 MHz by 0.036, 0.257 and 0.759 ns.» | the four numbers are those of `syn/runs/33-trading-halts`, but the framer has changed since (22e1cf1). Today's RTL has not been built: finding 13 | **wrong** |
+| 26 | «Both numbers are of an older RTL. Today's RTL has only been built with the default flow: it meets 156.25 MHz with +0.278 ns. At 200, 222 and 250 MHz the slack is +0.077, -0.325 and -0.763 ns. With two receive lines it is -0.863 ns at 156.25 MHz (**missed** at 392 of 85,253 endpoints), with two clocks -1.056 ns for the book's clock at 250 MHz (**missed**).» | `syn/runs/49-gap-and-reset`, `syn/runs/51-gap-and-reset-two-lines`, `syn/runs/50-gap-and-reset-two-clocks`, all of the RTL in this tree; `test_the_vivado_runs_are_of_todays_rtl` | log |
 | 27 | «A 64-bit 10G interface runs at 156.25 MHz. A separate, faster book clock makes the design *slower*, because of the two crossings.» «**250 MHz does not make the 25.6 ns shorter.**» | `tb_itch/results_pipeline.json`: 57.6 to 64.0 ns against 25.6. The first sentence is arithmetic: 64 bit x 156.25 MHz | log |
 | 28 | «There is a build script for the Alveo U50 at 322 MHz, but the part is not installed here: **no U50 result**.» | `syn/build_u50.tcl`; no U50 report in `syn/runs` | code |
 | 29 | «Eight windows of 600,000 messages (28 November 2025; four time windows with two watch lists each, so 2.4 million different messages).» | `tests/moonshot/real_windows.sh`; R1 and R2 count 4,800,000 messages in 8 windows | rerun |
@@ -54,20 +55,23 @@ A row can be right and still say more than its evidence. Then the evidence colum
 | 33 | «**These rows are of the design before its book rules were corrected** ([FIXES.md](docs/FIXES.md), 2 to 4).» «Today's design sends 266 orders in the same windows [simulation]: p50 25.6, p99 1,101, maximum 1,107 ns.» | R2: 266 orders, 25.6 / 1,100.8 / 1,107.2 ns; 4 above 1 us, all in the two 09:30 windows. On the eight other windows the p99 is 32.0 ns | rerun |
 | 34 | «Its best prices are wrong after 10.9 % of the messages above, almost always because of point 2.» | R1; without any limit on the order table 89.16 instead of 89.10 % are right, so nearly all of the rest is the price window | rerun |
 | 35 | «in eight other windows, with SPY, QQQ and the like, 11.3 % of the new orders found no place [model], and 22 of the 229 orders due left late or never [simulation].» | R1: 6,863 of 60,796 new orders; 20 late, 2 never. Also 7 orders that nobody asked for, which the sentence leaves out | rerun |
-| 36 | «**One price window** of 64 ticks from one base price for all 8 symbols.» | `rtl/mdp_itch_top.sv` (`LVL_W`, `cfg_base_px`) | code |
-| 37 | «OUCH goes out as a bare UDP payload: no SoupBinTCP or UFO, no login, and answers from the exchange are not read. So exposure counts shares sent, not positions.» | `rtl/mdp_ouch_tx.sv`; `test_limit_one_order_per_change` | code |
-| 38 | «Queued frames leave faster than a 10 Gb/s wire takes them, so the MAC has to buffer about 19 bytes per queued frame.» | arithmetic: 115 bytes on the wire against 12 beats of 8, `tests/claims/test_claims.py`. Without the buffer orders vanish: finding 4 | test |
-| 39 | «**Sequence gaps** are detected, not repaired; a lost message about a trading halt is not noticed.» | `test_limit_a_lost_halt_is_not_noticed`, `test_limit_packet_that_arrives_late`; more in finding 11 | test |
+| 36 | «**A price window of 64 ticks per stock that does not move.** Each stock has its own base price, set before the start; what trades outside is not seen.» | `rtl/mdp_itch_top.sv` (`LVL_W`, `cfg_base_px`); `test_own_windows` | test |
+| 37 | «OUCH goes out as a bare UDP payload: no SoupBinTCP or UFO around it, no login. Answers are read from UFO packets, but a lost one has to be asked for by the host. Positions start at 0 with every reset, and a broken trade is only flagged.» | `rtl/mdp_ouch_tx.sv`, `rtl/mdp_ouch_rx.sv`; `tb_itch/test_exec.py` | code |
+| 38 | «The MAC may hold the design back with `m_tready`, but the feed cannot be stopped: with 133 orders waiting the next one is lost. And queued orders have no age limit.» | `test_mac_stopped`: 5 frames in the TX FIFO, 128 orders in the queue, the 134th is lost and counted. That there is no age limit can be read in `rtl/mdp_itch_top.sv` | test |
+| 39 | «**Sequence gaps** are repaired only with two receive lines (`AB=1`), and only if the other line brings the message in time; otherwise they are counted. A lost message about a trading halt is not noticed.» | `test_one_line_loses`, `test_both_lines_lose`, `test_limit_a_lost_halt_is_not_noticed`. Said too widely for two lines: what both lose is counted only with the next message, and an intact copy can go unused (findings 16 and 17) | test |
 | 40 | «With two clocks, configuration and counters cross without synchronisers and must be constrained by whoever connects them.» | `docs/PTP_CDC.md`, sections 4 and 7 | code |
-| 41 | «And one intact packet with a far too high sequence number silences the design ([AUDIT.md](docs/AUDIT.md), finding 8).» «**The open audit finding 8**: one intact packet with a far too high sequence number silences the design.» | no longer true in this tree: `test_bug_one_wrong_sequence_number` passes since 22e1cf1. The new rule and its limits are not in the README | **wrong** |
+| 41 | «A wrong sequence number less than 128 ahead is still believed until the feed has caught up ([FIXES.md](docs/FIXES.md), 5).» «one that is far ahead counts only when a second packet agrees» | `test_limit_a_slightly_wrong_number_is_believed`; `test_one_wrong_sequence_number`, `test_sequence_jumps` | test |
 | 42 | «Three did, and they were only found with real messages and by an audit ([FIXES.md](docs/FIXES.md), 2 to 4).» | `docs/FIXES.md`, 2 to 4; each has its test there | test |
 | 43 | «SYM_W=2 ORD_AW=10 # another size: 4 symbols, 4,096 orders» | suites `pipe_s` and `book_s` in `docs/regression.txt` | log |
-| 44 | «cd baseline && make itch-check itch-bench # the C++ program alone» «itch-mutation itch-book-mutation» | both stop with an error in this tree: finding 13 | **wrong** |
+| 44 | «cd baseline && make itch-check itch-bench # the C++ program alone» «itch-mutation itch-book-mutation» | both failed when this list was written (finding 13). Run again on 2026-12-28: `itch-check` and `itch-bench` pass, and every fault of these suites can be planted (`docs/regression.txt`) | log |
 | 45 | «set ASYNC_CORE 0 ;# 0 = one clock, 1 = separate core clock, with a check of every crossing» «set RUN 34-short-name ;# reports go to syn/runs/34-short-name» «set PERIOD 4.0 and set EFFORT high before this for the 250 MHz build» «run_sweep_par.bat 34-short-name» | read in `syn/build.tcl` and `syn/run_sweep_par.bat`, not run (no Vivado in this audit) | code |
 | 46 | «runs/ raw reports of every logged run» | `docs/TIMING_LOG.md` against `syn/runs`: every row has its reports, and all slacks in the sweep columns agree. Not so its ITCH-lite table: row 48 | log |
 | 47 | «proofs for the FIFOs and for the forwarding in the order book (README.md there); arithmetic rewrites in the ITCH-lite book» | `formal/README.md`, `formal/eq_book_arith.ys` | log |
 | 48 | «(fixed 16-byte messages, tags `v1` to `v2.1`), is still in the repository: 5 cycles in simulation, 200 MHz met and 250 MHz missed (-1.036 ns) in Vivado.» | 5 cycles: `tb/test_mdpipe.py`. The timing has no report, and it is neither that of the tag `v2.1` (-0.702 in `docs/TIMING_LOG.md`) nor that of the RTL in the repository, which never went through Vivado: finding 14 | **wrong** |
-| 49 | «**Timing reserve** in the refill of the fourth-best level, which limits the two-clock build; a U50 run.» | `syn/runs/26-two-clock-default/worst_paths.rpt`; run 29, which is run 26 continued, and an older RTL | log |
+| 49 | «**Timing reserve** in the choice between the four places of the order table, which limits both clock variants, and in the path of the message numbers through the line arbiter; a U50 run.» | `worst_paths.rpt` of `syn/runs/26-two-clock-default` (refill), an older RTL; of `syn/runs/50-gap-and-reset-two-clocks` (order table) and `syn/runs/51-gap-and-reset-two-lines` (arbiter), today's | log |
+| 50 | «The MAC may not be ready, a frame must not be cut \| 64-beat FIFO that is bypassed while empty; a frame starts only if all of it fits» | `test_mac_not_ready`, `test_mac_at_wire_rate`; `rtl/mdp_tx_fifo.sv`. A reset still cuts a frame (finding 20) | test |
+| 51 | «Messages are compared by number, the first copy wins, and a line that is ahead waits for the other one, but not for ever» | `test_first_copy_is_used`, `test_one_line_loses`, `test_other_clock_stands_still`; `rtl/mdp_ab_arb.sv` | test |
+| 52 | «the exchange's answers are read: a cancel or a refusal gives its shares back to the risk gate, a fill does not. What is lost on the way makes the gate too strict, never too loose» | `test_limit_comes_back`, `test_lost_answers`, `test_many_clears`; `tests/answers/test_answers.py`, whose exchange and ledger were written by the audit | test |
 
 ## The runs behind "rerun"
 
@@ -85,6 +89,6 @@ lint runs too. The numbers that the pipeline tests write agree with `tb_itch/res
 
 ## Not checked here
 
-- The planted faults, except those in the framer (finding 13). For the others the log of 2026-12-25 stands; the files they are planted in have not changed since, apart from the wiring of one counter in `mdp_itch_top.sv`.
-- Vivado: the reports in `syn/runs` were read, nothing was built.
+What the audit left out on 2026-12-27, the planted faults and builds of that RTL, was run for the RTL of 2026-12-28: `docs/regression.txt` and `syn/runs`, 49 to 51.
+
 - Documents other than the README.

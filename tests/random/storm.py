@@ -45,9 +45,9 @@ def possible(key):
     if w[0] == "full":                                      # a full table takes no new order
         return int(w[2]) in CAN[w[1]] - ({0} if w[1] in "AF" else set())
     if w[0] == "both":                                      # the reason given, and a second one that holds as well
-        order = {"A": "2 3 4 5 67", "F": "2 3 4 5 67", "U": "4 5 8 67"}.get(w[1], "5 8" if w[1] in "ECX" else "")
+        order = {"A": "2 3 4 5 67", "F": "2 3 4 5 67", "U": "8 4 5 67"}.get(w[1], "5 8" if w[1] in "ECX" else "")
         return w[2] in order and w[3] in order and order.index(w[2]) < order.index(w[3]) and {w[2], w[3]} != {"6", "7"}
-    return w[0] in ("level", "half", "fire", "risk") or key in ("run 2", "run 4", "run 8", "run 16", "run 32")
+    return w[0] in ("level", "half", "fire", "risk", "window", "guard") or key in ("run 2", "run 4", "run 8", "run 16", "run 32")
 
 
 def model_check(folder):
@@ -65,7 +65,7 @@ def model_check(folder):
     ouch = bytes.fromhex(num.pop("ouch"))
     watch = [bytes.fromhex(num.pop(f"watch{i}")) for i in range(I.N_SYM)]
     session = bytes.fromhex(num.pop("session"))
-    c = I.Cfg(**{k: int(v) for k, v in num.items()}, session=session, watch=watch)
+    c = I.Cfg(**{k: [int(x) for x in v.split(",")] if "," in v else int(v) for k, v in num.items()}, session=session, watch=watch)
     c.tok_prefix, c.firm, c.display, c.capacity, c.iso, c.cross, c.customer = ouch[:6], ouch[6:10], ouch[10:11], ouch[11:12], ouch[12:13], ouch[13:14], ouch[14:]
     data = open(os.path.join(folder, "frames.bin"), "rb").read()
     at = 0
@@ -78,7 +78,7 @@ def model_check(folder):
         m.process_frame(f)
     got = {"TOB": [f"{t.sym} {int(t.bid_vld)} {t.bid_px} {int(t.ask_vld)} {t.ask_px}" for t in m.tobs], "DROP": [str(d) for d in m.drops],
            "REJ": [f"{s} {w}" for s, w in m.rejects], "ORD": [o.hex() for o in m.orders_tx],
-           "COUNTS": [" ".join(str(x) for x in [m.st[k] for k in ("frm_good", "frm_bad", "msgs", "ignored", "gaps", "dups", "heartbeats", "eos", "trunc")] + [len(m.drops), len(m.orders_tx)])]}
+           "COUNTS": [" ".join(str(x) for x in [m.st[k] for k in ("frm_good", "frm_bad", "msgs", "ignored", "gaps", "dups", "heartbeats", "eos", "trunc")] + [len(m.drops), len(m.orders_tx), m.st["far"]])]}
     for tag, g in got.items():
         w = want[tag]
         if g != w:
@@ -182,6 +182,7 @@ def main():
     print("replaces that only took the old order out: " + ", ".join(f"{REASONS[r]} {c[f'half {r}']:,}" for r in (4, 5, 6, 7)))
     print("orders and risk rejects, by the message that caused them: " + ", ".join(f"{'U without a new order' if t == 'H' else t} {c[f'fire {t}']:,}" for t in "AFECXDUH"))
     print("risk rejects, by reason: " + ", ".join(f"{name} {c[f'risk {i}']:,}" for i, name in enumerate(("size", "price collar", "exposure", "kill switch"))))
+    print(f"refused for its price, although the price is a level of another stock: A and F {c['window A']:,}, U {c['window U']:,};  updates after which only the guard against a crossed book held an order back: {c['guard held']:,}")
     print("runs of hits on one level in consecutive cycles: " + ", ".join(f"{(1 << i - 1) + 1} or more {sum(c[f'run {1 << k}'] for k in range(i, 9)):,}" for i in range(1, 7)))
     print("new orders, by the number of others in their set")
     table(c, "", [(("set", k, str(i)), f"{v}, {i}") for k, v in NEW.items() for i in range(5) if possible(f"set {k} {i} 1") or i == 0],

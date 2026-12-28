@@ -26,8 +26,10 @@ using Bytes = std::vector<uint8_t>;
 using u64 = uint64_t;
 using ull = unsigned long long;
 constexpr int N = 8;
+constexpr u64 LATE = 40;                                                         // cycles behind ox_next until a release has to count in the book, also at the slowest core clock
 constexpr long QTY = 100;
 constexpr unsigned RING = 1024;                                                  // orders that the design says it remembers
+constexpr unsigned LAST = 8191;                                                  // from a stock's clear with this number on, the design promises to give nothing back until a reset: too strict, never too loose (docs/ITCH50.md)
 constexpr u64 NET = 6400, CORE = TWO ? 5000 : 6400;                              // ps
 
 [[noreturn]] void die(const char* f, ...) { va_list a; va_start(a, f); std::printf("DIFFERENCE "); std::vprintf(f, a); std::printf("\n"); std::exit(1); }
@@ -235,7 +237,7 @@ int do_random(u64 seed, int packets) {
     uint32_t recent[N][5] = {}; unsigned early[N] = {}; u64 strict = 0;          // early, bit i: i cycles ago an order and a release met, and without the release there was no room
     u64 cores = 0, orders = 0, frames = 0, dead = 0, lost = 0, refused = 0, full_exp = 0, purged = 0, busy = 0, skipped = 0, loose = 0;
     unsigned token_now = 0;                                                      // number of the last order that has begun
-    u64 said_unk = 0, said_rej = 0, said_brk = 0, fill_n = 0, freed = 0, late = 0, aged = 0;
+    u64 said_unk = 0, said_rej = 0, said_brk = 0, fill_n = 0, freed = 0, late = 0, aged = 0, capped = 0;      // capped: freed at the exchange, and the design keeps counting them, see LAST
 
     auto core = [&] {
         cores++;
@@ -278,7 +280,7 @@ int do_random(u64 seed, int packets) {
     std::vector<Todo> todo;
     auto plan = [&](unsigned n, bool first, u64 wait_) { todo.push_back({b.cycle + wait_, n, first}); std::push_heap(todo.begin(), todo.end(), later); };
     bool ending = false;
-    auto free_ = [&](Order& o, long n) { o.live -= n; freed += u64(n); if (o.epoch == epoch[o.s]) { if (!zero[o.s]) { met += o.met; truth[o.s] -= n; due[o.s] += n; dues.push_back({b.hist.size(), o.s, o.epoch, n, 0}); } } else late++; };     // its message is the next one
+    auto free_ = [&](Order& o, long n) { o.live -= n; freed += u64(n); if (o.epoch >= LAST) capped += u64(n); else if (o.epoch == epoch[o.s]) { if (!zero[o.s]) { met += o.met; truth[o.s] -= n; due[o.s] += n; dues.push_back({b.hist.size(), o.s, o.epoch, n, 0}); } } else late++; };     // its message is the next one
     auto say = [&](const Bytes& m, Order* o) { b.hist.push_back(m); if (o) o->last = b.hist.size() - 1; };
     auto exchange = [&] {
         while (!todo.empty() && (todo.front().at <= b.cycle || (ending && !todo.front().first))) {
@@ -355,7 +357,7 @@ int do_random(u64 seed, int packets) {
         }
         hist[1] = hist[0]; hist[0] = b.d.risk_kill;
         for (Due& x : dues) { if (x.nr >= b.d.ox_next) break; if (!x.at) x.at = b.cycle; }
-        while (!dues.empty() && dues.front().at && b.cycle > dues.front().at + 300) {          // 64 answers wait at most, 3 cycles each, and one more for an order that leaves
+        while (!dues.empty() && dues.front().at && b.cycle > dues.front().at + LATE) {         // booked with ox_next; the rest is the way into the book
             const Due x = dues.front(); dues.pop_front();
             if (x.epoch == epoch[x.s] && !zero[x.s]) due[x.s] -= x.n;
         }
@@ -368,7 +370,7 @@ int do_random(u64 seed, int packets) {
         return open_list.empty() ? 0 : token_now - open_list.front();
     };
     int aim = -1, aim_s = 0;                                                     // cycles until a clear of the stock that the last message of a packet was about
-    int pace = 100, kill_left = 0, kill_rate = 0, clear_rate = 5, high = 0, rest = 0; u64 clears = 0, kills = 0, held = 0;
+    int pace = 100, kill_left = 0, kill_rate = 0, clear_rate = 5, high = 0, rest = 0; u64 clears = 0, kills = 0; unsigned most_open = 0;      // most_open: clears of a stock while one of its orders is open
     auto drive = [&] {
         b.hole = holes && roll(100) < holes;
         if (roll(1500) == 0) { static constexpr int P[] = {0, 30, 83, 100, 100, 100}; pace = P[roll(6)]; }
@@ -382,7 +384,7 @@ int do_random(u64 seed, int packets) {
         else if (!aim || roll(1000) < clear_rate) {
             unsigned mask = !aim ? 1u << aim_s : roll(3) ? 1u << roll(N) : unsigned(roll(256));
             age();
-            for (unsigned n : open_list) { const Order& o = ord.at(n); if (epoch[o.s] - o.epoch >= 240 && mask >> o.s & 1) { mask &= ~(1u << o.s); held++; } }      // 256 clears while an order is open is a case of its own: wrap
+            for (unsigned n : open_list) { const Order& o = ord.at(n); most_open = std::max(most_open, epoch[o.s] - o.epoch); }
             for (int s = 0; s < N; s++) if (mask >> s & 1) { rises[s]++; clears++; }
             b.d.risk_exp_clr = uint8_t(mask); high = 2 + roll(6);
         }
@@ -429,11 +431,11 @@ int do_random(u64 seed, int packets) {
         if (!forgot && long(b.exposure(s)) != truth[s]) die("stock %d: every answer is there, the gate counts %u shares, and %ld are at risk", s, b.exposure(s), truth[s]);
         surplus += b.open(s); stray += long(b.exposure(s)) - truth[s]; flagged += err;
     }
-    // Nothing is open at the exchange.  What pos_open still holds are orders whose number was used and that never left (docs/AUDIT.md, 23).  The numbers behind the last frame are not known here
-    if (!forgot && (surplus < long(skipped) * QTY || surplus > long(skipped + 6) * QTY || (!dead && surplus))) die("nothing is open, pos_open says %ld, and %llu numbers never left", surplus, (ull)skipped);
+    // Nothing is open at the exchange, and orders whose number was used and that never left do not count as open (docs/AUDIT.md, 23, fixed)
+    if (!forgot && surplus) die("nothing is open, pos_open says %ld, and %llu numbers never left", surplus, (ull)skipped);
     std::printf("RESULT messages=%llu orders=%llu frames=%llu discarded=%llu lost=%llu refused=%llu full=%llu answers=%zu fills=%llu freed=%llu late=%llu broken=%llu clears=%llu most_clears=%u kills=%llu gone=%llu damaged=%llu asked=%llu repeats=%llu "
-                "ahead=%u forgot=%d aged=%llu flagged=%d surplus=%ld stray=%ld loose=%llu paused=%llu met=%llu strict=%llu\n", (ull)msgs, (ull)orders, (ull)frames, (ull)dead, (ull)lost, (ull)refused, (ull)full_exp, b.hist.size() - 1, (ull)fill_n, (ull)freed, (ull)late,
-                (ull)said_brk, (ull)clears, *std::max_element(epoch, epoch + N), (ull)kills, (ull)gone_, (ull)damaged, (ull)asked, (ull)repeats, b.d.cnt_ox_ahead, int(forgot), (ull)aged, flagged, surplus, stray, (ull)loose, (ull)paused, (ull)met, (ull)strict);
+                "ahead=%u forgot=%d aged=%llu flagged=%d skipped=%llu most_open=%u stray=%ld loose=%llu paused=%llu met=%llu strict=%llu\n", (ull)msgs, (ull)orders, (ull)frames, (ull)dead, (ull)lost, (ull)refused, (ull)full_exp, b.hist.size() - 1, (ull)fill_n, (ull)freed, (ull)late,
+                (ull)said_brk, (ull)clears, *std::max_element(epoch, epoch + N), (ull)kills, (ull)gone_, (ull)damaged, (ull)asked, (ull)repeats, b.d.cnt_ox_ahead, int(forgot), (ull)aged, flagged, (ull)skipped, most_open, stray, (ull)loose, (ull)paused, (ull)met, (ull)strict);
     return 0;
 }
 }  // namespace

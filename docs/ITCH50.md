@@ -21,11 +21,35 @@ message block = length[2] + message[length]     (blocks are packed back-to-back)
   62 mod 8 = 6, and every message after it starts at an arbitrary byte offset.
 - `count = 0` is a heartbeat, `count = 0xFFFF` is end of session. Neither carries
   messages; both carry the next expected sequence number.
-- Gap handling: the design tracks the expected sequence number. On a gap it
-  raises a counter and flag (it cannot recover; a real system requests a
-  retransmission out of band). Duplicates (seq below expected) are skipped.
+- Gap handling: the design tracks the expected sequence number, which is 1 after a reset. On a gap it
+  raises a counter and flag (one line cannot recover; a real system requests a
+  retransmission out of band, or listens to the second line, see [Two receive lines](#two-receive-lines)). Duplicates (seq below expected) are skipped.
+- A packet that starts 128 or more messages ahead (`FAR_W` = 7) is not used and counts in `cnt_far`, until the next packet agrees with it: it starts at the
+  number behind the first one's last message, or fewer than 128 further, and has a message. So one wrong number costs nothing, and a real loss that long costs one more packet.
+  Why, and what it does not catch: [FIXES.md](FIXES.md), 5.
 - Damaged frames: the MAC reports a wrong checksum or a line error on `s_tuser`, together with
   the last beat. Such a frame counts as never received; see [Damaged frames](#damaged-frames).
+
+### Two receive lines
+
+`AB` = 1. Line A comes in on `s_*` with `clk_a`, line B on `sb_*` with `clk_b`; both carry the same messages under the same numbers. Each has a crossing to `clk`, a framer and a hold FIFO of its own, so each line keeps the rules above by itself.
+Behind that, `mdp_ab_arb` knows the number of the message that is due, 1 after a reset, and looks at the head of both hold FIFOs:
+
+| Line A shows | Line B shows | What happens |
+|---|---|---|
+| the message that is due | anything | A's copy goes to the book |
+| an older one, or nothing | the message that is due | B's copy goes to the book |
+| an older one | | it is thrown away, one per cycle and line, also while the book does not take anything |
+| a later one | nothing | A has lost the message that is due. Wait for B, at most `cfg_ab_hold` cycles since the last message, and less if A's queue fills up |
+| a later one | a later one | nobody will bring it: go on with the smaller number, and add the distance to `cnt_ab_lost` |
+
+- The wait counts only cycles in which one line is ahead and the other one is silent. While the other line works through old copies the clock stands still, because the missing message may be right behind them.
+- Damaged packets count as lost on their line. A packet with the same messages cut differently is no special case, since messages are compared and not packets.
+- `cnt_msg` counts messages that went to the book, `cnt_dup` every copy that did not, `cnt_gap` the holes that stayed. `cnt_ab_use_a/b` say which line was first, `cnt_ab_miss_a/b` how often each line had a hole, repaired or not.
+- `cfg_ab_hold` has to be longer than the lines lie apart. 0 gives up at once. And no more than 144 messages can wait (2^(`MSGQ_AW` + 1) - 112): enough for 1 us at the open, not for 10 us.
+- The latency counters start behind the crossing: 3 to 4 cycles are not in them.
+
+Why it is built like this and what it does not do: [FIXES.md](FIXES.md), 8.
 
 ## Messages handled by the book
 
@@ -52,8 +76,8 @@ length, skipped, and counted as `ignored`. It is not an error. `H` is counted th
 |---|---|---|
 | Symbols | Watchlist of `N_SYM` (8, parameter `SYM_W`) configured 8-byte stock names; an Add whose stock is not on the list is dropped `NOT_WATCHED` (counted, not an error). | Real use needs more symbols; the watchlist compare is a CAM-like block that grows with `N_SYM`. |
 | Order reference | 64 bits, all of them compared. The low `ORD_AW` (12) bits pick one of 4,096 sets with places for four orders (`WAY_W` = 2), 16,384 in all; the next 12 bits, the key, pick the place. A reference that is not stored is `UNK_REF`. A new order is `COLLISION` if its set is full, or if another order of the set has the same key (so the same low 24 bits). | A refused order is missing from the book. In the eight windows of real messages of the report that is 0.4 % of the new orders, in eight others with the busiest funds 11.3 % [model]; until 2026-12-24, with one place per set, it was 35 % and 54 %. |
-| Price window | 64 ticks from `cfg_base_px`, tick size a parameter (default 100 = $0.01). Price not on a tick, or outside the window: `BAD_PRICE`. | Fixed window as before. |
-| Replace (`U`) | Looked up by old ref; side, symbol and remaining level come from the table; new price must be inside the window. If the new order cannot be stored, it is dropped with its reason, and the old one goes all the same: the exchange has cancelled it. | Two book updates per message: two pipeline slots instead of one. |
+| Price window | One for each stock: 64 ticks from its own `cfg_base_px[32*i +: 32]`, tick size a parameter (default 100 = $0.01). Price not on a tick, or outside the window of its stock: `BAD_PRICE`. If a name is in the list twice, the window with the lower index counts. | It does not move: what the stock does outside its 64 prices is not seen. A new base price needs a reset, because the stored levels count from the old one. |
+| Replace (`U`) | Looked up by old ref; side, symbol and remaining level come from the table; new price must be inside the window of that symbol. An unknown old ref is therefore the first reason (`UNK_REF`), before the price and the size; until 2026-12-27 it was the last of the three. If the new order cannot be stored, it is dropped with its reason, and the old one goes all the same: the exchange has cancelled it. | Two book updates per message: two pipeline slots instead of one. |
 | Execute/Cancel above remaining | Clamped to remaining (as today). | Real feeds do not do this; it is a defensive rule and is listed as such. |
 | Timestamps, locate, tracking, match numbers | Parsed, not used. | |
 | Minimum block length | A block shorter than 12 bytes (the shortest real ITCH message) ends the packet and is counted as `trunc`. | Lets the framer assume at most one block starts per beat. A packet with tiny blocks is treated as malformed. |
@@ -101,17 +125,18 @@ How it works:
   to: the word in progress or the next one. All bytes are stored one cycle after their beat.
 - A block is only reported when the tracker sees its last byte arrive. A truncated block
   therefore never completes and is dropped at the end of the frame.
-- Sequence handling: a 64-bit expected-sequence register, a two-stage compare after beat 7,
-  a count of leading duplicates to discard, and a gap/resync pulse. The register moves once per frame,
+- Sequence handling: a 64-bit expected-sequence register, a second one for the number that waits for a packet that agrees, a two-stage compare after beat 7,
+  a count of leading messages to discard, and a gap/resync pulse. The registers move once per frame,
   two cycles after its last beat, and only if the frame was intact.
 
 Checks (all against `model/itch50.py`):
 
 | Check | Result |
 |---|---|
-| Messages (length + first 40 bytes) and 7 counters, 11 tests: directed, random, damaged frames, short frames in every order | pass |
+| Messages (length + first 40 bytes) and 9 counters, 13 tests: directed, random, damaged frames, short frames in every order, numbers that are too high | pass |
+| Rule for the sequence numbers, on its own (`make itch-seq-states`): with a window of 4 every state with every small packet, 1,824,768 steps; random 64-bit numbers | pass |
 | Random traffic: 12,000 frames back to back with no idle cycles; 6,000 frames with heavy idle (30% of cycles) | pass |
-| Mutation testing: 38 injected framer bugs | 37 killed; 1 equivalent (documented in `tb_itch/mutation_test.py`) |
+| Mutation testing: 60 injected framer bugs | 59 killed; 1 equivalent (documented in `tb_itch/mutation_test.py`) |
 | Verilator `-Wall` | clean |
 
 Added latency: the message is presented **exactly 1 cycle after the beat that holds its last
@@ -182,11 +207,12 @@ Decisions made while building it:
 - Each level also has a count of its orders (`cnt_t`), moved through the caches together with the size. "This removal empties the level" is
   "a whole order goes and it was the only one", one LUT instead of a 46-bit compare. Both are the same because every order holds at
   least one share; a simulation assertion compares them on every update.
-- The trigger threshold in levels, `floor((buy_px - base) / TICK)`, comes from a 6-step binary search on registers
-  instead of a divider. Configuration is static; it settles a few cycles after a change.
-- `TICK` is a synthesis parameter (100 here). The price-to-level step compares the price with a registered table of the
-  64 level prices, so it is exact and needs neither a divider nor a subtract; the cost is 64 small comparators and
-  about 900 flops for the table and 320 for partial matches. The table refills itself within 128 cycles of a change of `cfg_base_px`.
+- Threshold and collar are one row of 2 x 64 bits per stock in distributed RAM: is this level at or below `cfg_buy_px`, is it inside the collar. WR only looks up the bit of the best ask. One walk
+  over all levels of all stocks fills the rows, an addition and three comparisons per cycle, and goes on for ever. So a change is in force after at most two walks, 1,024 cycles plus a few (6.6 us) with 8 stocks;
+  until 2026-12-27, with one setting for all, it was 128. Change them only while the book is idle.
+- `TICK` is a synthesis parameter (100 here). Price to level: while the message is captured, the low 13 bits of each stock's
+  base price are subtracted from the price, one short carry chain per stock. DX compares the difference with the 64 multiples of `TICK`, which are constants, and the upper bits with those of the base, plus one after a borrow.
+  All stocks are worked out side by side and one is selected at the end, because the stock is known no earlier: from the name in DX, for a replace from the old order in RD. It is exact and has no divider. Until 2026-12-27 a table held the 64 prices of the one common window.
 - On one clock the wire cannot outrun the book: the shortest block is 14 bytes (1.75 beats) for one slot, a replace 37 bytes (4.6 beats)
   for two. A `U` with a wrong length is dropped in one slot, otherwise a stream of short ones could. So the book works off a packet faster
   than the wire brings the next one, and a message waits only for the end of its own packet and for the messages in front of it. Until 2026-12-23 the
@@ -198,13 +224,14 @@ Results (simulation, Icarus + cocotb, bit-exact against `model/itch50.py`):
 | Check | Result |
 |---|---|
 | Book on its own (`make itch-book`) | 13 tests, one message offered in every cycle: 18,000 random messages that mostly depend on the ones just in front, every result checked in its exact cycle; emptying 64 levels one per cycle; exposure limit when a symbol fires every second cycle; replaces that cannot be stored; sets of the order table filled up and refilled (by hand); slots per message type; all 16,384 places of the order table and all 1,024 {symbol, side, level} totals in use, looked up, replaced, removed, and cleared by a reset; a level total one bit short of its full width; prices that differ from a level's price in a single bit; trading halts right in front of and behind the message that fires, with all 256 state bytes and every wrong bit of the name; resets of one to three cycles right behind every kind of message |
-| Full-pipeline tests | 35 tests (some apply to one clock configuration only): directed trigger / drops / replace / width and boundary cases / base near 2^32 / duplicate watchlist names / threshold sweep / base-price sweep / book cycle counts / latency / burst and overload / line-rate bursts of 1,000 to 2,000 messages / damaged frames, also as the only cause of an order / largest frames back to back / microprice boundary / risk limits / live kill switch / OUCH field decode / order queue and overflow / densest order burst / short kill pulse / trading halts / latency histogram, plus constrained-random (3 seeds x 1,500 frames, about 24 k messages, 8 drop reasons all exercised) |
+| Full-pipeline tests | 40 tests (some apply to one clock configuration only): directed trigger / drops / replace / width and boundary cases / base near 2^32 / duplicate watchlist names / threshold sweep / base-price sweep / book cycle counts / latency / burst and overload / line-rate bursts of 1,000 to 2,000 messages / damaged frames, also as the only cause of an order / largest frames back to back / microprice boundary / risk limits / live kill switch / OUCH field decode / order queue and overflow / densest order burst / a MAC that is not always ready, stands still, or keeps to the wire / kill switch behind such a MAC / short kill pulse / sequence numbers far too high / trading halts / latency histogram, plus constrained-random (3 seeds x 1,500 frames, about 24 k messages, 8 drop reasons all exercised) |
 | Scoreboards | top-of-book events, drop reasons in order, exact bytes of every order frame, 13 counters; on one clock also the exact cycle in which the book takes each message |
 | Mutation testing, book and risk gate | 154 injected bugs: 154 killed |
 | Mutation testing, trading halts | 28 injected bugs: 28 killed |
 | Mutation testing, forwarding paths and cached levels | 186 injected bugs: 186 killed |
 | Mutation testing, OUCH transmitter, order queue and early start | 40 injected bugs: 40 killed |
-| Mutation testing, framer | 38 injected bugs: 37 killed, 1 equivalent |
+| Mutation testing, framer | 60 injected bugs: 59 killed, 1 equivalent |
+| Mutation testing, TX FIFO and its wiring | 30 injected bugs, the original one included: 30 killed |
 | Mutation testing, hold FIFO and the way of the verdict to the book | 35 injected bugs, the original one included: 35 killed |
 | Verilator `-Wall` | clean |
 | Yosys xc7 estimate (whole ITCH design, before the 5-cycle book and the signal) | about 4,300 LUT, 3,000 FF, 3 x RAMB36 + 1 x RAMB18, 116 distributed-RAM cells (estimate only) |
@@ -236,24 +263,31 @@ least (16 - E)/16 of the shares at the touch. The microprice itself is not compu
 There is **no signal** (no order) if a side is empty, the book is locked or crossed, the spread is over 31 ticks,
 the two best sizes add up to 2^24 shares or more, or E = 0. With `cfg_sig_en = 0` only the price threshold applies.
 
+**Guard against a locked or crossed book** (`cfg_x_guard`, 0 = off). While the stock's own best bid is at its best ask or above it, the condition is false. An exchange that trades has no such book, so what this one offers
+is gone or the book is wrong. After a halt that is the normal case: the auction has sold the offers, and the feed says so only afterwards.
+
+- No order leaves and none is reported as refused. The trigger is not used up: the first message that uncrosses the book decides. A book that crosses and uncrosses again therefore brings a second order for the same offer, as after a halt; `cfg_max_exp` limits how often.
+- A stock without a bid is not held back.
+- It sees only what the design's own book sees. A bid outside the window, or one that is lost, crosses nothing.
+
 **Risk gate.** A trigger is sent only if every check passes; otherwise it is reported on `tap_rej_*` and counted in `cnt_rej`.
 
 | Reason bit | Check | Setting |
 |---|---|---|
 | 0 | order size is not 0 and not above the limit | `cfg_max_qty` |
-| 1 | order price inside the collar (inclusive) | `cfg_col_lo`, `cfg_col_hi` |
-| 2 | shares sent for this symbol since the last clear, plus this order, not above the limit | `cfg_max_exp`, cleared by a rising edge on `risk_exp_clr[symbol]` |
+| 1 | order price inside the collar of the stock (inclusive) | `cfg_col_lo[32*i +: 32]`, `cfg_col_hi[32*i +: 32]` |
+| 2 | exposure of this symbol since the last clear (below), plus this order, not above the limit | `cfg_max_exp`, cleared by a rising edge on `risk_exp_clr[symbol]` |
 | 3 | kill switch off | `risk_kill` (may change at any time) |
 
 - **A refused trigger is used up.** It does not fire later when the limit is lifted or the kill switch is released;
   the condition has to go false and true again.
 - **The kill switch acts twice**, in the book and at the order transmitter. Orders already waiting in the order FIFO are
-  discarded and counted in `cnt_kill`. A frame already on the wire is finished, never cut.
-- **The kill holds itself until the order FIFO is empty.** Discarding takes one cycle per order, up to 128. A shorter pulse still
+  discarded and counted in `cnt_kill`, and so are whole frames that wait in the TX FIFO. A frame whose first beat is on `m_axis` is finished, never cut.
+- **The kill holds itself until the order FIFO and the TX FIFO are empty.** Discarding takes one cycle per order, up to 128, and one per beat in the TX FIFO, once the MAC has taken the frame that has begun. A shorter pulse still
   discards all of them, and the book refuses new triggers (reason bit 3) until then (`test_kill_pulse`).
-- Exposure is **gross shares sent**. There is no inbound path for fills, cancels or rejects, so it only goes down when the
-  host clears it, and orders discarded by the kill switch stay counted.
-- The collar is a fixed pair of prices shared by all symbols, not a band around the last trade.
+- With `cfg_pos_en` = 1 exposure is **shares sent minus shares that the exchange has cancelled or refused**, so position plus open shares plus orders that never left ([below](#answers-of-the-exchange)). With 0 it is gross shares sent.
+  Either way orders discarded by the kill switch or lost in a full queue stay counted until the host clears the exposure.
+- The collar is a fixed pair of prices per stock, not a band around the last trade.
 - With a separate core clock, `risk_kill` reaches the book through a two-flop synchroniser; the transmitter sees it one
   network clock after it is raised. Hold it until traffic has drained (at least about 20 network clocks): a pulse shorter
   than that could end before an order that is still inside the clock crossing reaches the transmitter.
@@ -308,19 +342,56 @@ whole frame, first beat and last. With a separate core clock the order crosses a
 as a **market order**. Both are cut off by tightening the risk gate's own limits (999,999 shares, $199,999.99), whatever
 the host configures; such orders are refused with the size or collar reason.
 
-**What the host has to do.** Change `cfg_tok_prefix` after every reset (tokens must be unique per day, and the counter
-restarts at 1), supply the IPv4 checksum for total length 77, and set the character fields to values the specification allows.
+**What the host has to do.** Change the last two characters of `cfg_tok_prefix` after every reset and keep the first four (tokens must be unique per day, and the counter
+restarts at 1; why only two: [below](#answers-of-the-exchange)), supply the IPv4 checksum for total length 77, and set the character fields to values the specification allows.
 
-**What is missing for a real session.** Nasdaq carries OUCH inside SoupBinTCP or UFO; there is no login, no session header
-and no TCP here, and answers from the exchange (accepted, executed, rejected) are not read.
+**What is missing for a real session.** Nasdaq carries OUCH inside SoupBinTCP or UFO; on the way out there is no login, no session header
+and no TCP here. Answers are read from UFO packets, see below.
 
 **Order rate.** A frame takes 12 cycles, but at line rate the book can decide an order every 7.4 (add, delete, add, ...) and, with the
 microprice signal, every 5.25 (two 21-byte Deletes). Bursts wait in the 128-entry order FIFO and leave as back-to-back frames without an idle
 beat. That holds any burst of up to 213 orders without a loss, 212 with two clocks (`test_order_burst`). A longer one at that rate still overflows: the
 newest order is lost, counted in `cnt_ovf`, and stays counted in the exposure. The last order of a full queue leaves about 10 us after its message.
 
-**The MAC has to do the rest.** The output has no `tready`. On a 10 Gb/s wire a 91-byte frame takes 115 byte times (preamble, checksum and
-inter-frame gap included) = 14.4 cycles, not 12, so the MAC must buffer about 2.4 cycles (19 bytes) for every queued frame: about 4 KB for 213.
+**TX FIFO** (`rtl/mdp_tx_fifo.sv`). On a 10 Gb/s wire a 91-byte frame takes 115 byte times (preamble, checksum and inter-frame gap included) = 14.4 cycles, not 12, so a MAC that does not
+buffer cannot take every beat of a burst. It says so on `m_tready`, and the beats wait in a FIFO of 64 places. The rules:
+
+- While the FIFO is empty the beats pass by it in the same cycle: no latency as long as the MAC is ready.
+- A frame starts only if all of its 12 beats fit. Otherwise its order waits in the order FIFO. Behind a MAC that stands still 5 frames and 128 orders are kept; the next one is lost and counted in `cnt_ovf`.
+- `m_tvalid` never waits for `m_tready`, and an offered beat does not change until it is taken, as AXI-Stream asks.
+- The measured latency ends one cycle before the MAC takes the first beat, so a wait in the FIFO counts.
+
+Into a MAC that keeps to the wire, the same dense burst may be 197 orders long (`test_mac_at_wire_rate`), against 213 into one that buffers. Like the 213 this holds for the way in which that test cuts the
+burst into packets; others lose orders a little earlier ([AUDIT.md](AUDIT.md), finding 10).
+
+## Answers of the exchange
+
+`rtl/mdp_ouch_rx.sv` reads OUCH 4.2 outbound messages in UFO 1.0 packets from `ox_axis`, `rtl/mdp_order_track.sv` keeps the orders. Rules from Nasdaq's "O\*U\*C\*H Version 4.2", section 3, and "UFO (UDP for Orders) Version 1.0", section 2.
+
+| Message | Length | What it does |
+|---|---|---|
+| `A` Accepted | 66 | shares that were not accepted come back; order state `D` (dead): all of them |
+| `E` Executed, `G` Executed with reference price | 40, 45 | open shares go down, the position goes up. **Nothing comes back** |
+| `C` Canceled, `D` AIQ Canceled | 28, 38 | the shares named in the message ("decrement") come back |
+| `J` Rejected | 24 | all shares come back |
+| `B` Broken Trade | 32 | the message has no number of shares, so nothing changes, and `pos_err` of the stock is set |
+| `S`, `U`, `P`, `I`, `T`, `M` | | counted by their number and otherwise ignored: the design sends no cancel, replace or modify |
+
+- **In order, each message once.** A packet that starts behind `ox_next` is not used, `ox_gap` stays 1, and the host has to ask for a retransmission from `ox_next` on. Of a packet that overlaps only the new messages count. Heartbeats and the end of the session show a loss too.
+- **A wrong number does not keep `ox_gap` up for good.** It goes down again on a heartbeat (or the end) that says exactly `ox_next`, if since the highest number another such heartbeat has come, or 16 packets with messages that were used. One heartbeat alone may just be late,
+  and a few used messages do not speak against that: they lie in front of the gap, and the heartbeat may be from between them and what is missing. Two late heartbeats that both say `ox_next`, or one that is 16 used packets late, still hide a gap until the exchange's next packet.
+- **`ox_next` is a promise.** Every answer in front of it is in `pos_shares`, `pos_open` and `pos_err`. It goes up when a packet's last answer has been booked, not when its checksum has been judged: three cycles per answer later, 102 cycles (0.65 us) for the 34 fills that fit in one packet. The other way round it does not hold: the
+  position may be ahead of `ox_next` while a packet is being booked.
+- **All of a packet or nothing.** Damaged (`ox_tuser`), cut and malformed packets count as never received.
+- **An answer belongs to an order** if its token is `cfg_tok_prefix` and eight upper-case hex digits, and the number is one of the last 1,024 orders sent. That is why the prefix has to change with every reset. Others are counted in `cnt_ox_unk`.
+- **Orders from before a reset.** If only the last two characters of the prefix differ, the token is one of an earlier run. Its order is in no position of this run, so a fill or a broken trade sets `pos_err` for all stocks. For that the host has to keep the first four characters all day, give
+  them to nobody else on the account, and set `cfg_ox_first` to the `ox_next` from before the reset. That is right in every cycle. If the reset comes while a packet is being booked, the whole packet is sent again and its fills set `pos_err`, also those that the host has already read in `pos_shares`: too many warnings, no fill lost.
+- **`risk_exp_clr` starts a new epoch.** Orders remember theirs, and shares of an order from before the clear do not come off the new count. The number of the epoch has 13 bits and stops at the last one: from the 8,191st clear of a stock on (one every 2.9 s for 6.5 hours), its cancels
+  give nothing back until a reset. The gate is then as without `cfg_pos_en`: too strict, not too loose.
+- **`pos_shares`, `pos_open`** are per stock and start at 0 with a reset. An order counts as open from the start of its frame; if the kill switch takes the frame out of the TX FIFO, not any more. The exposure keeps it. `pos_err` means that the position is not to be trusted: a broken trade, more shares executed or cancelled than were open, or, for all stocks, a fill of an order that is ours but not known any more, or from before a reset. It
+  stops no order; the host has to act on it.
+- **`cfg_ox_first`** is the number of the first message to use after a reset: 1 at the start of a session.
+- Not connected: tie `ox_tvalid` and `cfg_pos_en` to 0, and the risk gate behaves as before.
 
 ## Hardware timestamps and clock crossing (step 4)
 

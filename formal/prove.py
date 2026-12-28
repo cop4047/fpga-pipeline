@@ -25,6 +25,8 @@ BUILT = dict(SYM_W=3, LVL_W=6, ORD_AW=12, WAY_W=2)
 FIFO = ("fifo_props", ["rtl/mdp_fifo.sv"], "fifo.sv")
 PKT = ("pkt_fifo_props", ["rtl/mdp_pkt_fifo.sv"], "pkt_fifo.sv")
 ASYNC = ("async_fifo_props", ["rtl/mdp_async_fifo.sv"], "async_fifo.sv")
+ARB = ("ab_arb_props", ["rtl/mdp_ab_arb.sv"], "ab_arb.sv")
+RX = ("rx_cdc_props", ["rtl/mdp_rx_cdc.sv"], "rx_cdc.sv")
 ORDERS, SUMS, ROWS = (("book_%s_props" % n, [BOOK], "book_%s.sv" % n) for n in ("orders", "sums", "rows"))
 CHECK = {
     "fifo 120x128":      (*FIFO, dict(W=120, AW=7), [("base", "yices", 4, 100), ("step", "yices", 2, 100)]),
@@ -36,6 +38,11 @@ CHECK = {
     "async_fifo 344x32": (*ASYNC, dict(W=344, AW=5), [("base", "bitwuzla", 4, 300), ("step", "bitwuzla", 2, 900)]),
     "async_fifo 120x128": (*ASYNC, dict(W=120, AW=7), [("base", "bitwuzla", 4, 300), ("step", "bitwuzla", 2, 900)]),
     "async_fifo 4x4":    (*ASYNC, dict(W=4, AW=2), [("base", "yices", 18, 100), ("step", "yices", 3, 100), ("cover", "yices", 34, 100)]),
+    "pkt_fifo 408x256":  (*PKT, dict(W=408, AW=8), [("base", "yices", 4, 100), ("step", "yices", 2, 600)]),            # the two lines of AB = 1
+    "async_fifo 74x16":  (*ASYNC, dict(W=74, AW=4, REG_OUT=1), [("base", "bitwuzla", 4, 300), ("step", "bitwuzla", 2, 900)]),
+    "ab_arb":            (*ARB, dict(W=344), [("base", "yices", 6, 300), ("step", "yices", 2, 300)]),
+    "ab_arb small":      (*ARB, dict(W=4), [("cover", "yices", 14, 300)]),
+    "rx_cdc":            (*RX, {}, [("base", "yices", 8, 100), ("step", "yices", 2, 100), ("cover", "yices", 14, 100)]),
     "book_orders small": (*ORDERS, SMALL, [("base", "bitwuzla", 4, 300), ("step", "bitwuzla", 3, 300)]),
     "book_sums small":   (*SUMS, SMALL, [("base", "bitwuzla", 4, 300), ("step", "bitwuzla", 3, 300)]),
     "book_rows small 0": (*ROWS, dict(SMALL, WATCH=0), [("base", "bitwuzla", 3, 300), ("split", "bitwuzla,yices", 1, 300)]),

@@ -15,7 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 FRAME, BOOK, CPP, MODEL = "rtl/mdp_itch_frame.sv", "rtl/mdp_itch_book.sv", "baseline/cpu_itch50.cpp", "model/itch50.py"
 FAULTS = [                                                           # what, file, old, new, group of the map, fields it has to report
-    ("RTL compares only 32 bits of the sequence number", FRAME, "gt_q   <= (seq_q > exp_q);", "gt_q   <= (seq_q[31:0] > exp_q[31:0]);",
+    ("RTL compares only 32 bits of the sequence number", FRAME, "ahead  = {1'b0, seq_q} - {1'b0, exp_q};", "ahead  = {33'b0, seq_q[31:0]} - {33'b0, exp_q[31:0]};",
      "packet", {"MoldUDP64 sequence number"}),
     ("RTL leaves out the top bit of the order reference", BOOK, "k_ref <= dx_first ? r_ref2 : in_data[199:136];", "k_ref <= dx_first ? r_ref2 : {1'b0, in_data[198:136]};",
      "D", {"order reference"}),

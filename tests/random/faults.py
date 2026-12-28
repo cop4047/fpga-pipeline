@@ -28,7 +28,7 @@ PORT = os.path.join(ROOT, "baseline", "cpu_itch50.cpp")
 MODEL = os.path.join(ROOT, "model")
 SUITES = {"table": "", "hazard": "HAZARD_MUTANTS", "book": "BOOK_MUTANTS", "size": "SIZE_MUTANTS", "ouch": "OUCH_MUTANTS", "hold": "HOLD_MUTANTS", "pfifo": "PFIFO_MUTANTS"}
 RTL = ("mdp_fifo.sv mdp_pkt_fifo.sv mdp_sync2.sv mdp_async_fifo.sv mdp_rst_sync.sv mdp_ptp_rtc.sv mdp_lat_stats.sv mdp_lat_hist.sv mdp_itch_unit.sv mdp_itch_frame.sv "
-       "mdp_itch_book.sv mdp_ouch_tx.sv mdp_itch_top.sv").split()
+       "mdp_itch_book.sv mdp_ouch_tx.sv mdp_tx_fifo.sv mdp_rx_cdc.sv mdp_ab_arb.sv mdp_ouch_rx.sv mdp_order_track.sv mdp_itch_top.sv").split()
 # Seeds and messages.  The first group finds nearly all and is built without optimisation, which takes the least time; the others are for what it misses.
 QUICK = [(s, 12000) for s in (1, 2, 3)]
 REST = [(s, 60000) for s in range(4, 16)]
@@ -139,9 +139,15 @@ PORT_FAULTS = [
     ("return to ? 0 : R_COLLISION;", "if (!to) to = &tbl_[ref % N_SET][0];\n        return 0;", "full set: a new order overwrites the first one"),
     ("constexpr int N_SET = 4096, N_WAY = 4;", "constexpr int N_SET = 4096, N_WAY = 3;", "three places per set"),
     ("constexpr uint64_t KEY = (1ull << 24) - 1;", "constexpr uint64_t KEY = (1ull << 23) - 1;", "key of 11 bits"),
-    ("if (!o) return;", "if (why) return;", "Replace: the old order stays if the new one is refused, finding 7 of docs/AUDIT.md"),
-    ("if (why) drop(why, s);\n        if (!o) return;", "if (!o) return drop(why, s);", "Replace: refused new order not reported when the old one goes"),
-    ("shs == 0 ? uint8_t(R_BAD_QTY) : !o ? uint8_t(R_UNK_REF)", "!o ? uint8_t(R_UNK_REF) : shs == 0 ? uint8_t(R_BAD_QTY)", "Replace: order of the reasons"),
+    ("if (why) drop(why, s);\n        const uint8_t sym", "if (why) return drop(why, s);\n        const uint8_t sym", "Replace: the old order stays if the new one is refused, finding 7 of docs/AUDIT.md"),
+    ("if (why) drop(why, s);\n        const uint8_t sym", "const uint8_t sym", "Replace: refused new order not reported when the old one goes"),
+    ("lv < 0 ? uint8_t(R_BAD_PRICE) : shs == 0 ? uint8_t(R_BAD_QTY)", "shs == 0 ? uint8_t(R_BAD_QTY) : lv < 0 ? uint8_t(R_BAD_PRICE)", "Replace: order of the reasons"),
+    ("const int lv = level_of(px, o->sym);", "const int lv = level_of(px, 0);", "Replace: price looked up in the window of the first stock"),
+    ("const int lv = level_of(px, unsigned(sym));", "const int lv = level_of(px, 0);", "Add: price looked up in the window of the first stock"),
+    ("ap <= c_.buy_px[sym]", "ap <= c_.buy_px[0]", "one threshold for all stocks"),
+    ("px < c_.col_lo[sym] ||", "px < c_.col_lo[0] ||", "one lower collar for all stocks"),
+    ("!(c_.x_guard && bv && bp >= ap)", "!(c_.x_guard && bv && bp > ap)", "guard: a locked book does not stop the order"),
+    ("!(c_.x_guard && bv && bp >= ap)", "true", "guard: never holds an order back"),
     ("lvl_[sym][sd][olv] -= o->rem;", "lvl_[sym][sd][olv] -= shs;", "Replace takes the new size off the old level"),
     ("uint64_t lvl_[N_SYM][2][N_LVL];", "uint32_t lvl_[N_SYM][2][N_LVL];", "level total of 32 bits: the bug that RTL, C++ and model shared until 2026-12-22"),
     ("if (o.rem == 0) o.valid = 0;", "if (all) o.valid = 0;", "a fully executed order stays"),
@@ -153,18 +159,21 @@ PORT_FAULTS = [
     ("return 16 * uint64_t(sp) * a <= uint64_t(c_.sig_edge) * (a + b);", "return 16 * uint64_t(sp) * a < uint64_t(c_.sig_edge) * (a + b);", "microprice: equality does not fire"),
     ("(uint64_t(exposure_[sym]) + c_.qty > c_.max_exp ? 4 : 0)", "(uint64_t(exposure_[sym]) + c_.qty >= c_.max_exp ? 4 : 0)", "exposure limit off by one"),
     ("(uint64_t(exposure_[sym]) + c_.qty > c_.max_exp ? 4 : 0)", "(exposure_[sym] + c_.qty > c_.max_exp ? 4 : 0)", "exposure sum of 32 bits"),
-    ("px > std::min(c_.col_hi, OUCH_MAX_PX) ? 2 : 0)", "px > c_.col_hi ? 2 : 0)", "price limit of OUCH not enforced"),
+    ("px > std::min(c_.col_hi[sym], OUCH_MAX_PX) ? 2 : 0)", "px > c_.col_hi[sym] ? 2 : 0)", "price limit of OUCH not enforced"),
     ("fired_[sym] = true;  // a refused order uses up the trigger as well\n            if (const uint8_t why = risk(sym, ap)) {", "if (const uint8_t why = risk(sym, ap)) {", "a refused order does not use up the trigger"),
     ("exposure_[sym] += c_.qty;", "exposure_[0] += c_.qty;", "one exposure for all stocks"),
 ]
 MODEL_FAULTS = [
     ("if o is not None and o[0] != gone:", "if o is not None:", "Replace: the old order still blocks its key"),
+    ("        lv = self._level(px, sym)\n        why = R_BAD_PRICE", "        lv = self._level(px, 0)\n        why = R_BAD_PRICE", "Replace: price looked up in the window of the first stock"),
+    ("        if self.cfg.x_guard and bv and bp >= ap:", "        if self.cfg.x_guard and bv and bp > ap:", "guard: a locked book does not stop the order"),
+    ("cond = bool(self.cfg.en and self.trading[sym] and av and ap <= at(self.cfg.buy_px, sym))", "cond = bool(self.cfg.en and self.trading[sym] and av and ap <= at(self.cfg.buy_px, 0))", "one threshold for all stocks"),
     ("left = gone is not None and gone % N_SET == ref % N_SET", "left = False", "Replace: the old order still blocks its place"),
     ("left = gone is not None and gone % N_SET == ref % N_SET", "left = gone is not None", "Replace: an order that leaves another set makes room, too"),
     ("return R_DUP_REF if o[0] == ref else R_COLLISION", "return R_COLLISION", "used reference reported as a collision"),
     ("- left == N_WAY else None", "- left == N_WAY - 1 else None", "three places per set"),
     ("        self.used[ref % N_SET] -= 1\n", "", "a place is never given back"),
-    ("        if e is None:\n            return\n        _, sym, sd, olv, rem = e", "        if why is not None:\n            return\n        _, sym, sd, olv, rem = e",
+    ("            self._drop(why)\n        self.lvl[(sym, sd, olv)] -= rem", "            return self._drop(why)\n        self.lvl[(sym, sd, olv)] -= rem",
      "Replace: the old order stays if the new one is refused, finding 7 of docs/AUDIT.md"),
     ("        if why is None:\n            self._store(new, sym, sd, lv, shs)", "        if lv is not None and shs:\n            self._store(new, sym, sd, lv, shs)", "Replace: a refused new order is stored"),
     ("return e if (e is not None and e[0] == ref) else None", "return e", "an order is found by the low 24 bits of its reference"),
@@ -259,10 +268,10 @@ def port_one(folders, vectors, fault):
         p = call(["g++", "-std=c++20", "-O1", "-w", "-o", "p", "p.cpp"], d)
         if p.returncode:
             return "port", label, "ERROR", p.stdout[-600:]
-        own = call([os.path.join(d, "p"), "--check", vectors])
-        if old and own.returncode == 0:
+        own = next((c for v in vectors if (c := call([os.path.join(d, "p"), "--check", v])).returncode), None)
+        if old and own is None:
             own = "NOT found by the port's own check"
-        elif not old and own.returncode:
+        elif not old and own:
             return "port", label, "ERROR", "the port's own check fails: " + own.stdout[-300:]
         else:
             own = "found by the port's own check as well"
@@ -312,11 +321,14 @@ def main():
             work = lambda f: rtl_one(common, inc, f)
         else:
             folders = traffic(os.path.join(HERE, "out", f"faults-{a.part}"), a.j)
-            vectors = os.path.join(common, "vectors")
+            vectors = []
             if a.part == "port":
-                p = call([sys.executable, "-B", os.path.join(ROOT, "baseline", "gen_itch_vectors.py"), "--out", vectors])
-                if p.returncode:
-                    sys.exit(p.stdout[-600:])
+                sets = re.findall(r"^\tpython3 gen_itch_vectors.py *(.*)$", open(os.path.join(ROOT, "baseline", "Makefile"), encoding="utf-8").read(), re.M)     # those of make itch-check
+                vectors = [os.path.join(common, f"vectors{i}") for i in range(len(sets))]
+                with ThreadPoolExecutor(a.j) as pool:
+                    for p in pool.map(lambda v, s: call([sys.executable, "-B", os.path.join(ROOT, "baseline", "gen_itch_vectors.py"), *re.sub(r"--out \S+", "", s).split(), "--out", v]), vectors, sets):
+                        if p.returncode:
+                            sys.exit(p.stdout[-600:])
             jobs = [("", "", "unchanged")] + [f for f in (PORT_FAULTS if a.part == "port" else MODEL_FAULTS) if re.search(a.k, f[2])]
             work = lambda f: (port_one if a.part == "port" else model_one)(folders, vectors, f)
         found, unseen, errors, late = collections.Counter(), [], 0, 0

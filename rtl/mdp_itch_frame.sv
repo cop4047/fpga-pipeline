@@ -18,6 +18,7 @@
 //     only the first min(m_len, 40) bytes are meaningful.
 //   * m_* appears exactly ONE cycle after the beat that holds the message's last byte, for every
 //     start lane, with or without idle cycles or further beats after it.
+//   * m_num is the number of that message: the packet's sequence number plus its place in the packet
 //   * a frame that the MAC flags as damaged (s_tuser with s_tlast: wrong checksum, line error) counts as
 //     never received.  The checksum is at the end of the frame, so its messages have been on m_* by then:
 //     a message may only be USED once m_commit has come, and must be forgotten on m_abort.  One of the two
@@ -58,6 +59,7 @@ module mdp_itch_frame #(
     output logic [15:0]  m_len,
     output logic [TS_W-1:0] m_ts,
     output logic [319:0] m_data,
+    output logic [63:0]  m_num,         // number of the message; comes from a register
     output logic         m_commit,      // the frame is over and intact: its messages, this cycle's included, are good
     output logic         m_abort,       // the frame is over and damaged: none of them is
     // one-cycle event pulses, and message counts that are valid for one cycle; nothing for a damaged frame
@@ -270,6 +272,14 @@ module mdp_itch_frame #(
         end
     end
 
+    // Number of the next message to be presented.  The first one of a packet comes in the cycle behind stage 2 at the earliest: beat 7 + 3.
+    logic [63:0] num_q;
+    always_ff @(posedge clk) begin
+        if (sync2_q)      num_q <= gap_q ? seq_q : exp_q;
+        else if (m_valid) num_q <= num_q + 64'd1;
+    end
+    assign m_num = num_q;
+
     // ------------------------------------------------------------ frame / header / tracker state
     always_ff @(posedge clk) begin
         ev_good  <= 1'b0;
@@ -346,6 +356,7 @@ module mdp_itch_frame #(
             if (trunc_done_q && (left_nz_q || infl_q || pend_q))
                 $fatal(1, "mdp_itch_frame: the tracker is still active after a dead block");
         end
+        if (!rst && m_valid && num_q != (gap_q ? seq_q : exp_q) + 64'(n_msg_q)) $fatal(1, "mdp_itch_frame: wrong message number");
         // whatever numbers the packets carry
         if (!rst && fin_ok_q && gap_q && !(seq_q > exp_q)) $fatal(1, "mdp_itch_frame: the expected number would go back");
         if (!rst && far_q && m_valid)                      $fatal(1, "mdp_itch_frame: a message of a packet that is too far ahead is handed over");

@@ -38,6 +38,7 @@ domain in both builds, so nothing of an undecided packet crosses a clock. The st
 * **Egress** = RTC value in the cycle in which `mdp_ouch_tx` starts the frame. (The
   edge that ends that cycle launches beat 0 of the order frame on `m_axis`. The order and its stamp are read one
   cycle later, so the RTC value is held for one cycle before the subtraction.)
+* If the MAC does not take that beat at once, egress is the cycle before the one in which it does (since 2026-12-27; `mdp_tx_fifo` carries the stamp along).
 * **Latency** = egress − ingress (modulo 2^40, so a wrapped clock still subtracts correctly)
   = *capture edge of the last market-data byte → launch edge of the first order beat*.
   It excludes the MAC/PCS/PHY on both sides.
@@ -105,16 +106,35 @@ Choices that matter:
   meant to be changed/read while traffic is stopped. A real design would write them through a
   handshake.
 
+### Two receive lines (`mdp_rx_cdc`, `AB` = 1)
+
+Each line's MAC has its own recovered clock, so its beats cross to `clk` before the framer sees them, through a FIFO of 16 places. Three things differ from the crossings above:
+
+* **The word has a register at the output** (`REG_OUT` = 1), loaded with the same edge that takes `rempty` away, so it costs no cycle. The framer's logic would otherwise hang on a LUTRAM whose
+  output moves with the other clock while the FIFO is empty.
+* **It cannot hold the MAC back, and it must not cut a frame unnoticed.** With both clocks at 156.25 MHz within 100 ppm it never fills. If a beat does not fit, the rest of the frame is left out, its end is
+  marked as damaged, and `cnt_ab_cut_a/b` counts it.
+* **It costs 3 to 4 cycles** from the edge that takes the beat on the line's clock to the framer.
+
+`syn/cdc_ab.xdc` bounds the four pointer buses (`set_max_delay -datapath_only` and `set_bus_skew`, the shorter period) and the two words (one period of `clk`). `syn/cdc_ab_check.tcl` fails the build if a crossing has no bound, if
+`clk_a` and `clk_b` have any path between them, or if `report_cdc` has a Critical or a Warning left.
+
+### Shares that come back (`u_rel_fifo`, `ASYNC_CORE` = 1)
+
+The answers of the exchange are read on `clk`, the risk gate is on `clk_core`. Each release (stock, epoch, shares) crosses in an `mdp_async_fifo` of 16 places, like a message. One comes every third cycle of `clk` at most and one is taken in every cycle of the core, so
+it never fills with a core clock above a third of the network clock; a simulation stops if it does.
+
 ### Constraints (`syn/cdc.xdc`, checked by `syn/cdc_check.tcl`)
 
 | Crossing | Constraint | Why |
 |---|---|---|
-| Gray pointers (4 buses) | `set_max_delay -datapath_only` and `set_bus_skew`, both the shorter clock period | two bits of a pointer must not arrive in the wrong order |
+| Gray pointers (6 buses) | `set_max_delay -datapath_only` and `set_bus_skew`, both the shorter clock period | two bits of a pointer must not arrive in the wrong order |
 | FIFO word, LUTRAM to the reading side | `set_max_delay -datapath_only`, two reader periods | the word is used three reader edges after its pointer can first be seen |
+| Order word, LUTRAM to the output register of its FIFO | `set_max_delay -datapath_only`, one period of `clk` | the register loads it one edge earlier |
 | `risk_kill`, `risk_exp_clr` | `set_max_delay -datapath_only`, one core period | independent single bits |
 | `rst` | false path to the `PRE` pins of `mdp_rst_sync` | asynchronous assert |
 
-Three faults were found when this was first run in Vivado, none of them visible in RTL simulation:
+Four faults were found by running this in Vivado, none of them visible in RTL simulation. The first three with the first build:
 
 1. **The pointers had no bound at all.** The old file also had `set_clock_groups -asynchronous`, which takes precedence over
    `set_max_delay`. Vivado reported the pointer path as "Asynchronous Clock Groups", with no requirement and no slack. The clock group is gone,
@@ -125,6 +145,9 @@ Three faults were found when this was first run in Vivado, none of them visible 
    FIFO is empty its output moves with the *other* clock, and a block RAM whose address violates setup on an enabled port may lose
    stored data, even on a read ([DS189](https://docs.amd.com/r/en-US/ds189-spartan-7-data-sheet/Block-RAM-and-FIFO-Switching-Characteristics)).
    The port is now enabled only when a message is accepted (`ord_rd_en`), at no cost in latency. With `MDP_CDC_SIM` the simulation checks it.
+
+4. **The order word went into flops and a block RAM without an enable** (found on 2026-12-28, run 39). The time stamps in the TX FIFO have been there since 2026-12-27, unnoticed because the two-clock build had not been repeated since; the order
+   tracker added more. What could go wrong lay in bits that nobody reads at that moment, but a flop that catches a moving word can also become metastable. The order FIFO now has an output register (`REG_OUT` = 1), which takes no cycle.
 
 `cdc_check.tcl` runs after routing. It fails if a crossing has no `-datapath_only` bound or negative slack, a bus skew is violated, the block
 RAM enable is missing, or `report_cdc` has any Critical **or Warning** left. Each waiver needs its evidence in the routed netlist:
@@ -182,8 +205,8 @@ The Yosys figures are estimates and the LUT difference between builds is optimis
 
 ## 7. What is not verified
 
-* **A 250 MHz core has no reserve.** Vivado run 29 (post-route, out-of-context, xc7k70t-2): network clock +0.027 ns, core clock at 4.0 ns
-  **+0.001 ns**, crossings clean. Two other builds of the same RTL miss the core clock by 0.012 and 0.097 ns.
+* **A 250 MHz core is not met by today's RTL.** Vivado run 50 (default flow, post-route, out-of-context, xc7k70t-2): network clock +0.243 ns, core clock at 4.0 ns
+  **-1.056 ns**, crossings clean. An older RTL met it by 0.001 ns in run 29, after passes behind the routing; two other builds of that one missed by 0.012 and 0.097 ns.
 * **Metastability is modelled, not physical.** The aperture model checks the *logic* of the
   crossing. It cannot show that a 2-flop synchroniser has enough MTBF at the real clock rates.
 * **Two real CDC bugs are invisible in RTL simulation:** a 1-flop instead of a 2-flop

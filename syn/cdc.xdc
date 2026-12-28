@@ -17,6 +17,7 @@
 #                     edge.  The pointer then needs two synchroniser flops and the registered empty flag, and the word is
 #                     captured at the earliest one edge later: at least 3 receiver edges after the first one that can see the
 #                     pointer.  2*Tr for the whole path (RAM clock -> read -> logic -> flop) is therefore safe.
+#   order word        the same, but into the output register of the FIFO (REG_OUT = 1), which loads it at the edge at which the empty flag falls: one edge earlier, so Tr.
 #   risk_kill, risk_exp_clr   independent single bits through mdp_sync2: a bounded delay, no skew limit.
 #   rst               asynchronous on purpose, released by mdp_rst_sync in each domain: false path to the PRE pins only.
 #   cfg_*, counters   ports without a clock in this out-of-context build, so nothing is timed.  They may only change / be read while
@@ -47,7 +48,12 @@ set_max_delay -datapath_only -from [cdc_cells *u_msg_fifo/mem_reg*] -to [get_clo
 # order FIFO: clk_core -> clk
 cdc_gray *u_ord_fifo/u_w2r/s1_reg* $cdc_tc $cdc_tn
 cdc_gray *u_ord_fifo/u_r2w/s1_reg* $cdc_tn $cdc_tc
-set_max_delay -datapath_only -from [cdc_cells *u_ord_fifo/mem_reg*] -to [get_clocks clk] [expr {2 * $cdc_tn}]
+set_max_delay -datapath_only -from [cdc_cells *u_ord_fifo/mem_reg*] -to [cdc_cells *u_ord_fifo/g_out.out_q_reg*] $cdc_tn
+
+# shares that come back to the exposure: clk -> clk_core
+cdc_gray *u_rel_fifo/u_w2r/s1_reg* $cdc_tn $cdc_tc
+cdc_gray *u_rel_fifo/u_r2w/s1_reg* $cdc_tc $cdc_tn
+set_max_delay -datapath_only -from [cdc_cells *u_rel_fifo/mem_reg*] -to [get_clocks clk_core] [expr {2 * $cdc_tc}]
 
 # live risk controls: clk -> clk_core
 set_max_delay -datapath_only -from [get_clocks clk] -to [cdc_cells *u_risk/s1_reg*] $cdc_tc

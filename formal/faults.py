@@ -9,6 +9,8 @@ from concurrent.futures import ThreadPoolExecutor
 import prove as P
 
 F, K, A, B = "rtl/mdp_fifo.sv", "rtl/mdp_pkt_fifo.sv", "rtl/mdp_async_fifo.sv", P.BOOK
+M, X = "rtl/mdp_ab_arb.sv", "rtl/mdp_rx_cdc.sv"
+ARB, RX, ASYNC_OUT = P.CHECK["ab_arb"], P.CHECK["rx_cdc"], P.CHECK["async_fifo 74x16"]
 FIFO, PKT, ASYNC = (P.CHECK[n] for n in ("fifo 8x8", "pkt_fifo 8x8", "async_fifo 4x4"))
 ORDERS, SUMS, ROWS = (P.CHECK[f"book_{n}"] for n in ("orders small", "sums small", "rows small 0"))
 BASE, STEP, SPLIT = ("base",), ("step",), ("split",)
@@ -36,6 +38,19 @@ FAULTS = [
     ("async: write while full", ASYNC, A, "wire         do_wr   = wr_en && !wfull;", "wire         do_wr   = wr_en;", BASE),
     ("async: read pointer not reset", ASYNC, A, "            rgray_r <= '0;\n            rempty  <= 1'b1;", "            rempty  <= 1'b1;", BASE),
     ("async: empty after a reset is 0", ASYNC, A, "rempty  <= 1'b1;", "rempty  <= 1'b0;", BASE),
+    ("out: register loaded from the present address", ASYNC_OUT, A, "out_q <= mem[rbin_n[AW-1:0]]", "out_q <= mem[rbin[AW-1:0]]", STEP),
+    ("out: register loaded while empty only", ASYNC_OUT, A, "if (rgray_n != wgray_r) out_q", "if (rempty) out_q", STEP),
+    ("arb: A's copy thrown away one too early", ARB, M, "(a_num < exp_q)", "(a_num <= exp_q)", BASE),
+    ("arb: what A has lost is taken from A all the same", ARB, M, "a_hit ? a_data : b_data", "a_valid ? a_data : b_data", BASE),
+    ("arb: jump to the later one", ARB, M, "(a_num < b_num)", "(a_num > b_num)", BASE),
+    ("arb: jump over a line that works through old copies", ARB, M, "(b_ahead && !a_valid && (done", "(b_ahead && !a_ahead && !o_valid && (done", STEP),
+    ("arb: a blocked reader is not waited for", ARB, M, "assign a_rd    = a_old || (a_hit && o_rd);", "assign a_rd    = a_old || a_hit;", BASE),
+    ("arb: wait one cycle too long", ARB, M, "(wait_q >= cfg_hold)", "(wait_q > cfg_hold)", BASE),
+    ("arb: the wait does not start again", ARB, M, "if (take || jump)                 wait_q <= '0;", "if (jump)                         wait_q <= '0;", STEP),
+    ("rx: a cut frame ends as a good one", RX, X, "END_BAD = {1'b1, 1'b1,", "END_BAD = {1'b0, 1'b1,", BASE),
+    ("rx: a frame goes on behind a hole", RX, X, "if (lose)                       skip_q <= !s_tlast;", "if (lose)                       skip_q <= 1'b0;", BASE),
+    ("rx: a cut frame has no end", RX, X, "end_q <= (lose && open_q) || (end_q && full);", "end_q <= 1'b0;", BASE),
+    ("rx: the end is forgotten while there is no place", RX, X, "(lose && open_q) || (end_q && full)", "(lose && open_q)", BASE),
     ("orders: RD not forwarded", ORDERS, B, "wire               f_a = a_ok && k_a;", "wire               f_a = 1'b0;", STEP),
     ("orders: RD forwarded although refused", ORDERS, B, "wire               f_a = a_ok && k_a;", "wire               f_a = k_a;", STEP),
     ("orders: WR not forwarded", ORDERS, B, "wire               f_w = s_w  &&", "wire               f_w = 1'b0 &&", STEP),

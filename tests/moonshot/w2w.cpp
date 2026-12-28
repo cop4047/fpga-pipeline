@@ -10,7 +10,7 @@
 //                 wrong bits, a frame that is cut off or stops without an end, bit errors on the line, an illegal block header.  All
 //                 results have to be the same as without them
 //     --ignore-fcs      the design is not told which frames the MAC found damaged: the bug that s_tuser cures
-//     --direct    m_axis wired straight to the MAC, without the bypass FIFO
+//     --direct    the design is told that the MAC is always ready: the bug that m_tready and the TX FIFO cure
 //     --break N   plants fault N in the shadow trigger (fast_trigger.sv)
 //     --enable-at N     the trigger is off until frame N starts
 //     --shadow-wrong N  the shadow trigger has to be wrong exactly N times (default 0) while the design itself is right
@@ -242,14 +242,20 @@ int main(int argc, char** argv) {
     VerilatedContext ctx;
     ctx.commandArgs(argc, argv);
     Vw2w_top d{&ctx};
-    d.tb_txfifo = !direct;
+    d.tb_direct = direct;
     d.tb_break = uint8_t(brk);
     d.tb_nofcs = ignore_fcs;
     auto num = [&](const char* k) { return std::stoull(cfg.at(k)); };
-    d.cfg_md_dport = num("md_dport"); d.cfg_base_px = num("base_px"); d.cfg_buy_px = num("buy_px"); d.cfg_qty = num("qty");
+    const auto per_stock = [&](auto& port, const char* k) {          // one value for all stocks, or one per stock with commas between them
+        std::istringstream is(cfg.at(k));
+        std::string one;
+        for (int i = 0; i < 8; i++) { if (i == 0 || is.peek() != EOF) std::getline(is, one, ','); port[i] = uint32_t(std::stoull(one)); }
+    };
+    d.cfg_md_dport = num("md_dport"); per_stock(d.cfg_base_px, "base_px"); per_stock(d.cfg_buy_px, "buy_px"); d.cfg_qty = num("qty");
     d.cfg_trading = CData(cfg.count("trading") ? num("trading") : 0xFF);           // folders written before there was this key: every stock trades
     d.cfg_en = num("en"); d.cfg_sig_en = num("sig_en"); d.cfg_sig_edge = num("sig_edge"); d.cfg_max_qty = num("max_qty");
-    d.cfg_max_exp = num("max_exp"); d.cfg_col_lo = num("col_lo"); d.cfg_col_hi = num("col_hi"); d.risk_kill = num("kill");
+    d.cfg_max_exp = num("max_exp"); per_stock(d.cfg_col_lo, "col_lo"); per_stock(d.cfg_col_hi, "col_hi"); d.risk_kill = num("kill");
+    d.cfg_x_guard = cfg.count("x_guard") ? num("x_guard") : 0;
     d.cfg_dst_mac = num("dst_mac"); d.cfg_src_mac = num("src_mac"); d.cfg_src_ip = num("src_ip"); d.cfg_dst_ip = num("dst_ip");
     d.cfg_sport = num("sport"); d.cfg_odport = num("o_dport"); d.cfg_tif = num("tif"); d.cfg_min_qty = num("min_qty");
     const std::string& ses = cfg.at("session");
@@ -275,7 +281,7 @@ int main(int argc, char** argv) {
     struct Rx { uint64_t first = 0; uint32_t beats = 0; bool flagged = false; };
     std::vector<Rx> rx_f(wire.size());                    // per frame on the wire: edge at which mdp_itch_top captures its first beat, ...
     size_t rx_i = 0;                                      // the frame that the MAC is handing on
-    std::vector<uint64_t> ord_launch;                     // per order: edge that launches beat 0 on m_axis
+    std::vector<uint64_t> ord_launch;                     // per order: edge that launches beat 0 on m_axis, or the last one before the MAC takes it
     std::vector<double> hw;
     std::vector<uint8_t> tx;                              // order frame being received
     struct Out { uint64_t launch; int lane; bool ok; std::string hexs; };

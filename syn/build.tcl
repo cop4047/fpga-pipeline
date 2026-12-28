@@ -6,6 +6,7 @@
 #       set TOP mdp_top; source build.tcl  ;# the older ITCH-lite design, results in syn/out
 #       set ASYNC_CORE 1; source build.tcl ;# two-clock build: book on clk_core, Gray-coded async FIFOs,
 #                                          ;# results in syn/out_itch_async (constraints: syn/cdc.xdc, checked by syn/cdc_check.tcl)
+#       set AB 1; set RUN <name>; source build.tcl    ;# two receive lines on clk_a and clk_b, both 6.4 ns (constraints: syn/cdc_ab.xdc, checked by syn/cdc_ab_check.tcl)
 #       set CORE_PERIOD 4.0                ;# core clock period for the two-clock build (default 4.0 ns)
 #       source build_u50.tcl               ;# second target: Alveo U50, 322.265625 MHz (sets PART, PERIOD and RUN, then sources this file)
 #       set PERIOD 4.0 ; set EFFORT high   ;# the 250 MHz build: synthesis at 4.0 ns too, exploring directives (see implement.tcl)
@@ -25,6 +26,8 @@ set period [expr {[info exists PERIOD] ? $PERIOD : [info exists argv] && [llengt
 # which design: set TOP before sourcing (default mdp_itch_top)
 if {![info exists TOP]} { set TOP mdp_itch_top }
 if {![info exists ASYNC_CORE]} { set ASYNC_CORE 0 }
+if {![info exists AB]} { set AB 0 }
+if {$AB && $ASYNC_CORE} { error "build.tcl: AB=1 with ASYNC_CORE=1 has no constraints yet" }
 if {![info exists CORE_PERIOD]} { set CORE_PERIOD 4.0 }
 if {$TOP eq "mdp_top"} {
     set outname out
@@ -32,7 +35,7 @@ if {$TOP eq "mdp_top"} {
 } else {
     set outname [expr {$ASYNC_CORE ? "out_itch_async" : "out_itch"}]
     set rtl [list mdp_fifo mdp_pkt_fifo mdp_sync2 mdp_async_fifo mdp_rst_sync mdp_ptp_rtc mdp_lat_stats mdp_lat_hist \
-                  mdp_itch_unit mdp_itch_frame mdp_itch_book mdp_ouch_tx mdp_itch_top]
+                  mdp_itch_unit mdp_itch_frame mdp_itch_book mdp_ouch_tx mdp_tx_fifo mdp_rx_cdc mdp_ab_arb mdp_ouch_rx mdp_order_track mdp_itch_top]
 }
 
 puts "=== BUILD: TOP=$TOP ASYNC_CORE=$ASYNC_CORE period=$period core_period=$CORE_PERIOD ==="
@@ -51,7 +54,7 @@ set runname $outname; if {[info exists RUN]} { set runname $RUN }
 puts $fh "run:        $runname"
 puts $fh "date:       [clock format [clock seconds] -format {%Y-%m-%d %H:%M}]"
 puts $fh "git commit: $commit   (rtl: $dirty)"
-puts $fh "top:        $TOP   ASYNC_CORE=$ASYNC_CORE   part=$part   period=$period ns   core_period=$CORE_PERIOD ns"
+puts $fh "top:        $TOP   ASYNC_CORE=$ASYNC_CORE   part=$part   period=$period ns   core_period=$CORE_PERIOD ns   AB=$AB"
 close $fh
 
 foreach m $rtl { read_verilog -sv [file join $root rtl ${m}.sv] }
@@ -63,13 +66,19 @@ puts $fh "create_clock -name clk -period $period \[get_ports clk\]"
 if {$ASYNC_CORE} {
     puts $fh "create_clock -name clk_core -period $CORE_PERIOD \[get_ports clk_core\]"
 }
+if {$AB} {
+    puts $fh "create_clock -name clk_a -period 6.4 \[get_ports clk_a\]"
+    puts $fh "create_clock -name clk_b -period 6.4 \[get_ports clk_b\]"
+}
 close $fh
 read_xdc $xdc
 
-set generics [expr {$ASYNC_CORE ? "-generic ASYNC_CORE=1" : ""}]
+set generics [expr {$ASYNC_CORE ? "-generic ASYNC_CORE=1" : $AB ? "-generic AB=1" : ""}]
 synth_design -top $TOP -part $part -mode out_of_context -flatten_hierarchy rebuilt {*}$generics
-# after synthesis: the constraints name flops of the netlist, and stop the build if one does not exist
+# after synthesis: the constraints name flops of the netlist.  If one does not exist, `source` stops the build; read_xdc makes a critical warning of it and goes on
+# (seen on 2026-12-28), and then only cdc_check.tcl, after routing, notices.
 if {$ASYNC_CORE && $TOP eq "mdp_itch_top"} { read_xdc -unmanaged [file join $root syn cdc.xdc] }
+if {$AB} { source [file join $root syn cdc_ab.xdc] }
 write_checkpoint -force [file join $out ${TOP}_synth.dcp]
 report_utilization -file [file join $out utilization_synth.rpt]
 
@@ -96,5 +105,14 @@ if {$ASYNC_CORE && $TOP eq "mdp_itch_top"} {
     source [file join $root syn cdc_check.tcl]
     puts "RESULT cdc=[expr {$cdc_ok ? {clean} : {NOT CLEAN, see cdc.rpt, bus_skew.rpt and the CDC lines above}}]"
 }
+if {$AB} {
+    foreach c {clk clk_a clk_b} {
+        set s [get_property SLACK [get_timing_paths -setup -max_paths 1 -from [get_clocks $c] -to [get_clocks $c]]]
+        set h [get_property SLACK [get_timing_paths -hold  -max_paths 1 -from [get_clocks $c] -to [get_clocks $c]]]
+        puts "RESULT clock=$c WNS_ns=$s WHS_ns=$h"
+    }
+    source [file join $root syn cdc_ab_check.tcl]
+    puts "RESULT cdc=[expr {$cdc_ok ? {clean} : {NOT CLEAN, see cdc.rpt, bus_skew.rpt and the CDC lines above}}]"
+}
 # forget the settings so the next build starts from the defaults (a leftover ASYNC_CORE=1 once made a one-clock run a two-clock one)
-unset -nocomplain RUN ASYNC_CORE CORE_PERIOD TOP PART PERIOD EFFORT MARGIN PLACE_DIRECTIVE
+unset -nocomplain RUN AB ASYNC_CORE CORE_PERIOD TOP PART PERIOD EFFORT MARGIN PLACE_DIRECTIVE

@@ -29,7 +29,7 @@ PARTS = {"first": 1, "resets": 1, "triples": 12, "pairs": 16, "single": 10}     
 NOISE, NOISE_MODEL = (6, 100_000), (4, 20_000)                       # seeds, packets
 LINE = {"checked": (4, 1.0, "3", "12"), "two": (4, 1.0, "3", "12"), "small": (4, 1.0, "1", "8")}      # processes, share of the messages, SYM_W, ORD_AW
 KINDS = {"0": "heartbeat", "1": "end of session", "2": "data"}
-WHERE = {"0": "behind", "1": "as expected", "2": "ahead", "3": "partly behind"}
+WHERE = {"0": "behind", "1": "as expected", "2": "ahead", "3": "partly behind", "4": "far ahead, not used", "5": "far ahead, confirmed"}
 WHOLE = {"0": "whole", "1": "cut behind a message", "2": "cut before the first"}
 # of loss.cpp, for each lost packet: its number, messages about watched stocks in it; then up to the end of the window: such messages, how many of them about the stocks of the lost packet,
 # time in ns, after how many of them a best price is wrong, after how many it is one at which nobody has an order, time of the last wrong one; at the end: orders that are gone, orders
@@ -65,7 +65,7 @@ def coverage(texts):
         for w in WHERE:
             for h in WHOLE:
                 n = c[k + w + h]
-                possible = (k == "2" and (w, h) != ("3", "2")) or (k != "2" and w != "3" and h == "0")            # one that is partly behind has two messages or more
+                possible = (k == "2" and (w not in "35" or h != "2")) or (k != "2" and w not in "35" and h == "0")      # one that is partly behind has two messages or more, one that confirms has one
                 if possible or n:
                     print(f"  {KINDS[k]}, {WHERE[w]}, {WHOLE[h]}: {n:,}" + ("" if possible else "  IMPOSSIBLE") + ("" if n else "  MISSING"))
                 complete &= possible == bool(n)
@@ -82,16 +82,20 @@ def model_check(path):
         ln, = struct.unpack_from("<I", data, at)
         at += 4
         if ln:
-            m.process_frame(data[at:at + ln])
+            try:
+                m.process_frame(data[at:at + ln])
+            except (IndexError, ValueError, struct.error) as e:
+                print(f"FAIL model, packet {n}: {e!r}")
+                return 1
             at, n = at + ln, n + 1
             continue
-        want = struct.unpack_from("<9I", data, at)
+        want = struct.unpack_from("<10I", data, at)
         s = m.st
-        got = tuple(s[k] for k in ("frm_good", "frm_bad", "msgs", "gaps", "dups", "heartbeats", "eos", "trunc")) + (zlib.crc32(b"".join(struct.pack(">H", len(x)) + x for x in m.emitted)),)
+        got = tuple(s[k] for k in ("frm_good", "frm_bad", "msgs", "gaps", "dups", "heartbeats", "eos", "trunc", "far")) + (zlib.crc32(b"".join(struct.pack(">H", len(x)) + x for x in m.emitted)),)
         if got != want:
             print(f"FAIL model, packets up to {n}: {got}, expected {want}")
             return 1
-        at, m = at + 36, I.Model(I.Cfg())
+        at, m = at + 40, I.Model(I.Cfg())
     print(f"model {n}")
     return 0
 

@@ -72,9 +72,15 @@ def main():
         for m in blocks(frames[lost]):
             held.append(d.full.apply(m))
         d.nframes += 1
+        if how == "reset":                                          # the next packet is far ahead of number 1: the design waits for a second one that agrees, and its messages are lost, too
+            at = I.BLOCKS_OFF
+            for m in blocks(frames[lost + 1]):
+                sym, at = d.full.apply(m), at + 2 + len(m)
+                if sym is not None:
+                    d.steps[lost + 1, at - 1] = (sym, d.top[sym], any(d.empty(sym)))
         for f in frames[lost + 1:]:
             d.process_frame(f)
-        if d.st["gaps"] != (how == "go"):
+        if d.st["gaps"] != 1 or d.st["far"] != (how == "reset"):
             sys.exit(f"packet {lost}: {d.st['gaps']} gaps")
         steps = {at: s for at, s in d.steps.items() if at[0] > lost}
         due, sent = ({at for at in x.sent if at[0] > lost} for x in (whole, d))
