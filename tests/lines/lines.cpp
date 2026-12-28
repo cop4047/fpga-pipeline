@@ -6,11 +6,17 @@
 //   lines outage <messages per packet> <packets that A loses in a row> <packets that B loses right behind them>
 //   lines silence <heartbeats>        both lines lose the last packet, then only heartbeats come
 //   lines random <seed> <packets>     both lines lose packets in bursts, some arrive damaged, with heartbeats in between and one line up to 200 cycles behind
+//   lines number <k> <gap> <heartbeat>    line B is perfect; one packet of line A, intact, says a number that is k too high.  gap: cycles between two packets.  heartbeat 1: the wrong packet has no message
+//   lines clock <beat> <back>         line B is perfect; line A's clock stops behind so many beats of a packet; back: network cycles until it runs again, with the start of a new packet, 0: never
+//   lines endless <beats>             line B is perfect; line A sends one packet that does not end for so long
+//   lines fast <ps>                   line B is perfect; line A's clock has this period
+//   lines reset <packets> <0|1> <first>   packets on both lines, the first message has number <first>; then a reset, in which line A's clock stands still (1) or runs (0), and nothing is sent any more
 //   lines trade <0|1>                 the packet that only A has deletes the best offer.  1: A has been out for 130 messages before
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <map>
 #include <random>
 #include <set>
 #include <string>
@@ -48,6 +54,7 @@ Bytes frame(u64 number, const std::vector<Bytes>& msgs) {                      /
 }
 
 enum Fate { OK, LOST, DAMAGED };
+constexpr u64 NEVER = ~0ull;
 struct Item { u64 at; const Bytes* f; Fate fate; };                            // start: cycle of the line's clock, or later if the line is busy
 
 struct Bench {
@@ -56,7 +63,9 @@ struct Bench {
     std::deque<Item> q[2];
     size_t pos[2] = {0, 0};
     u64 cyc[2] = {0, 0}, ps = 0, edge[3] = {6400, 6399 + 700, 6401 + 3100}, clks = 0;
+    u64 period[3] = {6400, 6399, 6401};
     std::vector<u64> used;                                                     // reference of every message handed over
+    std::vector<Bytes> raw;                                                    // its length and its first 36 bytes
     std::vector<uint32_t> orders;                                              // price of each order sent
     Bytes out;
 
@@ -80,7 +89,7 @@ struct Bench {
         int k = 0;
         for (int i = 1; i < 3; i++) if (edge[i] < edge[k]) k = i;
         ps = edge[k];
-        edge[k] += k == 0 ? 6400 : k == 1 ? 6399 : 6401;
+        edge[k] += period[k];
         d.eval();
         if (k == 0 && !d.rst) {
             const auto* r = d.rootp;
@@ -88,6 +97,9 @@ struct Bench {
                 const auto& w = r->mdp_itch_top__DOT__book_word;               // bits 287:0 are bytes 0 to 35, the reference is bytes 11 to 18: bits 199:136
                 auto bits = [&](int lo) { return uint32_t(w[lo / 32] >> lo % 32 | (lo % 32 ? w[lo / 32 + 1] << (32 - lo % 32) : 0)); };
                 used.push_back(u64(bits(168)) << 32 | bits(136));
+                Bytes m(38);                                                   // length, then bytes 0 to 35
+                for (int i = 0; i < 38; i++) m[size_t(i)] = uint8_t(bits(296 - 8 * i));
+                raw.push_back(m);
             }
             if (d.m_tvalid) {
                 for (int i = 0; i < 8; i++) if (d.m_tkeep >> i & 1) out.push_back(uint8_t(d.m_tdata >> 8 * i));
@@ -99,6 +111,8 @@ struct Bench {
         (k == 0 ? d.clk : k == 1 ? d.clk_a : d.clk_b) = 0; d.eval();
     }
     void run(u64 n) { for (const u64 end = clks + n; clks < end;) step(); }
+    void stop_a() { edge[1] = NEVER; }
+    void start_a() { edge[1] = ps + 1700; }
     void finish() { while (!q[0].empty() || !q[1].empty()) step(); run(3 * HOLD + 1000); }
     explicit Bench(bool sig = false) {
         d.m_tready = 1; d.cfg_md_dport = PORT; d.cfg_en = 1; d.cfg_qty = 100; d.cfg_trading = 0xFF; d.cfg_max_qty = 1000; d.cfg_max_exp = 1'000'000;
@@ -123,10 +137,11 @@ struct Bench {
 struct Feed {                                                                  // packets with their numbers
     std::deque<Bytes> frames;
     std::vector<std::vector<u64>> has;                                         // the messages of each
+    std::map<u64, Bytes> text;                                                 // the messages themselves
     u64 next = 1;
     const Bytes* data(unsigned n) {
         std::vector<Bytes> m; std::vector<u64> h;
-        for (unsigned i = 0; i < n; i++) { m.push_back(next % 3 ? add(next, 'S', 100, "OTHER   ", BASE) : replace(next)); h.push_back(next++); }
+        for (unsigned i = 0; i < n; i++) { m.push_back(next % 3 ? add(next, 'S', 100, "OTHER   ", BASE) : replace(next)); text[next] = m.back(); h.push_back(next++); }
         frames.push_back(frame(h[0], m)); has.push_back(h);
         return &frames.back();
     }
@@ -202,6 +217,112 @@ int random_lines(u64 seed, unsigned packets) {
     return 0;
 }
 
+// ---- a broken line A next to a perfect line B.  Due is what B brings: everything, once and in order.  Messages carry their true number as reference, so one that is used under a wrong number is "wrong"
+void report(const char* what, Bench& b, const Feed& feed, const std::set<u64>& due, const std::string& args) {
+    const Verdict v = judge(b, due);
+    size_t altered = 0;                                                        // the right number, but not what line B said
+    for (size_t i = 0; i < b.used.size(); i++) {
+        const auto it = feed.text.find(b.used[i]);
+        if (it == feed.text.end()) continue;                                   // counted as wrong
+        Bytes m; put(m, it->second.size(), 2); m.insert(m.end(), it->second.begin(), it->second.end());
+        altered += !std::equal(m.begin(), m.begin() + std::min<long>(38, long(m.size())), b.raw[i].begin());
+    }
+    std::printf("RESULT %s %s due=%zu missing=%zu wrong=%zu altered=%zu first=%llu cnt_gap=%u cnt_ab_lost=%llu cnt_far=%u cnt_ovf=%u cut_a=%u cut_b=%u use_a=%u use_b=%u\n", what, args.c_str(), v.due, v.missing, v.wrong, altered, (unsigned long long)v.first,
+                b.d.cnt_gap, (unsigned long long)b.d.cnt_ab_lost, b.d.cnt_far, b.d.cnt_ovf, b.d.cnt_ab_cut_a, b.d.cnt_ab_cut_b, b.d.cnt_ab_use_a, b.d.cnt_ab_use_b);
+}
+std::string kv(const char* k, u64 v) { return std::string(k) + "=" + std::to_string(v); }
+
+int wrong_number(u64 k, unsigned gap, bool empty) {                            // 40 packets of 5 messages; the sixth one of line A is the wrong one
+    Bench b; Feed feed; std::set<u64> due; u64 t = 0;
+    Bytes bad;
+    for (int i = 0; i < 40; i++) {
+        const Bytes* f = feed.data(5);
+        const Bytes* a = f;
+        if (i == 5 && k) {
+            bad = *f;
+            if (empty) bad = frame(feed.has.back()[0] + k, {});
+            else for (int j = 0; j < 8; j++) bad[52 + size_t(j)] = uint8_t((feed.has.back()[0] + k) >> 8 * (7 - j));
+            a = &bad;
+        }
+        b.q[0].push_back({t, a, OK}); b.q[1].push_back({t + 100, f, OK});
+        due.insert(feed.has.back().begin(), feed.has.back().end());
+        t += length(f) + gap;
+    }
+    b.finish();
+    report("number", b, feed, due, kv("k", k) + " " + kv("gap", gap) + " " + kv("heartbeat", empty));
+    return 0;
+}
+
+int broken_clock(unsigned beat, unsigned back) {                               // 60 packets of 5 messages; line A dies in the sixth one
+    Bench b; Feed feed; std::set<u64> due; std::deque<Item> later; u64 t = 0;
+    for (int i = 0; i < 60; i++) {
+        const Bytes* f = feed.data(5);
+        if (i < 6) b.q[0].push_back({t, f, OK});
+        else later.push_back({0, f, OK});
+        b.q[1].push_back({t + 100, f, OK});
+        due.insert(feed.has.back().begin(), feed.has.back().end());
+        t += length(f) + 40;
+    }
+    while (!(b.q[0].size() == 1 && b.pos[0] == 8 * beat)) b.step();
+    b.stop_a(); b.q[0].clear(); b.pos[0] = 0;
+    if (back) {                                                                // line A goes on where line B is then: at the start of its next packet
+        b.run(back);
+        const size_t left = b.q[1].size() - (b.pos[1] != 0);
+        while (later.size() > left) later.pop_front();
+        b.q[0] = later;
+        b.start_a();
+        b.d.s_tvalid = 0;
+    }
+    b.finish();
+    report("clock", b, feed, due, kv("beat", beat) + " " + kv("back", back));
+    return 0;
+}
+
+int endless(unsigned beats) {
+    Bench b; Feed feed; std::set<u64> due; u64 t = 0;
+    Bytes big;
+    for (int i = 0; i < 40; i++) {
+        const Bytes* f = feed.data(5);
+        if (i < 5) b.q[0].push_back({t, f, OK});
+        if (i == 5) { big = *f; big.resize(size_t(8) * beats, 0x5A); b.q[0].push_back({t, &big, DAMAGED}); }
+        b.q[1].push_back({t + 100, f, OK});
+        due.insert(feed.has.back().begin(), feed.has.back().end());
+        t += length(f) + 40;
+    }
+    b.finish();
+    report("endless", b, feed, due, kv("beats", beats));
+    return 0;
+}
+
+int fast(unsigned ps) {
+    Bench b; Feed feed; std::set<u64> due; u64 t = 0;
+    b.period[1] = ps;
+    for (int i = 0; i < 200; i++) {
+        const Bytes* f = feed.data(1 + unsigned(i * 7 % 30));
+        b.q[0].push_back({t * 6400 / ps, f, OK}); b.q[1].push_back({t + 100, f, OK});
+        due.insert(feed.has.back().begin(), feed.has.back().end());
+        t += length(f) + 40;
+    }
+    b.finish();
+    report("fast", b, feed, due, kv("ps", ps));
+    return 0;
+}
+
+int reset_dead(unsigned packets, bool dead, u64 first) {
+    Bench b; Feed feed; u64 t = 0;
+    feed.next = first;
+    for (unsigned i = 0; i < packets; i++) { const Bytes* f = feed.data(1); b.q[0].push_back({t, f, OK}); b.q[1].push_back({t + 100, f, OK}); t += length(f) + 40; }
+    b.finish();
+    const size_t before = b.used.size();
+    b.used.clear();
+    if (dead) b.stop_a();
+    b.d.rst = 1; b.run(16); b.d.rst = 0;
+    while (!b.d.o_ready) b.step();
+    b.run(3000);
+    std::printf("RESULT reset packets=%u dead=%d first=%llu before=%zu after=%zu frm_good=%u frm_bad=%u cnt_far=%u\n", packets, dead, (unsigned long long)first, before, b.used.size(), b.d.cnt_frm_good, b.d.cnt_frm_bad, b.d.cnt_far);
+    return 0;
+}
+
 int trade(bool out) {
     Bench b(true); Feed feed; u64 t = 0;                                       // buys only where the microprice says that the offer is about to go: finding 11's small case
     auto send = [&](const Bytes* f, Fate a, Fate bb) { b.q[0].push_back({t, f, a}); b.q[1].push_back({t + 100, f, bb}); t += length(f) + 40; };
@@ -224,6 +345,11 @@ int main(int argc, char** argv) {
     if (what == "outage" && argc == 5) return outage(unsigned(n(2)), unsigned(n(3)), unsigned(n(4)));
     if (what == "silence" && argc == 3) return silence(unsigned(n(2)));
     if (what == "random" && argc == 4) return random_lines(n(2), unsigned(n(3)));
+    if (what == "number" && argc == 5) return wrong_number(n(2), unsigned(n(3)), n(4));
+    if (what == "clock" && argc == 4) return broken_clock(unsigned(n(2)), unsigned(n(3)));
+    if (what == "endless" && argc == 3) return endless(unsigned(n(2)));
+    if (what == "fast" && argc == 3) return fast(unsigned(n(2)));
+    if (what == "reset" && argc == 5) return reset_dead(unsigned(n(2)), n(3), n(4));
     if (what == "trade" && argc == 3) return trade(n(2));
     std::fprintf(stderr, "see the head of lines.cpp\n");
     return 2;

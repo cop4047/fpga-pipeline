@@ -19,7 +19,7 @@ one     := 0 7
 .PHONY: check build span faults clean
 
 check: build
-	$(PY) -m pytest -q -rxX -p no:cacheprovider test_lines.py
+	$(PY) -m pytest -q -rxX -p no:cacheprovider test_lines.py test_broken.py
 
 build: build/two/lines build/believe/lines build/one/lines
 
