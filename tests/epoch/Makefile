@@ -28,6 +28,7 @@ cross: $(FILES:%=$(SRC)/%) $(FILES:%=$(OLD)/%)
 	SRC=$(abspath $(SRC)) OLD=$(abspath $(OLD)) python3 -B crossings.py check
 
 open: $(FILES:%=$(SRC)/%)
+	@mkdir -p build
 	iverilog -g2012 -DSYNTHESIS -DXMSG_AW=$(shell sed -n 's/.*parameter int XMSG_AW *= *\([0-9]*\).*/\1/p' $(SRC)/rtl/mdp_itch_top.sv) -o build/open.vvp -s open_tb open_tb.sv $(SRC)/rtl/mdp_itch_book.sv $(SRC)/rtl/mdp_async_fifo.sv $(SRC)/rtl/mdp_sync2.sv
 	python3 -B -m pytest -q -s -rxX -p no:cacheprovider test_open.py
 
