@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.environ["SRC"]
 TRK, TX, FIFO = "rtl/mdp_order_track.sv", "rtl/mdp_ouch_tx.sv", "rtl/mdp_async_fifo.sv"
-SMALL, BUILT = dict(SYM_W=1, EP_W=2, AW=2), dict(SYM_W=3, EP_W=8, AW=10)
+SMALL, BUILT = dict(SYM_W=1, EP_W=2, AW=2), dict(SYM_W=3, EP_W=13, AW=10)
 TINY = dict(SYM_W=1, EP_W=2, AW=1)                                                # a ring of two places: an order loses its place early enough for a search from the reset
 P = {                                                                            # top, design, parameters, parts (kind, solver, steps, limit in s), options
     "track small":     ("track_props", TRK, SMALL, [("base", "yices", 14, 3600), ("step", "yices", 2, 3600), ("cover", "yices", 40, 3600)], ""),
@@ -45,8 +45,19 @@ F = [                                                                           
     ("track small", TRK, "ev_rej  <= fin_q && known", "ev_rej  <= fin_q", "a refusal of an unknown order counts"),
     ("track small", TRK, "{e.sym, e.ep, e.live - off}", "{e.sym, e.ep, e.live}", "the shares of an order never go down"),
     ("track small", TRK, "if (out)       open_q <= open_q + 32'(t_qty);", "if (out)       open_q <= open_q + 32'(tx_qty);", "the shares at the input, not those of the order that waited"),
-    ("track small", TRK, "fin_q && !known && ours_q", "fin_q && !known", "a foreign fill gives a warning"),
+    ("track small", TRK, "fin_q && !known && (ours_q || old_q)", "fin_q && !known", "a foreign fill gives a warning"),
     ("track small", TRK, "default: st <= 2'd0;", "default: if (!t_v) st <= 2'd0;", "a record waits for an order"),
+    ("track small", TRK, "(ours_q || old_q) && (k_q", "ours_q && (k_q", "a fill from before a reset gives no warning"),
+    ("track small", TRK, "ours_q <= c_v || i_ours;", "ours_q <= c_v || i_ours || i_old;", "an order from before a reset is taken for one of now"),
+    ("track small", TRK, "CUT:       off = e.live;", "CUT:       off = '0;", "an order that never left stays open"),
+    ("track small", TRK, "CUT:       off = e.live;", "CUT:       begin off = e.live; rel = off; end", "an order that never left gives its shares back"),
+    ("track small", TRK, "CUT:       off = e.live;", "CUT:       begin off = e.live; bad = 1'b1; end", "an order that never left gives a warning"),
+    ("track small", TRK, "(st == 2'd0) && !c_v;", "(st == 2'd0);", "a record is lost behind an order that never left"),
+    ("track small", TRK, "else if (st == 2'd0) c_v <= 1'b0;", "else c_v <= 1'b0;", "an order that never left is forgotten while a record is read"),
+    ("track small", TRK, "else if (st == 2'd0) c_v <= 1'b0;", "else if (st == 2'd0 && !i_valid) c_v <= 1'b0;", "an order that never left counts twice"),
+    ("track small", TRK, "if (i_valid || c_v) st", "if (i_valid) st", "an order that never left needs a record to take it along"),
+    ("track small", TRK, "id_q <= c_v ? c_id : i_id;", "id_q <= i_id;", "the number of the record, not that of the order that never left"),
+    ("track small", TRK, "if (rst)             c_v <= 1'b0;\n        else if (cut_v)", "if (cut_v)", "an order that never left outlives the reset"),
     ("transmitter", TX, "assign take = (cnt == 4'd1);", "assign take = (cnt == 4'd1) || (cnt == 4'd3);", "an order is taken twice"),
     ("transmitter", TX, "if (cnt == LAST) seq", "if (cnt == LAST && !start) seq", "a number is used twice"),
     ("transmitter", TX, "localparam logic [3:0] LAST = 4'd11;", "localparam logic [3:0] LAST = 4'd10;", "a frame of 11 beats"),
