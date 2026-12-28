@@ -13,7 +13,8 @@ SRC = os.environ["SRC"]
 BOOK = os.path.join(SRC, "rtl/mdp_itch_book.sv")
 BUILT, SMALL = dict(SYM_W=3, LVL_W=6, ORD_AW=12, EP_W=13), dict(SYM_W=1, LVL_W=5, ORD_AW=7, EP_W=2)
 CUT = "c_px c_sig z_neg fin w_sym w_col n_ask_lvl".split()                        # everything the gate looks at besides its own registers
-P = [("built", BUILT, "base", "bitwuzla", 10), ("built", BUILT, "step", "bitwuzla", 2), ("small", SMALL, "base", "yices", 22), ("small", SMALL, "step", "yices", 2), ("small", SMALL, "cover", "yices", 30)]
+RUNS = {f"built {i}": dict(BUILT, STOCK=i) for i in range(8)} | {f"small {i}": dict(SMALL, STOCK=i) for i in range(2)}
+PARTS = [("base", 5), ("step", 2)]                                               # an induction over two cycles needs a base of two; five for a margin
 F = [
     ("back = rl_v && !last_q &&", "back = rl_v &&", "orders of the last epoch give their shares back"),
     ("rl_ep == ep_q && !clr;", "!clr;", "shares of any epoch come back"),
@@ -58,17 +59,17 @@ def build(name, par, opt="", file=BOOK):
     out = os.path.join(HERE, "build", name)
     os.makedirs(out, exist_ok=True)
     cut = "".join(f"select -assert-min 1 w:dut.{c}; cutpoint w:dut.{c}; " for c in CUT)
-    script = (f"read_slang -DSYNTHESIS {opt} {' '.join(f'-G {k}={v}' for k, v in par.items())} --top gate_props {file} gate_props.sv; "
+    script = (f"read_slang --unroll-limit=100000 -DSYNTHESIS {opt} {' '.join(f'-G {k}={v}' for k, v in par.items())} --top gate_props {file} gate_props.sv; "
               f"prep -top gate_props; flatten; {cut}opt_clean -purge; opt -full; async2sync; dffunmap; opt_clean; write_smt2 -wires {out}/m.smt2")
     if sh(["yosys", "-q", "-p", script], 900, f"{out}/yosys.txt") != 0:
         raise SystemExit(f"{name}: yosys failed, see {out}/yosys.txt")
     return out
 
 
-def part(out, kind, solver, steps, limit=3600):
+def part(out, kind, steps, limit=3600):
     """(verdict, text): True proved or all reached, False refuted or not reached, None no answer."""
     log = f"{out}/{kind}.txt"
-    rc = sh(["yosys-smtbmc", "--noprogress", "-s", solver, "-t", str(steps), *{"base": [], "step": ["-i"], "cover": ["-c"]}[kind], "--dump-vcd", f"{out}/{kind}.vcd", f"{out}/m.smt2"], limit, log)
+    rc = sh(["yosys-smtbmc", "--noprogress", "-s", "yices", "-t", str(steps), *{"base": [], "step": ["-i"], "cover": ["-c"]}[kind], "--dump-vcd", f"{out}/{kind}.vcd", f"{out}/m.smt2"], limit, log)
     text = open(log).read()
     if rc is None or "Status: " not in text:
         return None, "no answer"
@@ -77,16 +78,16 @@ def part(out, kind, solver, steps, limit=3600):
     return "Status: PASSED" in text, " ".join([f"{n} situations reached"] * (kind == "cover") + bad[:6])
 
 
-def prove(tag, opt, jobs):
+def prove(opt, jobs):
     def one(job):
-        name, par, kind, solver, steps = job
+        name, kind, steps = job
         t = time.time()
-        v, text = part(outs[name], kind, solver, steps)
-        print(f"{ {True: 'ok       ', False: 'FAILED   ', None: 'NO ANSWER'}[v]} {name:6} {kind:5} {time.time() - t:5.0f} s  {text}", flush=True)
+        v, text = part(outs[name], kind, steps)
+        print(f"{ {True: 'ok       ', False: 'FAILED   ', None: 'NO ANSWER'}[v]} {name:8} {kind:5} {time.time() - t:5.0f} s  {text}", flush=True)
         return v is True
-    outs = {n: build(f"{tag}_{n}", p, opt) for n, p in (("built", BUILT), ("small", SMALL))}
     with ThreadPoolExecutor(jobs) as pool:
-        return all(list(pool.map(one, P)))
+        outs = dict(zip(RUNS, pool.map(lambda n: build(n.replace(" ", "_"), RUNS[n], opt), RUNS)))
+        return all(list(pool.map(one, [(n, *p) for n in RUNS for p in PARTS] + [("small 0", "cover", 30), ("small 1", "cover", 30)])))
 
 
 def fault(k):
@@ -100,11 +101,11 @@ def fault(k):
     copy = os.path.join(d, "mdp_itch_book.sv")
     open(copy, "w", encoding="utf-8").write(text.replace(old, new))
     same = what.startswith("SAME")
-    out = build(f"fault_{k}", SMALL, "" if same else "-DPORTS", copy)
+    out = build(f"fault_{k}", dict(SMALL, STOCK=1), "" if same else "-DPORTS", copy)
     if same:
-        got = [part(out, *p[2:]) for p in P if p[0] == "small" and p[2] != "cover"]
+        got = [part(out, *p) for p in PARTS]
         return what, all(v is True for v, _ in got), "proved the same " + " ".join(t for _, t in got)
-    v, text = part(out, "base", "yices", 22)
+    v, text = part(out, "base", 16)
     return what, v is False and all(p.startswith("a_") for p in text.split()), text or "NOT NOTICED"
 
 
@@ -114,7 +115,7 @@ def main():
     a.add_argument("-j", type=int, default=4)
     a = a.parse_args()
     if a.what == "check":
-        ok = prove("check", os.environ.get("OPT", ""), a.j)
+        ok = prove(os.environ.get("OPT", ""), a.j)
         print("all proved" if ok else "NOT ALL PROVED")
     else:
         ok = True

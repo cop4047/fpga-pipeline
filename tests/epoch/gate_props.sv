@@ -1,7 +1,7 @@
 // The exposure gate of mdp_itch_book against a ledger written down here: any order size, any limit, any number of clears, shares that come back at any time, resets at any time.
 // Written before the first run, for the RTL of 2227c28.
 //
-// One stock, any one (`s`), and the orders that were counted behind its w-th clear since the reset, for any w, are followed.  The ledger does not know the number that the design gives
+// One stock (`s`, one run for each), and the orders that were counted behind its w-th clear since the reset, for any w, are followed.  The ledger does not know the number that the design gives
 // an epoch: a release says behind which clear its order was counted (`rel_n`), and brings the number along that the design gave to orders of that time.
 //
 //   a_ep       an order carries min(clears of its stock so far, 2^EP_W - 1), a clear in the very cycle of the order included (ITCH50.md: the number stops at the last one)
@@ -21,7 +21,8 @@
 // Everything in front of the gate is cut off and free (prove.py): which message is in WR, for which stock, its trigger, the sign of the microprice, the collar.  So the proof holds for every
 // feed, and a counterexample would first have to be shown to be reachable.
 module gate_props #(
-    parameter int SYM_W = 3, parameter int LVL_W = 6, parameter int ORD_AW = 12, parameter int EP_W = 13
+    parameter int SYM_W = 3, parameter int LVL_W = 6, parameter int ORD_AW = 12, parameter int EP_W = 13,
+    parameter int STOCK = 0                                    // the one that is followed: one run for each, a free choice is too slow for the solvers
 ) (
     input logic clk, rst, kill,
     input logic [31:0] cfg_qty, cfg_max_qty, cfg_max_exp,
@@ -30,9 +31,9 @@ module gate_props #(
     input logic [SYM_W-1:0] rel_sym,
     input logic [31:0]      rel_n,
     input logic [19:0]      rel_sh,
-    input logic [SYM_W-1:0] s,
     input logic [31:0]      w
 );
+    wire [SYM_W-1:0] s = SYM_W'(STOCK);
     localparam logic [31:0] LAST = (32'd1 << EP_W) - 32'd1;
     function automatic logic [EP_W-1:0] num(input logic [31:0] n);
         num = n >= LAST ? '1 : EP_W'(n);
@@ -54,10 +55,9 @@ module gate_props #(
     logic ok = 1'b0;                                           // there has been a reset
     logic rst_l;
     logic [31:0] qty_l, mq_l, me_l, w_l;
-    logic [SYM_W-1:0] s_l;
     always_ff @(posedge clk) begin
         if (rst) ok <= 1'b1;
-        rst_l <= rst; qty_l <= cfg_qty; mq_l <= cfg_max_qty; me_l <= cfg_max_exp; w_l <= w; s_l <= s;
+        rst_l <= rst; qty_l <= cfg_qty; mq_l <= cfg_max_qty; me_l <= cfg_max_exp; w_l <= w;
     end
 
     // ---- the ledger
@@ -100,7 +100,7 @@ module gate_props #(
         ev1 <= !rst && (ord || rej);
     end
     always_comb begin
-        e_const: assume (s == s_l && w == w_l);
+        e_const: assume (w == w_l);
         e_cfg:   assume (rst || (cfg_qty == qty_l && cfg_max_qty == mq_l && cfg_max_exp == me_l));
         e_back:  assume (!back || 34'(rel_sh) <= live);
         e_start: assume (!(rst_l && dut.fin));
@@ -117,7 +117,11 @@ module gate_props #(
 `ifndef PORTS
         // the registers
         i_num:    assert (dut.exp_clr_q[s] == clr_l && d_ep[s] == num(n) && d_last[s] == (n >= LAST));
+`ifdef BEFORE                                                 // 5846ea0: a release of the last epoch does not get as far as rl_v
+        i_rel:    assert ((q_v && q_n < LAST) == dut.rl_v && (!(q_v && q_n < LAST) || (dut.rl_sym == q_sym && dut.rl_ep == num(q_n) && dut.rl_sh == q_sh)));
+`else
         i_rel:    assert (q_v == dut.rl_v && (!q_v || (dut.rl_sym == q_sym && dut.rl_ep == num(q_n) && dut.rl_sh == q_sh)));
+`endif
         i_due:    assert (due == ((q_v && q_sym == s && q_n == w) ? q_sh : 20'd0));
         i_count:  assert (n != w || 34'(dut.exposure[s]) == (w < LAST ? live + 34'(due) : gross));
         i_gross:  assert (w < LAST || live + 34'(due) <= gross);

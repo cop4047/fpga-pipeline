@@ -5,6 +5,8 @@ with the other clock.  report_cdc found that one.  Here the same question is ask
   memory   what comes out of a memory written with another clock only reaches the D pin of flops that have an enable, or data and address of a memory port with a write enable; never an enable, a
            reset or an output.  The enable must be 0 whenever the FIFO says that it is empty (constants are carried through the gates from rempty = 1).  The output register inside the
            FIFO (REG_OUT = 1) has its own condition, which is proved in tests/track: for it only the first half is asked
+  gated    added after the first run, which found three registers whose enable can be 1 while the FIFO is empty: such a place is listed, not passed over.  It breaks the rule above as it was
+           written, and it is only accepted if, for every state of the flops in front of the enable that opens it, no bit of the memory gets through the gates in front of D
   flop     what comes out of a flop of another clock only reaches the first flop of a synchroniser (mdp_sync2), without a gate in between
   sync     the first flop of a synchroniser only feeds the second one
   input    a live input (all but cfg_* and rst) is only looked at with one clock.  rst only reaches the asynchronous reset pins of mdp_rst_sync
@@ -17,6 +19,7 @@ import re
 import subprocess
 import sys
 from collections import defaultdict
+from itertools import product
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.environ["SRC"]
@@ -28,9 +31,10 @@ F = [                                                                           
     ("mdp_rx_cdc", ".REG_OUT(1)) u_fifo", ".REG_OUT(0)) u_fifo", "the receive line without its register", r"u_rx_[ab]"),
     ("mdp_async_fifo", ".d(wgray), .q(wgray_r)", ".d(wgray_n), .q(wgray_r)", "the write pointer crosses in front of its flop", r"u_w2r"),
     ("mdp_async_fifo", ".d(rgray_r), .q(rgray_w)", ".d(b2g(rbin)), .q(rgray_w)", "the read pointer crosses through gates", r"u_r2w"),
-    ("mdp_sync2", "s2 <= s1;\n    end\n    assign q = s2;\n`endif", "s2 <= s1;\n    end\n    assign q = s1;\n`endif", "a synchroniser with one flop", r"s1"),
-    ("mdp_itch_top", ".q({kill_c, clr_c}));", ".q({kill_c, open_clr}));\n        logic [N_SYM-1:0] open_clr;\n        assign clr_c = clr_n;", "the clears cross without a synchroniser", r"exp_clr|exposure|ep_q|exp_ok|last_q"),
+    ("mdp_sync2", "s2 <= s1;\n    end\n    assign q = s2;\n`endif", "s2 <= s1;\n    end\n    assign q = s1;\n`endif", "a synchroniser with one flop", r"^sync"),
+    ("mdp_itch_top", "mdp_sync2 #(.W(1 + N_SYM)) u_risk (.clk(clk_core), .d({kill_n, clr_n}), .q({kill_c, clr_c}));", "assign clr_c = clr_n;\n        mdp_sync2 #(.W(1)) u_risk (.clk(clk_core), .d(kill_n), .q(kill_c));", "the clears cross without a synchroniser", r"exp_clr|exposure|ep_q|exp_ok|last_q"),
     ("mdp_itch_top", ".wclk(clk), .wrst(rst_n), .wr_en(nrel_v", ".wclk(clk), .wrst(rst_c), .wr_en(nrel_v", "the write side of the releases takes the reset of the core", r"u_rel_fifo"),
+    ("mdp_itch_book", "= dx_first ? r_ref2[ORD_AW-1:0] : in_idx;", "= in_idx;", "the second step of a replace reads the table with what is at the input", r"q_ent .*nothing else keeps"),
     ("mdp_itch_top", ".kill(kill_c), .exp_clr(clr_c)", ".kill(risk_kill), .exp_clr(clr_c)", "the kill switch goes to the core as it comes in", r"risk_kill"),
 ]
 
@@ -40,7 +44,7 @@ def netlist(name, src):
     os.makedirs(out, exist_ok=True)
     names = re.search(r"^NAMES := ((?:.*\\\n)*.*)", open(os.path.join(HERE, "Makefile")).read(), re.M).group(1).replace("\\\n", " ").split()
     files = [src.get(n, os.path.join(src[""], "rtl", n + ".sv")) for n in names]
-    script = (f"read_slang -DSYNTHESIS -G ASYNC_CORE=1 -G AB=1 --top mdp_itch_top {' '.join(files)}; hierarchy -check -top mdp_itch_top; proc; flatten; opt_expr; opt_clean; "
+    script = (f"read_slang --unroll-limit=100000 -DSYNTHESIS -G ASYNC_CORE=1 -G AB=1 --top mdp_itch_top {' '.join(files)}; hierarchy -check -top mdp_itch_top; proc; flatten; opt_expr; opt_clean; "
               f"memory_collect; opt_dff; opt_clean; techmap; simplemap; opt_expr; opt_clean; write_json {out}/net.json")
     with open(f"{out}/yosys.txt", "w") as f:
         if subprocess.run(["yosys", "-q", "-p", script], stdout=f, stderr=subprocess.STDOUT, cwd=HERE).returncode:
@@ -122,6 +126,36 @@ class Net:
             stack.pop()
         return self.tags.get(bit, frozenset())
 
+    def seen(self, bit, given, mem):
+        """Can this net bit depend on `mem` with the net bits in `given` fixed?"""
+        val, vis, stack = {}, set(), [bit]
+        const = lambda b: val.setdefault(b, self.value(b, given))
+        while stack:
+            b = stack.pop()
+            if b in vis or not isinstance(b, int) or ("memory", mem) not in self.cone(b) or const(b) is not None:
+                continue
+            vis.add(b)
+            if ("memory", mem) in self.src.get(b, ()):
+                return True
+            t, ins = self.gate[b] if b in self.gate else ("", self.through.get(b, []))
+            if t == "$_MUX_" and const(ins[2]) is not None:
+                ins = [ins[const(ins[2])]]
+            stack += ins
+        return False
+
+    def leaves(self, bit):
+        got, vis, stack = [], set(), [bit]
+        while stack:
+            b = stack.pop()
+            if b in vis or not isinstance(b, int):
+                continue
+            vis.add(b)
+            if b in self.gate:
+                stack += self.gate[b][1]
+            else:
+                got.append(b)
+        return got
+
     def value(self, bit, given):
         """0, 1 or None (not settled) with the net bits in `given` fixed."""
         val, stack = dict(given), [bit]
@@ -141,19 +175,29 @@ class Net:
 
 
 def check(m):
-    """(broken rules, counts)"""
-    n, bad, num = Net(m), set(), defaultdict(int)
+    """(broken rules, counts, places where only gates keep the memory out)"""
+    n, bad, num, gated = Net(m), set(), defaultdict(int), defaultdict(int)
     say = lambda rule, to, what: bad.add((rule, re.sub(r"\[\d+\]$", "", n.name.get(to, str(to))), what))
     first = {b for x, v in n.names.items() if x.endswith(".s1") for b in v["bits"]}
     second = {b for x, v in n.names.items() if x.endswith(".s2") for b in v["bits"]}
 
-    def empty(mem, en, to):
+    def empty(mem, en, to, data):
         flag = n.names.get(mem[:-len("mem")] + "rempty")
         if not flag:
-            say("memory", to, f"{mem} crosses, but is no crossing FIFO")
-        elif n.value(en, {flag["bits"][0]: 1}) != 0:
-            say("memory", to, f"its enable can be 1 while {mem} is empty")
+            return say("memory", to, f"{mem} crosses, but is no crossing FIFO")
+        flag = flag["bits"][0]
+        if n.value(en, {flag: 1}) == 0:
+            return
+        front = [b for b in n.leaves(en) if b != flag]
+        if len(front) > 12:
+            return say("memory", to, f"its enable can be 1 while {mem} is empty")
+        for given in product((0, 1), repeat=len(front)):
+            given = {flag: 1, **dict(zip(front, given))}
+            if n.value(en, given) != 0 and n.seen(data, given, mem):
+                return say("memory", to, f"its enable can be 1 while {mem} is empty, and nothing else keeps the memory out")
+        gated[(re.sub(r"\[\d+\]$", "", n.name.get(to, str(to))), mem)] += 1
 
+    inside = {b for x, v in n.names.items() if x.endswith(".out_q") for b in v["bits"]}             # the output registers of the crossings
     where = defaultdict(set)
     for t, p in n.ffs:
         q, clk = p["Q"], n.clock[p["C"]]
@@ -179,8 +223,8 @@ def check(m):
                         say("memory", q, f"{pin} sees {x}")
                     elif "E" not in p:
                         say("memory", q, f"no enable, and sees {x}")
-                    elif not (b in n.through and n.name.get(q, "").startswith(x[:-len("mem")])):
-                        empty(x, p["E"], q)
+                    elif not (b in n.through and q in inside):
+                        empty(x, p["E"], q, b)
             if b in first and not (pin == "D" and q in second):
                 say("sync", q, "sees the first flop of a synchroniser")
     for g, (t, ins) in n.gate.items():
@@ -201,7 +245,7 @@ def check(m):
                     if b == en:
                         say("memory", b, f"the write enable of {name} sees {x}")
                     else:
-                        empty(x, en, b)
+                        empty(x, en, b, b)
     for o, b in n.outputs:
         for kind, x in n.cone(b):
             if kind == "memory" and x[:-len("mem")] + "rempty" in n.names:
@@ -210,19 +254,21 @@ def check(m):
         if len(c) > 1:
             bad.add(("input", x, f"looked at with {' and '.join(sorted(c))}"))
     num["flops"], num["gates"], num["memories"], num["live inputs"] = len(n.ffs), len(n.gate), len(n.mems), len(where)
-    return sorted(bad), dict(num)
+    return sorted(bad), dict(num), dict(gated)
 
 
 def main():
     if sys.argv[1] == "check":
         ok = True
         for name, src, want in (("2227c28", SRC, set()), ("5846ea0", os.environ["OLD"], {"rl_v"})):
-            bad, num = check(netlist("net_" + name, {"": src}))
+            bad, num, gated = check(netlist("net_" + name, {"": src}))
             got = {b[1].split(".")[-1] for b in bad}
             ok &= got == want
             print(f"{'ok  ' if got == want else 'FAIL'} {'the design' if not want else name}: {len(bad)} broken rules, {num}")
             for b in bad:
                 print("     ", *b, sep="  ")
+            for (to, mem), bits in gated.items():
+                print(f"      gated: {to}, {bits} bits of {mem}")
         return 0 if ok else 1
     ok = True
     for k, (file, old, new, what, want) in enumerate(F):
@@ -231,7 +277,7 @@ def main():
         copy = os.path.join(HERE, "build", f"cross_{k}", file + ".sv")
         os.makedirs(os.path.dirname(copy), exist_ok=True)
         open(copy, "w", encoding="utf-8").write(text.replace(old, new))
-        bad, _ = check(netlist(f"cross_{k}", {"": SRC, file: copy}))
+        bad, *_ = check(netlist(f"cross_{k}", {"": SRC, file: copy}))
         good = any(re.search(want, " ".join(b)) for b in bad)
         ok &= good
         print(f"{'ok  ' if good else 'FAIL'} {what}: {len(bad)} broken rules{', for instance ' + ' '.join(bad[0]) if bad else ''}", flush=True)
