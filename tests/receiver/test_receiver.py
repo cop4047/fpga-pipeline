@@ -25,6 +25,7 @@ Suspicion about the new rule (RTL of 1b67452), written before the first run of `
   * refuted if `hidden` is 0 in all sequences with one wrong number, and `gap` is 1 in cases 0 and 2 of `before`.  Expected without a wrong number: `hidden` 0, since every loss then raises the highest number
   * controls: `stuck` 0 (two heartbeats on time end a wrong number: finding 25 stays fixed) and `empty` 0 (no gap without a loss or a wrong number); `missing` and `excused` above 0; and the receiver with the rule
     from before the fix (one used packet is enough) has to show `hidden` without a wrong number, else `truth` is blind
+Result of the first run: not refuted, all controls as expected.  It is finding 29, and its cases are strict xfails: green while the bug is there, red once it is fixed.
 """
 import os
 import subprocess
@@ -84,6 +85,9 @@ def test_late_heartbeat():
 OLD = os.path.join(HERE, "build", "receiver26")                                  # the rule of finding 26, planted again
 
 
+bug = pytest.mark.xfail(strict=True, raises=AssertionError, reason="docs/AUDIT.md, finding 29: what has fitted before a loss counts against it, if a wrong number came before")
+
+
 def truth(exe, wrong, depth=DEPTH + 1):
     t = many([("truth", depth, p, 24, wrong) for p in range(24)], exe)
     if t["tries"] != (9 ** (depth - 1) * depth if wrong else 9 ** depth) or not t["missing"] or t["stuck"] or t["empty"]:
@@ -101,6 +105,7 @@ def test_truth_sees_finding_26():
     assert truth(OLD, 0)["hidden"]
 
 
+@bug
 @pytest.mark.parametrize("exe", [EXE, EXE2], ids=["16", "2"])
 def test_truth_with_a_wrong_number(exe):
     t = truth(exe, 1)
@@ -113,6 +118,7 @@ def test_before_controls(case, nxt, gap):
     assert (r["next"], r["gap"]) == (nxt, gap), r
 
 
+@bug
 @pytest.mark.parametrize("case, nxt", [(0, 1), (2, 17)], ids=["a heartbeat", "16 packets"])
 def test_before(case, nxt):
     r = run("before", case)

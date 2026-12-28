@@ -33,6 +33,7 @@ fixed, so that the marker gets removed.
 | 26 | *Fixed on 2026-12-28, see [FIXES.md](FIXES.md), 10.* One late heartbeat takes `ox_gap` back although an answer is missing | the case that the rule against finding 25 is meant to exclude. Until the exchange's next packet the host sees no reason to ask, and the answer, a fill for instance, is not used. Needs packets that overtake each other | `make -C tests/receiver check` now guards it |
 | 27 | *Fixed on 2026-12-28, see [FIXES.md](FIXES.md), 10.* A reset just behind a packet of the exchange: fills in it can be in no position, and no warning says so | up to 3,400 shares in the test, if the reset comes 1 to 102 cycles (0.65 us) behind a packet with 34 fills. The host has done what ITCH50.md asks. A `cfg_ox_first` that is 300 cycles old avoids it | `make -C tests/restart check` now guards it |
 | 28 | Two clocks: the order table is also read while the message FIFO can be empty, which the documents and the check behind the waiver rule out | no wrong result is shown. In the second step of a replace only the gates in front of the address and of 64 flops hold off a word that moves with the other clock, and no check looks at them. A mistake there corrupts the table, unseen by `cdc_check.tcl` | `make -C tests/epoch open` (xfail) |
+| 29 | Answers of the exchange: after one packet with too high a number, one late heartbeat can again take `ox_gap` back although an answer is missing | the promise of the fix for finding 26 does not hold behind the case of finding 25. Until the exchange's next packet that is not late, the host sees no reason to ask. Without a wrong number the promise holds | `make -C tests/receiver check` (xfail) |
 
 **1. Target part.** All post-route results are for `xc7k70tfbg676-2`. In the FBG676 package a -2 Kintex-7 transceiver reaches 6.6 Gb/s; 10GBASE-R needs 10.3125 (AMD DS182 v2.16, table 56, read in a
 [mirror copy](https://yibeiic-shop.oss-cn-hangzhou.aliyuncs.com/media/store/1/file/20250403/1743664873861207.pdf)). The same table allows 10.3125 Gb/s in the FBG484 package, in which the data sheet also
@@ -346,6 +347,30 @@ top level, 156.25 MHz and about 200 MHz [simulation, RTL of 2227c28; the line is
   multiplexer, so it would notice that, but no glitch.
 - The weight is low: a wrong reason for a waiver, not a wrong order. It matters because the waiver is the evidence for this crossing.
 - Idea, not tried: say in the three places what really holds, and let `cdc_check.tcl` check in the routed netlist that between the FIFO's memory and each address bit, and each D pin of `k_ref`, the selection sits in one LUT.
+
+**29. Agreement from before the loss.** Since the fix of finding 26 a heartbeat that says `ox_next` takes `ox_gap` back only "if since the highest number another such heartbeat has come, or 16 packets with messages that were used" ([ITCH50.md](ITCH50.md)). `mdp_ouch_rx.sv` does exactly that
+(`agree_q`, `fits_q`), and forgets both when the highest number rises. Usually every loss raises it. But after one packet with a wrong number that is too high, the case of finding 25, a loss below that number does not. Then a heartbeat, or 16 packets, from *before* the loss counts as the second witness, and one
+heartbeat that is late by a single packet hides the loss [simulation, receiver alone, RTL of 1b67452]:
+
+| Arrives | `ox_next` | `ox_gap` | |
+|---|---|---|---|
+| a heartbeat with a wrong number, 1,001 | 1 | 1 | as documented |
+| heartbeat, "next is 1", on time | 1 | 1 | as documented: one alone does not count |
+| message 2; message 1 is lost | 1 | 1 | right |
+| a second heartbeat "next is 1", sent before message 1 and overtaken by message 2 | 1 | **0** | message 1 exists and is not used |
+| the next heartbeat, "next is 3" | 1 | 1 | right again |
+
+- The same with traffic instead of the first heartbeat: the wrong number, messages 1 to 16, 17 lost, 18, a late "next is 17": `ox_gap` is 0. With 15 messages, or without the wrong number, it stays 1.
+- ITCH50.md names two ways to be deceived: "Two late heartbeats that both say `ox_next`, or one that is 16 used packets late". Here one heartbeat is late, by one packet. So the sentence is wrong as well, and [FIXES.md](FIXES.md), 10, too ("since the gap opened"). `model/ouch_rx.py` has the same rule (from reading), so the
+  comparison of RTL and model cannot show it. The bench of the audit could not either: it compared with the rule. The new part, `truth`, compares with what the exchange has really sent.
+- Every sequence of 6 packets about messages 1 to 3: without a wrong number no loss is hidden, apart from the two ways that are named (531,441 sequences). With one wrong number at any place 1,889 of 2,125,764 looks at the signal find a loss hidden, in 354,294 sequences. The same with 7 packets: none in 4.8 million
+  sequences, and 25,027 of 26.0 million looks. These are shares of all sequences, not of real traffic.
+- Would the test notice? With finding 26 planted again it finds 54,562 hidden losses without a wrong number. The criteria were written down before the first run (f2c27b4) and not changed after it.
+- The weight is low, lower than that of finding 26: it takes a wrong number, a loss and a late heartbeat, before a second heartbeat has ended the wrong number. `ox_gap` is 1 all the time before, so a host that asks again and again has probably asked for the missing message already. While it lasts, position and exposure
+  lack the answer and no signal says so.
+- Idea, tried on a copy: forget both whenever a packet comes that starts behind `ox_next` (`if (ev_ahead) begin agree_q <= 1'b0; fits_q <= '0; end`, last in the branch that counts). Then nothing is hidden in all sequences of 6 and 7 packets, and two heartbeats on time still end a wrong number. The price: packets that keep
+  overtaking each other keep a wrong number up for longer. The other suites, the timing and the model were not tried with it.
+- A second opinion from `agy` came to the same result from reading, and found no cycle in which `ox_next` is in front of what is booked (the fix of finding 27).
 
 *Smaller points*, all in [CLAIMS.md](CLAIMS.md): the limit of 213 orders (finding 10) still stands in the README; "no order leaves until it trades again" leaves out orders that are already in the queue; the sentence on the
 229 orders due leaves out 7 that nobody asked for.

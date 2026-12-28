@@ -1,4 +1,4 @@
-# The receiver of the exchange's answers alone (rtl/mdp_ouch_rx.sv), against a receiver written from docs/ITCH50.md: docs/AUDIT.md, finding 26, fixed since (docs/FIXES.md, 10).  Simulation only: Verilator 5, g++, python3 with pytest, git.
+# The receiver of the exchange's answers alone (rtl/mdp_ouch_rx.sv), against a receiver written from docs/ITCH50.md: docs/AUDIT.md, finding 26, fixed since (docs/FIXES.md, 10), and finding 29, open.  Simulation only: Verilator 5, g++, python3 with pytest, git.
 #   make check      random traffic, every shape of a packet, every short sequence against the rule and against the truth, and the cases of the late heartbeat
 #   make faults     faults planted in the receiver and its hold FIFO, one at a time: does the comparison notice?
 #   J=<number>      simulations at the same time (16)
