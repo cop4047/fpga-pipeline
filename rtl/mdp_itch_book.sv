@@ -1057,7 +1057,7 @@ module mdp_itch_book #(
     logic [19:0]      rl_sh;
     logic [N_SYM-1:0][EP_W-1:0] ep_now;                         // epoch in this cycle, a clear in this very cycle included
     always_ff @(posedge clk) begin
-        rl_v <= rel_valid && rel_ep != '1 && !rst;
+        rl_v <= rel_valid && !rst;                          // rel_ep is not looked at here: with two clocks it comes out of a FIFO's memory, and only flops with an enable may see that
         if (rel_valid) begin
             rl_sym <= rel_sym; rl_ep <= rel_ep; rl_sh <= rel_sh;
         end
@@ -1076,7 +1076,7 @@ module mdp_itch_book #(
         wire [31:0] inc  = sent ? cfg_qty : 32'd0;
         logic [EP_W-1:0] ep_q;
         logic       last_q;                                 // ep_q is the last number
-        wire        back = rl_v && rl_sym == SYM_W'(i) && rl_ep == ep_q && !clr;
+        wire        back = rl_v && !last_q && rl_sym == SYM_W'(i) && rl_ep == ep_q && !clr;
         wire [31:0] dec  = back ? 32'(rl_sh) : 32'd0;
         assign ep_now[i] = ep_q + EP_W'(clr && !last_q);
         always_ff @(posedge clk) begin

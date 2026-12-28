@@ -986,7 +986,7 @@ EXEC_MUTANTS = [
     (BOOK, "&& rl_ep == ep_q && !clr;", "&& rl_ep == ep_q;", "book: a release in the cycle of a clear"),
     (BOOK, "assign ep_now[i] = ep_q + EP_W'(clr && !last_q);", "assign ep_now[i] = ep_q;", "book: the epoch starts one cycle late (and never counts)"),
     (BOOK, "EP_W'(clr && !last_q);", "EP_W'(clr);", "book: the epoch comes round (finding 22)"),
-    (BOOK, "rl_v <= rel_valid && rel_ep != '1 && !rst;", "rl_v <= rel_valid && !rst;", "book: orders of the last epoch give their shares back"),
+    (BOOK, "back = rl_v && !last_q &&", "back = rl_v &&", "book: orders of the last epoch give their shares back"),
     (BOOK, "assign ord_ep = ep_now[ord_sym[SYM_W-1:0]];", "assign ord_ep = ep_now[0];", "book: epoch of stock 0 for all"),
     (BOOK, "rl_sym == SYM_W'(i) && rl_ep", "rl_ep", "book: a release counts for every stock"),
     (TOP, ".cfg_my_ip(cfg_src_ip), .cfg_ex_ip(cfg_dst_ip)", ".cfg_my_ip(cfg_dst_ip), .cfg_ex_ip(cfg_src_ip)", "top: addresses the wrong way round"),
