@@ -49,6 +49,8 @@ class Env:
         d.tx_v.value, d.tx_id.value, d.tx_sym.value, d.tx_ep.value, d.tx_qty.value = 1, self.m.send(sym, qty, ep), sym, ep, qty
         await RisingEdge(d.clk)
         d.tx_v.value = 0
+        for _ in range(2):                                               # as close as the module allows; mdp_ouch_tx needs 12 cycles for an order
+            await RisingEdge(d.clk)
 
     def offer(self, r):
         d = self.dut

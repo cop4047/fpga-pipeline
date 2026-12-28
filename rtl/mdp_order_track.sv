@@ -19,7 +19,7 @@
 //
 // The strategy only buys, so the position never goes below 0.
 //
-// One record takes three cycles (read, look, write), and one more if an order is sent in the last of them.
+// One record in three cycles: read, look, write; the next one may come while this one is written.  An order that leaves waits up to two cycles for the RAM.
 module mdp_order_track #(
     parameter int SYM_W = 3,
     parameter int EP_W  = 8,
@@ -63,17 +63,33 @@ module mdp_order_track #(
     localparam int EW = $bits(ent_t);
 
     (* ram_style = "block" *) logic [EW-1:0] ring [0:(1<<AW)-1];
-    ent_t        e;                                           // entry of the record in work
-    logic [31:0] sent_q;                                      // number of the last order that was sent
-    logic [1:0]  st;                                          // 0 idle, 1 the RAM reads, 2 the entry is there
-    logic [2:0]  k_q;
+    ent_t        ram_q, e;                                    // output of the RAM; the entry of the record in work
+    logic [31:0] sent_q;                                      // number of the last order that is in the ring
+    logic [1:0]  st;                                          // 0 a record may come, 1 the RAM reads, 2 look
+    logic        fin_q;                                       // the entry is changed: in the cycle behind 2, in which the next record may come already
+    logic [2:0]  k_q;                                         // these four are those of the record in work until that cycle is over
     logic        ours_q;
     logic [31:0] id_q, sh_q;
+    logic        known, over;
+
+    // ---- an order that leaves waits here until the RAM is free, two cycles at most.  Not in 2: whether an order is still in the ring must not change between the look and
+    // the write.  Orders are 12 cycles apart.
+    logic             t_v;
+    logic [31:0]      t_id;
+    logic [SYM_W-1:0] t_sym;
+    logic [EP_W-1:0]  t_ep;
+    logic [19:0]      t_qty;
+    wire              t_go = t_v && st != 2'd2 && !fin_q;
+    always_ff @(posedge clk) begin
+        if (rst)       t_v <= 1'b0;
+        else if (tx_v) t_v <= 1'b1;
+        else if (t_go) t_v <= 1'b0;
+        if (tx_v) begin
+            t_id <= tx_id; t_sym <= tx_sym; t_ep <= tx_ep; t_qty <= tx_qty;
+        end
+    end
 
     // ---- the entry is there: what does the message do?
-    // The ring is asked with the present number of orders: if the place has been given away since the read, the order is not in it any more.
-    wire         known = ours_q && id_q != '0 && id_q <= sent_q && ((sent_q - id_q) >> AW) == '0;
-    wire         over  = (sh_q[31:20] != '0) || (sh_q[19:0] > e.live);
     logic [19:0] off, rel;                                    // shares taken off the order; released
     logic [31:0] fill;                                        // executed
     logic        bad;
@@ -88,38 +104,42 @@ module mdp_order_track #(
         endcase
         fill = (k_q == EXE) ? sh_q : '0;                      // what the exchange says, even if it is more than was open
     end
-    wire         go = (st == 2'd2) && !tx_v;                  // the RAM has one write port, and an order that leaves cannot wait
-    wire         wr = go && known;
+    wire         wr = fin_q && known;
     assign i_rd = (st == 2'd0);
 
-    wire             we    = tx_v || wr;
-    wire  [AW-1:0]   waddr = tx_v ? tx_id[AW-1:0] : id_q[AW-1:0];
-    wire  [EW-1:0]   wdata = tx_v ? {tx_sym, tx_ep, tx_qty} : {e.sym, e.ep, e.live - off};
+    wire             we    = t_go || wr;
+    wire  [AW-1:0]   waddr = t_go ? t_id[AW-1:0] : id_q[AW-1:0];
+    wire  [EW-1:0]   wdata = t_go ? {t_sym, t_ep, t_qty} : {e.sym, e.ep, e.live - off};
     always_ff @(posedge clk) begin
         if (we) ring[waddr] <= wdata;
-        if (st == 2'd1) e <= ring[id_q[AW-1:0]];
+        if (st == 2'd1) ram_q <= ring[id_q[AW-1:0]];
     end
 
     always_ff @(posedge clk) begin
         if (st == 2'd0) begin
             k_q <= i_kind; ours_q <= i_ours; id_q <= i_id; sh_q <= i_shares;
         end
+        // The ring is asked with the number of orders that are in it now: if the place has been given away since the read, the order is not in it any more.
+        known <= ours_q && id_q != '0 && id_q <= sent_q && ((sent_q - id_q) >> AW) == '0;
+        over  <= (sh_q[31:20] != '0) || (sh_q[19:0] > ram_q.live);
+        e     <= ram_q;
         if (rst) st <= 2'd0;
         else case (st)
             2'd0:    if (i_valid) st <= 2'd1;
             2'd1:    st <= 2'd2;
-            default: if (go) st <= 2'd0;
+            default: st <= 2'd0;
         endcase
+        fin_q <= (st == 2'd2) && !rst;
         if (rst)       sent_q <= '0;
-        else if (tx_v) sent_q <= tx_id;
+        else if (t_go) sent_q <= t_id;
 
         rel_v   <= wr && !rst && rel != '0;
         rel_sym <= e.sym;
         rel_ep  <= e.ep;
         rel_sh  <= rel;
-        ev_unk  <= go && !known && !rst;
-        ev_rej  <= go && known && !rst && k_q == REJ;
-        ev_brk  <= go && known && !rst && k_q == BRK;
+        ev_unk  <= fin_q && !known && !rst;
+        ev_rej  <= fin_q && known && !rst && k_q == REJ;
+        ev_brk  <= fin_q && known && !rst && k_q == BRK;
     end
 
     // ---- per stock: one adder each for open shares, since an order that leaves and a record never write in the same cycle
@@ -127,15 +147,15 @@ module mdp_order_track #(
         logic [31:0] pos_q, open_q;
         logic        err_q;
         wire         mine = wr && e.sym == SYM_W'(i);
-        wire         out  = tx_v && tx_sym == SYM_W'(i);
+        wire         out  = t_go && t_sym == SYM_W'(i);
         always_ff @(posedge clk)
             if (rst) begin
                 pos_q <= '0; open_q <= '0; err_q <= 1'b0;
             end else begin
-                if (out)       open_q <= open_q + 32'(tx_qty);
+                if (out)       open_q <= open_q + 32'(t_qty);
                 else if (mine) open_q <= open_q - 32'(off);
                 if (mine)      pos_q  <= pos_q + fill;
-                if ((mine && bad) || (go && !known && ours_q && (k_q == EXE || k_q == BRK || k_q == ERR))) err_q <= 1'b1;
+                if ((mine && bad) || (fin_q && !known && ours_q && (k_q == EXE || k_q == BRK || k_q == ERR))) err_q <= 1'b1;
             end
         assign pos[32*i +: 32]  = pos_q;
         assign open[32*i +: 32] = open_q;
@@ -144,7 +164,8 @@ module mdp_order_track #(
 
 `ifndef SYNTHESIS
     always_ff @(posedge clk) if (!rst && !$isunknown(tx_v)) begin
-        if (tx_v && tx_id != sent_q + 32'd1)              $fatal(1, "mdp_order_track: a hole in the order numbers");
+        if (t_go && t_id != sent_q + 32'd1)               $fatal(1, "mdp_order_track: a hole in the order numbers");
+        if (tx_v && t_v)                                  $fatal(1, "mdp_order_track: two orders within three cycles");
         if (wr && open[32*e.sym +: 32] < 32'(off))        $fatal(1, "mdp_order_track: open shares below 0");
         if (wr && rel != '0 && k_q == EXE)                $fatal(1, "mdp_order_track: an execution releases shares");
     end
