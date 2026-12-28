@@ -228,8 +228,8 @@ void report(const char* what, Bench& b, const Feed& feed, const std::set<u64>& d
         Bytes m; put(m, it->second.size(), 2); m.insert(m.end(), it->second.begin(), it->second.end());
         altered += !std::equal(m.begin(), m.begin() + std::min<long>(38, long(m.size())), b.raw[i].begin());
     }
-    std::printf("RESULT %s %s due=%zu missing=%zu wrong=%zu altered=%zu first=%llu cnt_gap=%u cnt_ab_lost=%llu cnt_far=%u cnt_ovf=%u cut_a=%u cut_b=%u use_a=%u use_b=%u\n", what, args.c_str(), v.due, v.missing, v.wrong, altered, (unsigned long long)v.first,
-                b.d.cnt_gap, (unsigned long long)b.d.cnt_ab_lost, b.d.cnt_far, b.d.cnt_ovf, b.d.cnt_ab_cut_a, b.d.cnt_ab_cut_b, b.d.cnt_ab_use_a, b.d.cnt_ab_use_b);
+    std::printf("RESULT %s %s due=%zu missing=%zu wrong=%zu altered=%zu first=%llu cnt_gap=%u cnt_ab_lost=%llu cnt_far=%u cnt_ovf=%u cut_a=%u cut_b=%u use_a=%u use_b=%u miss_a=%u miss_b=%u\n", what, args.c_str(), v.due, v.missing, v.wrong, altered, (unsigned long long)v.first,
+                b.d.cnt_gap, (unsigned long long)b.d.cnt_ab_lost, b.d.cnt_far, b.d.cnt_ovf, b.d.cnt_ab_cut_a, b.d.cnt_ab_cut_b, b.d.cnt_ab_use_a, b.d.cnt_ab_use_b, b.d.cnt_ab_miss_a, b.d.cnt_ab_miss_b);
 }
 std::string kv(const char* k, u64 v) { return std::string(k) + "=" + std::to_string(v); }
 

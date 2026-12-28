@@ -22,6 +22,8 @@ fixed, so that the marker gets removed.
 | 15 | "The true best bid and ask" counts prices only | with their sizes, which the microprice uses, 57.6 % instead of 96.1 % on the eight other windows | `make -C tests/l2 real` |
 | 16 | Two receive lines (`AB` = 1): after an outage of 128 messages or more on one line, its first intact packet is not used, even if the other line has lost that one | the message is missing although it arrived; the design can then buy an offer that is gone. `cnt_ab_lost` counts it | `make -C tests/lines check` (xfail) |
 | 17 | Two receive lines: a loss on both is not reported before the next message | with one line the next heartbeat raises `cnt_gap`; with two, `cnt_gap` and `cnt_ab_lost` stay 0 | `make -C tests/lines check` (xfail) |
+| 18 | Two receive lines: one intact packet of line A whose number is 1 to 127 too high takes away what line B brought intact | up to 127 messages missing and the wrong packet used in their place; the design can buy an offer that both lines have said is gone. Line B alone would have lost nothing. With short pauses `cnt_gap` and `cnt_ab_lost` stay 0 | `make -C tests/lines check` (xfail) |
+| 19 | Two receive lines: a packet that the MAC of a line never ends is glued to the next one of that line, and the two pass as one good packet | needs a MAC that stops in the middle of a packet and says nothing, which the documents do not forbid. Up to 2 messages missing, others repeated or altered, and `cnt_gap` and `cnt_ab_lost` stay 0 | `make -C tests/lines check` (xfail) |
 
 **1. Target part.** All post-route results are for `xc7k70tfbg676-2`. In the FBG676 package a -2 Kintex-7 transceiver reaches 6.6 Gb/s; 10GBASE-R needs 10.3125 (AMD DS182 v2.16, table 56, read in a
 [mirror copy](https://yibeiic-shop.oss-cn-hangzhou.aliyuncs.com/media/store/1/file/20250403/1743664873861207.pdf)). The same table allows 10.3125 Gb/s in the FBG484 package, in which the data sheet also
@@ -123,6 +125,9 @@ In the test the design has sent three orders and is idle. Then `rst` is high for
 - The assertion "frame started without an order" in `mdp_itch_top` sees it. No test had tried a reset shorter than a cycle on the two-clock build.
 - A model of both reset synchronisers with the FIFO says the same without fixed clocks: a pulse that covers one edge of each clock can still bring out a word that was never written; with two edges none came out in
   40 steps of the model, at clock ratios of up to 5 to 1. That is a bounded search, not a proof.
+- **Two receive lines** (`AB` = 1, RTL of de150da) have a second way to it: a reset of 16 cycles while the clock of line A stands still. After 19 of 32 numbers of packets sent before, one message from before the reset goes to the
+  book once more, although nothing comes in [simulation]. It is only believed if its number is below 128, so at the start of the day. The head of `mdp_itch_top.sv` forbids such a reset ("All clocks have to run while `rst` is high"),
+  so this is the weight of that sentence and no further bug. A line whose cable is out may well have no clock; whether it has depends on the transceiver.
 
 **13. Results of an older RTL.** The README's tables come from `docs/regression.txt` (tree 38b264a) and Vivado run 33 (commit 1157ae5), both of 2026-12-25. Commit 22e1cf1 then changed how the framer treats sequence
 numbers (76 lines in `rtl/mdp_itch_frame.sv`, 11 in `rtl/mdp_itch_top.sv`). The README still says "today's RTL [...] meets 156.25 MHz with +0.212 ns". Today's RTL has not been built.
@@ -180,18 +185,45 @@ back after such an outage, its first packet only serves as a proof of the number
 `cnt_ab_lost` are fed by the arbiter, which sees messages only. After 10 heartbeats on each line both are still 0; the next message brings them to 1 and 5 [simulation]. With one line the first heartbeat raises `cnt_gap`. By finding 11 that count is
 the only sign of a wrong book, so in the pause a host that watches it believes in a book that is not right. `cnt_ab_miss_a` and `cnt_ab_miss_b` are no substitute: each also counts the gaps that the other line has filled.
 
+**18. One wrong number on one line.** Below 128 a framer believes a number that is too high; [FIXES.md](FIXES.md), 5, says so for one line. With two lines the arbiter believes it as well, against line B, which is perfect in
+this test: every message intact, once and in order. One packet of 5 messages on line A, with a good verdict of the MAC, says a number that is k too high [simulation, RTL of de150da, `cfg_ab_hold` = 600 cycles, 200 messages]:
+
+| Pause between two packets | Wrong numbers that do harm | Messages of line B that the book never gets | `cnt_gap`, `cnt_ab_lost` |
+|---|---|---|---|
+| 40 cycles | 127 of 127 | k, at most 5 | 0, 0 for every k |
+| 1,000 cycles | 127 of 127 | k, so up to 127 | 0, 0 up to k = 5; then 1, k - 5 |
+| either, k = 0, 128 and more, or a wrong heartbeat | none | 0 | 0, 0 |
+
+- In both cases the 5 messages of the wrong packet go to the book a second time, in the place of the right ones. After a pause longer than `cfg_ab_hold` the arbiter also jumps to the wrong number, and all that line B brings up to
+  there is "old". Such a pause follows 11.8 to 57.6 % of the packets in the eight windows of the README [model; packets rebuilt; `make -C tests/lines pauses`].
+- What it can do: both lines say, intact, that the best offer at level 20 is deleted. The design buys at level 20; the exchange's best offer is at level 40. This happens for k = 1, 60 and 127 after a pause of 1,000 cycles and for k = 1 also
+  after 40. It needs the microprice condition.
+- `cnt_ab_miss_a` goes up by one. It does the same for k = 128, where nothing is lost, and for every loss that the other line repairs.
+- How likely it is: not known. The checksum has to be right, so the error must come from in front of it, for instance from a device on the way that writes a new one. The same holds for what is left of finding 8.
+- An idea, not tried: a gap that only one line shows could wait for a second witness, the other line or the next packet of the same line, as the framer asks for beyond 128. That would delay the first packet behind a real loss.
+
+**19. A packet without an end.** Line A's clock stops inside a packet, and when it runs again the MAC begins with a new one. Neither the crossing nor the framer notices that the old packet had no last beat: they go on counting bytes, and the
+verdict of the second packet passes for both. Line B is perfect again, 100 cycles behind. The clock stopped at each of the 32 beats of a packet and stayed away for 1, 50, 100, 200, 400 or 1,000 cycles [simulation, RTL of de150da]:
+
+- 46 of 192 cases do harm, 23 of 32 beats each after 1 and after 50 cycles. In the worst ones 2 messages are missing or 1 has other bytes than line B's copy. `cnt_gap` and `cnt_ab_lost` stay 0 in all 46.
+- From 100 cycles on nothing happens, because line B's copies have come first by then. So line A has to be back before the other line has caught up. If the clock stays away for good, nothing is lost either.
+- It is a requirement on the MAC that is not written down rather than a fault of the logic: [ITCH50.md](ITCH50.md) asks it to flag damaged frames with `s_tlast`, not to end every frame it has begun. Whether a real MAC leaves one open
+  has not been looked into. One sentence there would settle it, or a check that ends a packet as damaged when no beat has come for some cycles (not tried).
+
 *Smaller points*, all in [CLAIMS.md](CLAIMS.md): the limit of 213 orders (finding 10) still stands in the README; "no order leaves until it trades again" leaves out orders that are already in the queue; the sentence on the
 229 orders due leaves out 7 that nobody asked for.
 
 ## Checked without a finding
 
-- **Two receive lines, apart from findings 16 and 17**: nothing lost, repeated or out of order. `make -C tests/lines check` compares what the book is handed with a plain set: every message that came intact on at least one
+- **Two receive lines, apart from findings 16 to 19**: nothing lost, repeated or out of order. `make -C tests/lines check` compares what the book is handed with a plain set: every message that came intact on at least one
   line [simulation, RTL of de150da, one core clock, three clocks 6.399 to 6.401 ns].
   - 40 random runs with bursts of losses, damaged packets, heartbeats, up to 200 cycles between the lines and a book that makes the arbiter wait, in the build that does not doubt numbers: 597,834 messages due, none missing.
-  - Would it notice a wrong design? 7 of 7 faults planted in arbiter, framer and top level (`make -C tests/lines faults`). At first one of them passed, because the traffic had only Adds and the book never made the arbiter wait. Since
-    then every third message is a Replace.
-  - Read, but not tested here: the crossing with clocks further apart, the transmit FIFO, the windows per stock and the guard against a crossed book.
-  - Not covered: two lines together with a separate core clock, waits longer than `cfg_ab_hold`, more than 144 waiting messages. A second opinion from `agy` was not to be had (quota).
+  - A broken line A next to a perfect line B. The book gets exactly what line B brings if line A's clock dies at any beat of a packet and stays away, if a packet does not end for 40, 200 or 3,000 beats, and if line A's clock is too fast,
+    107 periods from 2.13 to 6.37 ns, so that the crossing cuts packets. After a reset with all clocks running nothing old comes back. The criteria were written down before the first run (c40b382); most of the clock periods, the contents of the packet without an end and the trade of finding 18 came later.
+  - Would it notice a wrong design? 12 of 12 faults planted in arbiter, crossing, framer, hold FIFO and top level (`make -C tests/lines faults`). At first one of them passed, because the traffic had only Adds and the book never made the
+    arbiter wait. Since then every third message is a Replace.
+  - Read, but not tested here: the transmit FIFO, the windows per stock and the guard against a crossed book.
+  - Not covered: two lines together with a separate core clock, lines further apart than `cfg_ab_hold`, more than 144 waiting messages, a broken line B next to a perfect line A. A second opinion from `agy` was not to be had (quota).
 
 - **What would a sceptical reviewer reject?** (backlog R4) [GAPS.md](research/GAPS.md): 13 objections, each with the experiment that answers it and the result that would end the claim. Today the work would be rejected.
   - Tried for it: what forwarding costs. Against books that wait, the order table costs 22 to 83 LUTs (below 1 % of the book) and the top of book 952 to 1,059 (6 to 7 %) [estimate: Yosys, four flows, no clock speed; `make -C tests/gaps area`].
