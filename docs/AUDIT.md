@@ -159,6 +159,13 @@ these funds its inputs are wrong after 45 % of the messages. The windows of the 
 
 ## Checked without a finding
 
+- **Is the cost and the tail latency of stall-free forwarding a research question?** (backlog R2) Yes, but not as it stood: [QUESTION.md](research/QUESTION.md). The criteria were committed before the measurement (dbabe7f).
+  - On 16 real windows a book that waits on a conflict has a p99 of 29 instead of 25 cycles, the same median, p99.99 and maximum, and loses nothing [model; packets rebuilt]. All of it comes from the top of book. **Forwarding in the order table changes no
+    percentile up to p99.99**; it is what keeps a burst on one order from overflowing the hold FIFO.
+  - For the documents here: "forwarding shortens the tail" would be wrong for p99.99 and the maximum. No document says so today.
+  - What it costs is still unknown, and one Vivado run per design cannot tell a difference in clock speed.
+  - The model's distances were tried on the RTL with its forwarding switched off, and its forwarding book against the RTL on all 203,587 book updates of the 16 windows: not one is a cycle off. A second opinion from `agy` was not to be had (quota).
+
 - **Is the stall-free order book new?** (backlog R1) No. [RELATED.md](research/RELATED.md) lists 21 sources, opened and read in the parts cited. Forwarding instead of stalling is published for tables in FPGAs since 2015 and is in the public
   RTL of another order book. No claim to the contrary was found in the documents here, so there is nothing to correct.
   - A warning for R2 and R3: `deea6a5` brought pipelining and forwarding at once, because the book before it had one message in flight. Comparing the two commits does not show what forwarding is worth. That needs a third
