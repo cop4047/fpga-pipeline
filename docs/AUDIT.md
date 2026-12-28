@@ -17,6 +17,9 @@ fixed, so that the marker gets removed.
 | 10 | Bursts shorter than documented lose orders | 213 orders should fit, 207 do; with two clocks 206 instead of 212. Every loss is counted | `make -C tests/random burst` (xfail) |
 | 11 | After one lost packet the book keeps orders that are gone, until a reset | of the losses on real messages that touch the design's book, 49.5 % leave such an order behind and 18.9 % a wrong best price. Outside only a count of gaps shows it | `make -C tests/mold cases` (xfail), `make -C tests/mold loss` |
 | 12 | Two clocks: after a very short reset an order from before the reset leaves again | needs a pulse of 2 ns or less on `rst`; one clock cycle is enough to be safe. The one-clock build is not affected | `make -C tests/reset` |
+| 13 | The README's results are those of an older RTL, and `make evidence-check` does not notice | simulation figures are still right, repeated; the timing of today's RTL is unknown. Two documented commands fail | `pytest tests/claims` (xfail), `make -C baseline itch-check`, `make itch-mutation` |
+| 14 | Two results in the README have no log: the C++ times and the timing of ITCH-lite | nobody can check them; the second one belongs to no version that is named | `pytest tests/claims` (xfail) |
+| 15 | "The true best bid and ask" counts prices only | with their sizes, which the microprice uses, 57.6 % instead of 96.1 % on the eight other windows | `make -C tests/l2 real` |
 
 **1. Target part.** All post-route results are for `xc7k70tfbg676-2`. In the FBG676 package a -2 Kintex-7 transceiver reaches 6.6 Gb/s; 10GBASE-R needs 10.3125 (AMD DS182 v2.16, table 56, read in a
 [mirror copy](https://yibeiic-shop.oss-cn-hangzhou.aliyuncs.com/media/store/1/file/20250403/1743664873861207.pdf)). The same table allows 10.3125 Gb/s in the FBG484 package, in which the data sheet also
@@ -119,7 +122,52 @@ In the test the design has sent three orders and is idle. Then `rst` is high for
 - A model of both reset synchronisers with the FIFO says the same without fixed clocks: a pulse that covers one edge of each clock can still bring out a word that was never written; with two edges none came out in
   40 steps of the model, at clock ratios of up to 5 to 1. That is a bounded search, not a proof.
 
+**13. Results of an older RTL.** The README's tables come from `docs/regression.txt` (tree 38b264a) and Vivado run 33 (commit 1157ae5), both of 2026-12-25. Commit 22e1cf1 then changed how the framer treats sequence
+numbers (76 lines in `rtl/mdp_itch_frame.sv`, 11 in `rtl/mdp_itch_top.sv`). The README still says "today's RTL [...] meets 156.25 MHz with +0.212 ns". Today's RTL has not been built.
+
+`make evidence-check` stays green, because it compares the documents with the logs and never the logs with the RTL. It stays green even if the enable of the trigger is tied to 0 in the book, a design that never sends an
+order. Both logs already hold what a check needs: the tree of the regression, and the commit of each Vivado run in its `info.txt`.
+
+What is still true of the tables was found by running everything again on commit 80d38c0 [simulation]:
+
+| | Result |
+|---|---|
+| 148 jobs: pipeline in three builds, book in two, framer, FIFOs, clock, histogram, ITCH-lite | all pass; the figures they write are the tracked ones, field by field |
+| 16 real windows and 60 synthetic sets | 76 of 76 bit-exact in RTL and C++ |
+| Planted faults in the framer | of 38, 4 can no longer be planted, because the lines are gone; 33 caught, 1 changes nothing. Its timestamps: 5 of 5. So "608 of 611" cannot be reproduced |
+| `make -C baseline itch-check`, a command of the README | **fails**: the vectors in git are from before the change, 80,194 book updates against 80,211 |
+| `make -C tests/shared small`, `make -C tests/mold cases`, `make -C tests/random burst` | **fail**: they start with sequence numbers that the new rule does not accept at once, or expect finding 8 to be open |
+
+Finding 8 itself is gone in this tree, its test passes. The README still lists it twice as open, and says nothing about the new rule. The author's local `main`, not yet on GitHub (seen at a53c9ed), already has the vectors, the
+tests, the README's sentences on finding 8 and a Vivado run of the new RTL. There `itch-check`, `small` and `burst` pass. The sentence on "today's RTL" and the hole in `evidence-check` are still there.
+
+**14. Results without a log.** [CLAIMS.md](CLAIMS.md) follows 49 claims of the README to their source. Two results have none:
+
+- **The C++ times** (140 ns, p99 1,295 to 1,386 ns, and so on). The same numbers stand in four documents, and the output they were copied from is not in git. They are the only figures in the README that were *measured* and cannot
+  be computed again. A repeat for this audit gave 140 to 160 ns and 1,359 to 1,386 ns, but other jobs were running, so it neither confirms nor refutes them. The program prints no name of the machine, no
+  date and no load, so a log would need those too.
+- **ITCH-lite, "200 MHz met and 250 MHz missed (-1.036 ns)".** There is no report, only a table in [TIMING_LOG.md](TIMING_LOG.md). By that table the number belongs to a version after the tag `v2.1` (which had -0.702), and
+  the RTL in the repository has been changed since and "not run yet". So the sentence joins the tags of one version, the timing of a second and the files of a third.
+
+**15. Prices, not sizes.** The README says that the best bid and ask are the true ones after 89.1 % of the messages. That counts prices. [FIXES.md](FIXES.md), 3, gives the figure with sizes for the same windows (86.1 %), but for
+the eight other windows only the prices (96.1 %). There prices *and* sizes are right after **57.6 %** [simulation, `python3 real.py` on `out/other`]: 91,559 of 158,994 messages, and 54.9 % for the four windows with SPY, QQQ and the like
+alone. The likely reason, not tested: an order that found no place in the table is missing from a level that other orders keep alive, so the price is right and the size is not. The microprice condition weighs the sizes, so on
+these funds its inputs are wrong after 45 % of the messages. The windows of the README have that condition switched off, so no latency or order count there is affected.
+
+*Smaller points*, all in [CLAIMS.md](CLAIMS.md): the limit of 213 orders (finding 10) still stands in the README; "no order leaves until it trades again" leaves out orders that are already in the queue; the sentence on the
+229 orders due leaves out 7 that nobody asked for.
+
 ## Checked without a finding
+
+- **Is the stall-free order book new?** (backlog R1) No. [RELATED.md](research/RELATED.md) lists 21 sources, opened and read in the parts cited. Forwarding instead of stalling is published for tables in FPGAs since 2015 and is in the public
+  RTL of another order book. No claim to the contrary was found in the documents here, so there is nothing to correct.
+  - A warning for R2 and R3: `deea6a5` brought pipelining and forwarding at once, because the book before it had one message in flight. Comparing the two commits does not show what forwarding is worth. That needs a third
+    design, today's pipeline with a stall on a conflict.
+  - 62 quotations and figures were compared with the text of the sources by a script, and a wrong one planted among them was noticed. A second opinion from `agy` was not to be had (quota).
+
+- **The README's other claims** (backlog A6): of 49, 43 hold. 13 are in a raw report or log, 13 are held by a test, 9 can be read in the source, 8 come from Nasdaq's file and were computed again, among them the figures of the two
+  older designs, from their own commits. `pytest tests/claims` checks the list. Would it notice a change? 12 of 12 edits planted in the README, the list, the
+  reports and the RTL are noticed. A second opinion from `agy` was not to be had (quota).
 
 - **Proofs for the FIFOs and for the forwarding** (backlog A5): no fault in the logic; the one thing the design does not provide is finding 12. `make -C formal check built`. Unlike the points below this covers every
   input and every length of time. What is proved, what is assumed and what is left out is in [formal/README.md](../formal/README.md).

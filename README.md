@@ -180,6 +180,7 @@ formal/     proofs for the FIFOs and for the forwarding in the order book (READM
 | [TIMING_LOG.md](docs/TIMING_LOG.md) | every Vivado run, with its limiting path |
 | [LATENCY_REPORT.md](docs/LATENCY_REPORT.md) | latency percentiles under line-rate bursts |
 | [BREAKTHROUGH_LOG.md](docs/BREAKTHROUGH_LOG.md) | lab notebook: target, obstacle, solution, evidence and limits of each step |
+| [CLAIMS.md](docs/CLAIMS.md) | every claim of this page with its log, report or test, and the ones that have none |
 | [AUDIT.md](docs/AUDIT.md), [FIXES.md](docs/FIXES.md) | bugs found by an audit, which of them are still open, and what fixing the others cost |
 
 ## Next steps
