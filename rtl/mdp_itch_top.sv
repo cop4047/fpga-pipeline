@@ -495,8 +495,9 @@ module mdp_itch_top #(
 
     /* verilator lint_off PINCONNECTEMPTY */
     if (ASYNC_CORE != 0) begin : g_oq
-        // core -> network crossing
-        mdp_async_fifo #(.W(OWD), .AW(ORDQ_AW)) u_ord_fifo (
+        // core -> network crossing.  The word comes from a register (no cycle later): the order tracker and the stamps in the TX FIFO have no enable that would keep
+        // a word away from them that still moves with the other clock
+        mdp_async_fifo #(.W(OWD), .AW(ORDQ_AW), .REG_OUT(1)) u_ord_fifo (
             .wclk(clk_core), .wrst(rst_c), .wr_en(ord_valid), .wr_data(ord_word),
             .wfull(), .wovf(oq_ovf), .wcount(),
             .rclk(clk), .rrst(rst_n), .rd_en(oq_rd), .rd_data(oq_data),
