@@ -233,7 +233,17 @@ async def test_wrong_number(dut):
                 if int(dut.gap.value):
                     await step(good(6), 6, 0)                                  # a message that fits, then the heartbeat
                 await step(S(6, 9), 9, 0)
-    # a real loss is not talked away: 9..14 are missing, 15 has been seen
+                await step(wrong[:43] + (min(10 + ahead, 2**32 - 1) - (wrong[42:43] == b"E")).to_bytes(4, "big") + b"\0\0" + bytes(11), 9, 1)      # wrong once more
+                await step(S(6, 9), 9, 1)                                      # a repeat ...
+                await step(good(9), 9, 1)                                      # ... does not make one heartbeat enough
+                await step(good(8), 9, 1)                                      # and an old one takes nothing back, also when the next right one will
+                await step(good(9), 9, 0)
+    # a real loss is not talked away: 9..14 are missing, 15 has been seen.  First: what is behind the gap speaks for it, so a late heartbeat stays the only one against it
+    await e.start()
+    for f, nxt, gap in ((S(1, 9), 9, 0), (S(15, 16), 9, 1), (HB(16), 9, 1), (S(15, 16), 9, 1), (HB(9), 9, 1), (S(9, 16), 16, 0)):
+        await e.frame(f)
+        await e.check()
+        assert (int(dut.nxt.value), int(dut.gap.value)) == (nxt, gap), (nxt, gap)
     await e.start()
     for f, nxt, gap in ((S(1, 9), 9, 0), (S(15, 16), 9, 1), (HB(9), 9, 1), (HB(16), 9, 1), (S(9, 12), 12, 1), (HB(16), 12, 1), (S(12, 16), 16, 0), (HB(16), 16, 0), (HB(17), 16, 1), (HB(18), 16, 1), (HB(16), 16, 1)):
         await e.frame(f)
