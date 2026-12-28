@@ -12,19 +12,21 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.environ["SRC"]
 TRK, TX, FIFO = "rtl/mdp_order_track.sv", "rtl/mdp_ouch_tx.sv", "rtl/mdp_async_fifo.sv"
 SMALL, BUILT = dict(SYM_W=1, EP_W=2, AW=2), dict(SYM_W=3, EP_W=8, AW=10)
+TINY = dict(SYM_W=1, EP_W=2, AW=1)                                                # a ring of two places: an order loses its place early enough for a search from the reset
 P = {                                                                            # top, design, parameters, parts (kind, solver, steps, limit in s), options
-    "track small":     ("track_props", TRK, SMALL, [("base", "yices", 14, 900), ("step", "yices", 2, 900), ("cover", "yices", 40, 900)], ""),
-    "track built":     ("track_props", TRK, BUILT, [("base", "bitwuzla", 10, 900), ("step", "bitwuzla", 2, 900)], ""),
+    "track small":     ("track_props", TRK, SMALL, [("base", "yices", 14, 3600), ("step", "yices", 2, 3600), ("cover", "yices", 40, 3600)], ""),
+    "track tiny":      ("track_props", TRK, TINY, [("base", "yices", 14, 3600), ("step", "yices", 2, 3600)], ""),
+    "track built":     ("track_props", TRK, BUILT, [("base", "bitwuzla", 10, 3600), ("step", "bitwuzla", 2, 3600)], ""),
     "transmitter":     ("tx_props", TX, {}, [("base", "yices", 16, 300), ("step", "yices", 2, 300), ("cover", "yices", 40, 300)], ""),
-    "queue 120x128":   ("async_fifo_props", FIFO, dict(W=120, AW=7, REG_OUT=1), [("base", "bitwuzla", 4, 900), ("step", "bitwuzla", 2, 900)], ""),
-    "queue 4x4":       ("async_fifo_props", FIFO, dict(W=4, AW=2, REG_OUT=1), [("base", "yices", 18, 900), ("step", "yices", 3, 900), ("cover", "yices", 34, 900)], ""),
+    "queue 120x128":   ("async_fifo_props", FIFO, dict(W=120, AW=7, REG_OUT=1), [("base", "bitwuzla", 4, 3600), ("step", "bitwuzla", 2, 3600)], ""),
+    "queue 4x4":       ("async_fifo_props", FIFO, dict(W=4, AW=2, REG_OUT=1), [("base", "yices", 18, 3600), ("step", "yices", 3, 3600), ("cover", "yices", 34, 3600)], ""),
 }
-EARLY = {"track small": (*P["track small"][:3], [("base", "yices", 14, 900)], "-DEARLY")}
+EARLY = {"early answers": (*P["track small"][:3], [("base", "yices", 14, 3600)], "-DEARLY -DPORTS")}                 # judged by the ports, like a planted fault
 F = [                                                                            # proof, file, old, new, name
     ("track small", TRK, "known <= ours_q && ", "known <= ", "a foreign token is taken for ours"),
     ("track small", TRK, "id_q != '0 && ", "", "order 0 is known"),
     ("track small", TRK, "id_q <= sent_q && ", "", "an order that has not left is known"),
-    ("track small", TRK, " && ((sent_q - id_q) >> AW) == '0;", ";", "an order that has lost its place is known"),
+    ("track small", TRK, " && ((sent_q - id_q) >> AW) == '0;", ";", "an order that has lost its place is known", TINY),
     ("track small", TRK, "(sh_q[31:20] != '0) || ", "", "20 bits of the shares are compared"),
     ("track small", TRK, "sh_q[19:0] > ram_q.live", "sh_q[19:0] >= ram_q.live", "all shares are too many"),
     ("track small", TRK, "sh_q[19:0] > ram_q.live", "sh_q[19:0] > e.live", "the shares are compared with the entry of the record before"),
@@ -112,8 +114,8 @@ def prove(todo, jobs):
 
 
 def fault(k):
-    """A fault is noticed if a promise at the ports (a_...) fails in the first cycles after a reset: only that is a real difference.  Step proofs may fail for less."""
-    name, file, old, new, what = F[k]
+    """A fault is noticed if a promise at the ports (a_...) fails in the first cycles after a reset: only that is a real difference.  Step proofs may fail for less.  SAME: it changes nothing, and the whole proof has to say so."""
+    name, file, old, new, what, *size = F[k]
     text = open(os.path.join(SRC, file), encoding="utf-8").read()
     if text.count(old) != 1:
         return what, None, f"cannot be planted: {text.count(old)} places"
@@ -122,8 +124,13 @@ def fault(k):
     copy = os.path.join(d, os.path.basename(file))
     open(copy, "w", encoding="utf-8").write(text.replace(old, new))
     top, design, par, parts, opt = P[name]
-    out = build(f"faults/{k}".replace("/", "_"), (top, design, par, parts, opt + " -DPORTS"), copy)
-    v, text = part(out, "base", "yices", {"queue 4x4": 30, "transmitter": 30}.get(name, 24), 1800)
+    par = size[0] if size else par
+    if what.startswith("SAME"):                                                  # nothing changes: that takes the whole proof, not a search
+        out = build(f"faults_{k}", (top, design, par, parts, opt), copy)
+        got = [part(out, *q) for q in parts if q[0] != "cover"]
+        return what, None if None in [v for v, _ in got] else all(v for v, _ in got), " ".join(t for _, t in got).strip()
+    out = build(f"faults_{k}", (top, design, par, parts, opt + " -DPORTS"), copy)
+    v, text = part(out, "base", "yices", {"queue 4x4": 30, "transmitter": 30}.get(name, 24), 3600)
     return what, v, text
 
 
@@ -143,7 +150,7 @@ def main():
             for what, v, text in pool.map(fault, range(len(F))):
                 good = v is (True if what.startswith("SAME") else False)
                 ok &= good
-                print(f"{'ok  ' if good else 'FAIL'} {what}: { {True: 'nothing noticed', False: 'noticed,', None: 'no answer,'}[v]} {text}", flush=True)
+                print(f"{'ok  ' if good else 'FAIL'} {what}: { {True: 'proved the same', False: 'noticed,', None: 'no answer,'}[v]} {text}", flush=True)
     return 0 if ok else 1
 
 

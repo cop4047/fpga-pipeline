@@ -24,7 +24,7 @@ module tx_props (
         a_apart: assert (!take || ago == 4'd12);
         a_id:    assert (!take || take_id == n + 32'd1);
 `ifndef PORTS
-        i_cnt:   assert (dut.cnt <= 4'd11 && (dut.cnt < 4'd2 || ago == dut.cnt - 4'd1) && (dut.cnt != 4'd0 || ago >= 4'd11) && (dut.cnt != 4'd1 || ago == 4'd12));
+        i_cnt:   assert (dut.cnt <= 4'd11 && ago <= 4'd12 && (dut.cnt < 4'd2 || ago == dut.cnt - 4'd1) && (dut.cnt != 4'd0 || ago >= 4'd11) && (dut.cnt != 4'd1 || ago == 4'd12));
         i_seq:   assert (dut.seq == n + 32'(dut.cnt < 4'd2));
 `endif
         c_next:  cover (take && take_id == 32'd3);
