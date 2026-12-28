@@ -61,11 +61,15 @@ def one(k):
     if b.returncode:
         return name, None, b.stderr[-600:]
     seen, why = [], ""
-    for seed in range(1, 13):
-        r = subprocess.run([os.path.join(d, "answers"), "random", str(seed), "2000"], capture_output=True, text=True, timeout=1800)
-        if r.returncode:
-            seen.append(seed)
-            why = why or (r.stdout.strip() or r.stderr.strip())[:170]
+    for packets in ("2000", "6000"):                                             # the long runs only if the short ones notice nothing: a position needs time to pass 65,535 shares
+        for seed in range(1, 13):
+            r = subprocess.run([os.path.join(d, "answers"), "random", str(seed), packets], capture_output=True, text=True, timeout=1800)
+            if r.returncode:
+                seen.append(seed)
+                why = why or (r.stdout.strip() or r.stderr.strip())[:170]
+        if seen:
+            why = f"{packets} packets; {why}"
+            break
     return name, seen, why
 
 

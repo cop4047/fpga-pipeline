@@ -28,6 +28,7 @@ using ull = unsigned long long;
 constexpr int N = 8;
 constexpr long QTY = 100;
 constexpr unsigned RING = 1024;                                                  // orders that the design says it remembers
+constexpr unsigned LAST = 8191;                                                  // from a stock's clear with this number on, the design promises to give nothing back until a reset: too strict, never too loose (docs/ITCH50.md)
 constexpr u64 NET = 6400, CORE = TWO ? 5000 : 6400;                              // ps
 
 [[noreturn]] void die(const char* f, ...) { va_list a; va_start(a, f); std::printf("DIFFERENCE "); std::vprintf(f, a); std::printf("\n"); std::exit(1); }
@@ -235,7 +236,7 @@ int do_random(u64 seed, int packets) {
     uint32_t recent[N][5] = {}; unsigned early[N] = {}; u64 strict = 0;          // early, bit i: i cycles ago an order and a release met, and without the release there was no room
     u64 cores = 0, orders = 0, frames = 0, dead = 0, lost = 0, refused = 0, full_exp = 0, purged = 0, busy = 0, skipped = 0, loose = 0;
     unsigned token_now = 0;                                                      // number of the last order that has begun
-    u64 said_unk = 0, said_rej = 0, said_brk = 0, fill_n = 0, freed = 0, late = 0, aged = 0;
+    u64 said_unk = 0, said_rej = 0, said_brk = 0, fill_n = 0, freed = 0, late = 0, aged = 0, capped = 0;      // capped: freed at the exchange, and the design keeps counting them, see LAST
 
     auto core = [&] {
         cores++;
@@ -278,7 +279,7 @@ int do_random(u64 seed, int packets) {
     std::vector<Todo> todo;
     auto plan = [&](unsigned n, bool first, u64 wait_) { todo.push_back({b.cycle + wait_, n, first}); std::push_heap(todo.begin(), todo.end(), later); };
     bool ending = false;
-    auto free_ = [&](Order& o, long n) { o.live -= n; freed += u64(n); if (o.epoch == epoch[o.s]) { if (!zero[o.s]) { met += o.met; truth[o.s] -= n; due[o.s] += n; dues.push_back({b.hist.size(), o.s, o.epoch, n, 0}); } } else late++; };     // its message is the next one
+    auto free_ = [&](Order& o, long n) { o.live -= n; freed += u64(n); if (o.epoch >= LAST) capped += u64(n); else if (o.epoch == epoch[o.s]) { if (!zero[o.s]) { met += o.met; truth[o.s] -= n; due[o.s] += n; dues.push_back({b.hist.size(), o.s, o.epoch, n, 0}); } } else late++; };     // its message is the next one
     auto say = [&](const Bytes& m, Order* o) { b.hist.push_back(m); if (o) o->last = b.hist.size() - 1; };
     auto exchange = [&] {
         while (!todo.empty() && (todo.front().at <= b.cycle || (ending && !todo.front().first))) {
