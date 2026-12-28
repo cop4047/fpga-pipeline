@@ -52,9 +52,10 @@ module pkt_fifo_props #(
         a_ovf:   assert (ovf == lost_q);
         // the registers
         i_sum:   assert (vis <= cnt'(N) && hid <= cnt'(N) && vis + hid <= cnt'(N));
-        i_ptr:   assert ((AW+1)'(dut.wp - dut.rp) == (AW+1)'(vis + hid) && (AW+1)'(dut.cp - dut.rp) == (AW+1)'(vis) && dut.rp_p1 == dut.rp + 1'b1);
+        i_ptr:   assert ((AW+1)'(dut.wp - dut.rp) == (AW+1)'(vis + hid) && (AW+1)'(dut.cp - dut.rp) == (AW+1)'(vis) && dut.rp_p1 == dut.rp + 1'b1 && dut.rp_p2 == AW'(dut.rp + 2'd2));
         i_flag:  assert (dut.any_q == (vis + hid != '0) && dut.vis_q == (vis != '0));
         i_head:  assert (!dut.any_q || dut.head == dut.mem[dut.rp[AW-1:0]]);
+        i_nxt:   assert (vis + hid < cnt'(2) || dut.nxt == dut.mem[dut.rp_p1[AW-1:0]]);
         i_pos:   assert (!trk || (pos < vis + hid && dut.mem[AW'(dut.rp + pos)] == val));
     end
     always_ff @(posedge clk) if (!first && !rst) begin
@@ -62,6 +63,7 @@ module pkt_fifo_props #(
         c_abort: cover (wr_abort && vis != '0 && hid > cnt'(2) && wr_en && rd_en);
         c_full:  cover (vis + hid == cnt'(N) && hid != '0 && vis != '0 && wr_en);
         c_drop:  cover (ovf && wr_commit);
+        c_third: cover (rd_valid && rd_en && wr_en && !wr_abort && vis + hid == cnt'(2));      // the third word comes while the first one goes
         c_mark:  cover (trk && pos == '0 && rd_valid && rd_en && hid != '0);
     end
 endmodule
