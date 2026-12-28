@@ -21,11 +21,14 @@
 //   a_early    fire_* say the same one cycle earlier
 //   The condition: cfg_en; the stock trades, by the Trading Actions in front of this message in the feed; best ask <= cfg_buy_px; with cfg_x_guard not (bid >= ask); with cfg_sig_en both sides there,
 //   1 to 31 ticks apart, less than 2^24 shares together, E not 0, and 16 * ticks * ask shares <= E * (bid shares + ask shares), multiplied out here
+// PART 3, the microprice alone, for every pair of sizes, every spread and every E:
+//   a_micro    what the design works out without a division is the inequality above, multiplied out
 //
 // What the proof takes for granted:
 //   e_cfg      sizes, names, base prices and the switches of the signal only change while rst is high ("static while running").  cfg_en, kill and the limits of the stocks may change at any time
 //   e_top      best prices with sizes, their sum and spread, belong to each other, and no best level lies beyond 2^32: formal/book_rows.sv, and a_order here
 //   e_row      in part 2: a_row, which part 1 proves
+//   e_micro    in part 2: a_micro, which part 3 proves
 //   What the order table says, the exposure (tests/epoch) and in part 2 the best prices are cut off and free (prove.py).
 module trig_props #(
     parameter int PART = 0, parameter int SYM_W = 3, parameter int LVL_W = 6, parameter int ORD_AW = 12, parameter int TICK = 100,
@@ -41,7 +44,8 @@ module trig_props #(
     input logic [31:0]  cfg_qty, cfg_max_qty,
     input logic         cfg_en, cfg_sig_en, cfg_x_guard,
     input logic [3:0]   cfg_sig_edge,
-    input logic [LVL_W-1:0] k
+    input logic [LVL_W-1:0] k,
+    input logic         le_free                                // part 2: the outcome of the inequality, which part 3 is about
 );
     localparam int N_SYM = 1 << SYM_W, N_LVL = 1 << LVL_W, WALK = N_SYM * N_LVL, SETTLE = WALK + N_LVL + 2;
     wire [SYM_W-1:0] s = SYM_W'(STOCK);
@@ -65,7 +69,11 @@ module trig_props #(
         price = {1'b0, base} + 33'(l) * 33'(TICK);
     endfunction
     wire [31:0] base_s = cfg_base_px[32*STOCK +: 32], buy_s = cfg_buy_px[32*STOCK +: 32], lo_s = cfg_col_lo[32*STOCK +: 32], hi_s = cfg_col_hi[32*STOCK +: 32];
+`ifdef AFTER
+    logic        ok = 1'b1;
+`else
     logic        ok = 1'b0;                                    // there has been a reset
+`endif
     logic [LVL_W-1:0] k_l;
     logic [(1<<SYM_W)*96-1:0] fix_l;                           // names and base prices
     logic [70:0] sw_l;
@@ -84,6 +92,7 @@ module trig_props #(
         e_const: assume (k == k_l);
         e_cfg:   assume (rst || (fix_l == {cfg_watch, cfg_base_px} && sw_l == sw));
     end
+
 
     // ---- what a message says
     function automatic logic [7:0] at(input logic [287:0] m, input int n); at = m[287-8*n -: 8]; endfunction
@@ -107,7 +116,7 @@ module trig_props #(
     wire          first = v1 && !ph1 && at(m1, 0) == "U" && n1 == 16'd35;       // a replace that stays for its second step
     always_ff @(posedge clk) begin
         v1 <= !rst && (take || first); v2 <= v1 && !rst; v3 <= v2 && !rst; v4 <= v3 && !rst;
-        ph1 <= !rst && first;          ph2 <= ph1;       ph3 <= ph2;       ph4 <= ph3;
+        ph1 <= !rst && first;          ph2 <= ph1 && !rst; ph3 <= ph2 && !rst; ph4 <= ph3 && !rst;
         if (take) begin m1 <= in_data; n1 <= in_len; t1 <= in_ts; end
         m2 <= m1; m3 <= m2; n2 <= n1; n3 <= n2; t2 <= t1; t3 <= t2; t4 <= t3;
         if (rst) tr <= cfg_trading[STOCK];
@@ -117,9 +126,23 @@ module trig_props #(
         tr3 <= tr2;
         tr4 <= tr3;
     end
+`ifndef PORTS
     always_comb if (ok) i_sweep: assert (rst || (dut.init_busy ? (since < 14'(1 << ORD_AW) && since == 14'(dut.init_cnt)) : since >= 14'(1 << ORD_AW)));
     always_comb if (ok) i_pipe:  assert (rst || (dut.dx_v == v1 && dut.a_v == v2 && dut.dx_ph == ph1 && dut.a_ph == ph2 && (!ph1 || v1) && (!v1 || !dut.init_busy) && (!v2 || !dut.init_busy) &&
                                                  (!v3 || !dut.init_busy) && (!v4 || !dut.init_busy) && (!dut.w_v || v3)));
+`endif
+
+`ifdef AFTER                                                   // for cover points and planted faults: start where the sweep behind a reset has just ended.  The proofs do not: they include it
+    logic went = 1'b0;
+    always_ff @(posedge clk) went <= 1'b1;
+    always_comb if (!went) begin
+        s_reset: assume (ok && !rst && since >= 14'(1 << ORD_AW) && !(&since) && !dut.init_busy);
+        s_empty: assume (!v1 && !v2 && !v3 && !v4 && !ph1 && !ph2 && !ph3 && !ph4 && !dut.dx_v && !dut.a_v && !dut.w_v && !dut.dx_ph && !dut.a_ph && !dut.w_half &&
+                         !dut.ta_v && !drop_valid && !ign_valid && !tob_valid && !ord_valid && !rej_valid && dut.fired == '0);
+        s_known: assume (dut.trading == cfg_trading && tr == cfg_trading[STOCK] && tr1 == tr && tr2 == tr && tr3 == tr && tr4 == tr && dut.base_q == cfg_base_px && dut.sig_en_q == cfg_sig_en &&
+                         dut.x_guard_q == cfg_x_guard && dut.edge_q == cfg_sig_edge && dut.edge_m1_q == cfg_sig_edge - 4'd1 && dut.qty_bad_q == (cfg_qty == 32'd0 || cfg_qty > cfg_max_qty));
+    end
+`endif
 
     if (PART == 0) begin : g_dec
         wire  [7:0]   ty3 = at(m3, 0);
@@ -169,7 +192,9 @@ module trig_props #(
             a_second: assert (!(v2 && ph2) || ({dut.a_tag, dut.a_idx} == at8(m2, 19) && dut.a_sym == of2_l && dut.a_side == side2_l && dut.a_delta == at4(m2, 27) && !dut.a_sub &&
                                (!dut.a_ok || price(base_a, dut.a_lvl) == {1'b0, at4(m2, 31)})));
             a_px:     assert (!(v2 && !ph2 && add2 && good2 && listed2 && {1'b0, at4(m2, 32)} == price(cfg_base_px[32*who2 +: 32], k)) || (dut.px_ok_r && dut.a_lvl == k));
+`ifndef PORTS
             i_base:   assert (since < 14'd1 || dut.base_q == cfg_base_px);
+`endif
         end
         always_comb if (ok && !rst) begin
             c_len: cover (drop_valid && drop_reason == 4'd1);  c_side: cover (drop_valid && drop_reason == 4'd2); c_name: cover (drop_valid && drop_reason == 4'd3);
@@ -192,9 +217,19 @@ module trig_props #(
         wire                     fresh = quiet_n >= 14'(age) && since >= 14'(age);                    // ... and it saw these limits there
         wire                     older = quiet_n >= 14'(age) + 14'(WALK) && since >= 14'(age) + 14'(WALK);     // it saw them the time before
         wire [W-1:0]             w3  = dut.wk - W'(3);
+`ifdef AFTER                                                   // ... and in a state that meets the facts of the proof
+        always_comb if (!went) s_facts: assume (((&since || dut.wk == W'(since)) && dut.wk_px == price(cfg_base_px[32*dut.wk[LVL_W +: SYM_W] +: 32], dut.wk[LVL_W-1:0])) &&
+                 ((since < 14'd1 || dut.wk1 == dut.wk - W'(1)) && (since < 14'd2 || dut.wk2 == dut.wk - W'(2)) && (since < 14'd3 || (dut.row_done == (&w3[LVL_W-1:0]) && dut.row_s == w3[LVL_W +: SYM_W]))) &&
+                 (!(age == W'(1) && fresh) || (dut.wk_px1 == pk && dut.wk_buy == buy_s && dut.wk_lo == lo_s && dut.wk_hi == hi_s)) &&
+                 (!(age == W'(2) && fresh) || (dut.wk_thr == thr && (dut.wk_ge && dut.wk_le) == col)) &&
+                 (!(age >= W'(3) && age <= W'(N_LVL + 2) && fresh) || (dut.row_thr[k] == thr && dut.row_col[k] == col)) &&
+                 (!(age >= W'(N_LVL + 3) - W'(k) ? fresh : older) || dut.lim_mem[s] [k] == thr && dut.lim_mem[s] [N_LVL + 32'(k)] == col) &&
+                 (!(dut.w_sym == s && quiet_n > 14'(SETTLE) && since > 14'(SETTLE)) || (dut.w_thr[k] == thr && dut.w_col[k] == col)));
+`endif
         always_comb if (ok && !rst) begin
             a_row:   assert (!(dut.w_sym == s && quiet_n > 14'(SETTLE) && since > 14'(SETTLE)) || (dut.w_thr[k] == thr && dut.w_col[k] == col));
             a_time:  assert (SETTLE <= 2 * WALK && (dut.init_busy || since > 14'(SETTLE)));
+`ifndef PORTS
             i_walk:  assert ((&since || dut.wk == W'(since)) && dut.wk_px == price(cfg_base_px[32*dut.wk[LVL_W +: SYM_W] +: 32], dut.wk[LVL_W-1:0]));
             i_follow: assert ((since < 14'd1 || dut.wk1 == dut.wk - W'(1)) && (since < 14'd2 || dut.wk2 == dut.wk - W'(2)) &&
                               (since < 14'd3 || (dut.row_done == (&w3[LVL_W-1:0]) && dut.row_s == w3[LVL_W +: SYM_W])));
@@ -202,6 +237,7 @@ module trig_props #(
             i_two:   assert (!(age == W'(2) && fresh) || (dut.wk_thr == thr && (dut.wk_ge && dut.wk_le) == col));
             i_part:  assert (!(age >= W'(3) && age <= W'(N_LVL + 2) && fresh) || (dut.row_thr[k] == thr && dut.row_col[k] == col));
             i_mem:   assert (!(age >= W'(N_LVL + 3) - W'(k) ? fresh : older) || dut.lim_mem[s] [k] == thr && dut.lim_mem[s] [N_LVL + 32'(k)] == col);
+`endif
         end
         always_comb if (ok && !rst) begin
             c_late: cover (quiet_n == 14'(SETTLE - 1) && since > 14'(SETTLE) && dut.lim_mem[s] [k] != thr);        // one cycle earlier the old limit can still be there: SETTLE is exact
@@ -209,14 +245,30 @@ module trig_props #(
         end
     end
 
-    if (PART == 2) begin : g_go
-        localparam int LQ = $bits(dut.n_ask_sz);
+    localparam int LQ = 32 + ORD_AW + 2;                       // bits of a size (WAY_W = 2)
+    if (PART >= 2) begin : g_go
         // the best prices in WR, free, but they belong to each other
         wire [32:0] wb = price(base_s, dut.n_bid_lvl), wa = price(base_s, dut.n_ask_lvl);
         wire        mine = dut.w_v && dut.w_sym == s;
         wire signed [LVL_W+1:0] gap = $signed({2'b00, dut.n_ask_lvl}) - $signed({2'b00, dut.n_bid_lvl});
         wire        set = quiet_n > 14'(SETTLE);
-        always_comb begin
+        wire [LQ:0] both = {1'b0, dut.n_bid_sz} + {1'b0, dut.n_ask_sz};
+        wire        usable = dut.n_bid_vld && dut.n_ask_vld && wb < wa && gap <= (LVL_W+2)'(31) && both < (LQ+1)'(1 << 24) && cfg_sig_edge != 4'd0;
+        logic       le;                                        // 16 * ticks * ask shares <= E * (bid shares + ask shares)
+        if (PART == 3) begin : g_micro
+            wire [63:0] left = 64'd16 * 64'(gap[4:0]) * 64'(dut.n_ask_sz[23:0]), right = 64'(cfg_sig_edge) * 64'(both[23:0]);
+            assign le = left <= right;
+            always_comb if (ok && !rst) begin                  // the last ratio of shares that fires, and the first that does not
+                c_last:  cover (mine && dut.n_ask_vld && usable && left == right && gap == (LVL_W+2)'(3) && dut.z_neg);
+                c_first: cover (mine && dut.n_ask_vld && usable && left == right + 64'd1 && !dut.z_neg);
+                c_wrap:  cover (mine && dut.n_ask_vld && dut.sig_usable && !usable && both >= (LQ+1)'(1 << 24) && cfg_sig_edge == '1);
+            end
+            always_comb if (ok && !rst) a_micro: assert (!(mine && dut.n_ask_vld) || (dut.sig_usable && dut.z_neg) == (usable && le));
+        end else begin : g_free
+            assign le = le_free;
+            always_comb if (ok && !rst) e_micro: assume (!(mine && dut.n_ask_vld) || (dut.sig_usable && dut.z_neg) == (usable && le));
+        end
+        always_comb if (ok && !rst) begin                      // no more than the other parts prove: nothing about a cycle with a reset
             e_top: assume (!mine || ((!dut.n_bid_vld || !wb[32]) && (!dut.n_ask_vld || !wa[32]) &&
                            (!(dut.n_bid_vld && dut.n_ask_vld) || (dut.n_spr == gap[LVL_W:0] && dut.n_tot == 24'(dut.n_bid_sz + dut.n_ask_sz)))));
             e_row: assume (!(mine && set && dut.n_ask_vld) || (dut.w_thr[dut.n_ask_lvl] == (wa <= {1'b0, buy_s}) && dut.w_col[dut.n_ask_lvl] == (wa >= {1'b0, lo_s} && wa <= {1'b0, hi_s})));
@@ -224,11 +276,11 @@ module trig_props #(
         // ... and one cycle later, next to the ports
         logic [LQ-1:0]    bs, as;
         logic [LVL_W+1:0] ticks;
-        logic             set_q, thr_q, col_q, kill_q, exp_q, en1, en2, en3, was, early, rst_q;
+        logic             le_q, usable_q, set_q, thr_q, col_q, kill_q, exp_q, en1, en2, en3, was, early, rst_q;
         logic [31:0]      buy_q, lo_q, hi_q;
         always_ff @(posedge clk) begin
-            bs <= dut.n_bid_sz; as <= dut.n_ask_sz; ticks <= gap;
-            set_q <= set; thr_q <= dut.w_thr[dut.n_ask_lvl]; col_q <= dut.w_col[dut.n_ask_lvl]; kill_q <= kill; exp_q <= dut.exp_ok[s];
+            bs <= dut.n_bid_sz; as <= dut.n_ask_sz; ticks <= gap; le_q <= le;
+            usable_q <= usable; set_q <= set; thr_q <= dut.w_thr[dut.n_ask_lvl]; col_q <= dut.w_col[dut.n_ask_lvl]; kill_q <= kill; exp_q <= dut.exp_ok[s];
             buy_q <= buy_s; lo_q <= lo_s; hi_q <= hi_s;
             en1 <= cfg_en; en2 <= en1; en3 <= en2;             // cfg_en counts as it was two cycles in front of the decision
             early <= fire_px || (fire_sig && fire_neg);
@@ -238,31 +290,39 @@ module trig_props #(
         wire        thr  = set_q ? tob_ask_px <= buy_q : thr_q;                                       // while a changed limit is not in force yet, nothing is said about it
         wire        col  = set_q ? (tob_ask_px >= lo_q && tob_ask_px <= hi_q) : col_q;
         wire [LQ:0] sum  = {1'b0, bs} + {1'b0, as};
-        wire [63:0] left = 64'd16 * 64'(ticks) * 64'(as[23:0]), right = 64'(cfg_sig_edge) * 64'(sum[23:0]);
-        wire        micro = tob_bid_vld && tob_bid_px < tob_ask_px && ticks <= (LVL_W+2)'(31) && sum < (LQ+1)'(1 << 24) && cfg_sig_edge != 4'd0 && left <= right;
+        wire        micro = tob_bid_vld && tob_bid_px < tob_ask_px && ticks <= (LVL_W+2)'(31) && sum < (LQ+1)'(1 << 24) && cfg_sig_edge != 4'd0 && le_q;
         wire        cond = en3 && tr4 && tob_ask_vld && thr && !(cfg_x_guard && tob_bid_vld && tob_bid_px >= tob_ask_px) && (!cfg_sig_en || micro);
         wire        now  = upd && cond && !was;
         wire [3:0]  r    = {kill_q, !exp_q, !col, cfg_qty == 32'd0 || cfg_qty > cfg_max_qty};
         wire        ord  = ord_valid && ord_sym == 16'(STOCK), rej = rej_valid && rej_sym == 16'(STOCK);
         always_ff @(posedge clk) was <= !rst && (upd ? cond : was);
-        always_comb if (ok && !rst) begin
+`ifdef AFTER
+        always_comb if (!went) s_was: assume (!was && !early);
+`endif
+        always_comb if (ok && !rst && PART == 2) begin
             a_ord:    assert (ord == (now && r == 4'd0));
             a_rej:    assert (rej == (now && r != 4'd0));
             a_reason: assert (!rej || rej_reason == r);
             a_what:   assert (!ord || ({1'b0, tob_ask_px} == price(ord_base, ord_lvl) && ord_base == base_s && ord_qty == cfg_qty && ord_ts == t4));
             a_early:  assert (rst_q || ord_valid == early);
+`ifndef PORTS
             i_fired:  assert (dut.fired[s] == (upd ? cond : was));
             i_trade:  assert (dut.trading[s] == tr2);
+            i_tob:    assert (!tob_valid || v4);
+`endif
+        end
+`ifndef PORTS
+        always_comb if (ok && !rst) begin
             i_switch: assert (since < 14'd2 || (dut.sig_en_q == cfg_sig_en && dut.x_guard_q == cfg_x_guard && dut.edge_q == cfg_sig_edge && dut.edge_m1_q == cfg_sig_edge - 4'd1 &&
                               dut.qty_bad_q == (cfg_qty == 32'd0 || cfg_qty > cfg_max_qty) && dut.base_q == cfg_base_px));
-            i_tob:    assert (!tob_valid || v4);
         end
-        always_comb if (ok && !rst) begin
-            c_ord:   cover (ord && cfg_sig_en && set_q && left == right && ticks == (LVL_W+2)'(3));              // the last ratio of shares that still fires
-            c_miss:  cover (upd && !was && cfg_sig_en && set_q && en3 && tr4 && thr && !cond && left == right + 64'd1 && left != 64'd16 && tob_bid_vld && tob_bid_px < tob_ask_px);
+`endif
+        always_comb if (ok && !rst && PART == 2) begin
+            c_ord:   cover (ord && cfg_sig_en && set_q);
+            c_miss:  cover (upd && !was && cfg_sig_en && set_q && en3 && tr4 && thr && !cond && usable_q);
             c_guard: cover (upd && cfg_x_guard && en3 && tr4 && thr && tob_ask_vld && !cfg_sig_en && !cond && set_q);
-            c_halt:  cover (upd && set_q && thr && tob_ask_vld && en3 && !tr4 && tr3 && v3);                      // T comes with the message right behind
-            c_again: cover (ord && set_q && !tr3 && v3);                                                          // and the halt
+            c_halt:  cover (upd && set_q && thr && tob_ask_vld && en3 && !tr4 && tr2 && v2);                      // the message two behind trades again: a T is between them
+            c_again: cover (ord && set_q && !tr2 && v2);                                                          // and the last order in front of a halt
             c_all:   cover (rej && set_q && rej_reason == 4'b1111);
             c_edge:  cover (ord && set_q && tob_ask_px == buy_q && tob_ask_px == lo_q && tob_ask_px == hi_q);
         end
