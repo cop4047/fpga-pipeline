@@ -106,6 +106,19 @@ Choices that matter:
   meant to be changed/read while traffic is stopped. A real design would write them through a
   handshake.
 
+### Two receive lines (`mdp_rx_cdc`, `AB` = 1)
+
+Each line's MAC has its own recovered clock, so its beats cross to `clk` before the framer sees them, through a FIFO of 16 places. Three things differ from the crossings above:
+
+* **The word has a register at the output** (`REG_OUT` = 1), loaded with the same edge that takes `rempty` away, so it costs no cycle. The framer's logic would otherwise hang on a LUTRAM whose
+  output moves with the other clock while the FIFO is empty.
+* **It cannot hold the MAC back, and it must not cut a frame unnoticed.** With both clocks at 156.25 MHz within 100 ppm it never fills. If a beat does not fit, the rest of the frame is left out, its end is
+  marked as damaged, and `cnt_ab_cut_a/b` counts it.
+* **It costs 3 to 4 cycles** from the edge that takes the beat on the line's clock to the framer.
+
+`syn/cdc_ab.xdc` bounds the four pointer buses (`set_max_delay -datapath_only` and `set_bus_skew`, the shorter period) and the two words (one period of `clk`). `syn/cdc_ab_check.tcl` fails the build if a crossing has no bound, if
+`clk_a` and `clk_b` have any path between them, or if `report_cdc` has a Critical or a Warning left.
+
 ### Constraints (`syn/cdc.xdc`, checked by `syn/cdc_check.tcl`)
 
 | Crossing | Constraint | Why |

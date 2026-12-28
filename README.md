@@ -25,6 +25,11 @@ Otherwise it waits for the end of the packet, because the checksum that proves t
                  |                                         (the constant header starts before the order is registered)
             mdp_ptp_rtc: every message is stamped; the stamp travels with it, and egress time minus stamp goes to
                          mdp_lat_stats and mdp_lat_hist (64 bins), so the design measures its own latency
+
+ with two receive lines (AB=1), in front of the book:
+ line A, own clock --> mdp_rx_cdc --> mdp_itch_frame --> hold FIFO --+
+                                                                     +--> mdp_ab_arb: the first copy of each message, in order --> mdp_itch_book
+ line B, own clock --> mdp_rx_cdc --> mdp_itch_frame --> hold FIFO --+
 ```
 
 | Cycle | 1 | 2 | 3 | 4 | edge after 4 |
@@ -45,6 +50,7 @@ Otherwise it waits for the end of the packet, because the checksum that proves t
 | Orders can be decided faster than they can be sent | 128-place queue, sized from the densest traffic the wire can carry |
 | The MAC may not be ready, a frame must not be cut | 64-beat FIFO that is bypassed while empty; a frame starts only if all of it fits |
 | A wrong sequence number must not silence the design | one that is far ahead counts only when a second packet agrees |
+| A packet is lost on one line | `AB=1`: a second line fills the hole. Messages are compared by number, the first copy wins, and a line that is ahead waits for the other one, but not for ever ([why](docs/FIXES.md)) |
 | Two clocks | Gray-coded FIFOs; every crossing has a bound and is checked after routing |
 
 Risk gate: order size, price collar, shares sent per symbol, kill switch. Protocol rules and all design decisions: [docs/ITCH50.md](docs/ITCH50.md).
@@ -124,7 +130,7 @@ Method, p99.9 and the synthetic bursts: [docs/OVERNIGHT_SUMMARY.md](docs/OVERNIG
 3. **No session.** OUCH goes out as a bare UDP payload: no SoupBinTCP or UFO, no login, and answers from the exchange are not read. So exposure counts shares sent, not positions.
 4. **The MAC must report damaged frames** on `s_tuser` together with the last beat, and `s_tuser` must be connected.
 5. **Overflow is counted, not prevented.** The MAC may hold the design back with `m_tready`, but the feed cannot be stopped: with 133 orders waiting the next one is lost. And queued orders have no age limit.
-6. **Sequence gaps** are detected, not repaired; a lost message about a trading halt is not noticed. A wrong sequence number less than 128 ahead is still believed until the feed has caught up ([FIXES.md](docs/FIXES.md), 5).
+6. **Sequence gaps** are repaired only with two receive lines (`AB=1`), and only if the other line brings the message in time; otherwise they are counted. A lost message about a trading halt is not noticed. A wrong sequence number less than 128 ahead is still believed until the feed has caught up ([FIXES.md](docs/FIXES.md), 5).
 7. **Verification is against models written for this project**, plus replay. A shared misreading of the specification would pass. Three did, and they were only found with real messages and by an audit ([FIXES.md](docs/FIXES.md), 2 to 4).
 8. **Out-of-context timing**: no pins, no MAC, no clock skew estimate. With two clocks, configuration and counters cross without synchronisers and must be constrained by whoever connects them.
 
@@ -137,8 +143,10 @@ make itch-pipe                                # whole pipeline, one clock
 make ptp-sim                                  # clock and FIFO unit tests, then the pipeline with one and with two clocks
 make itch-sim itch-book itch-hist itch-txfifo # framer, book (one message per cycle), histogram, TX FIFO
 make itch-pipe SYM_W=2 ORD_AW=10              # another size: 4 symbols, 4,096 orders
-make itch-lint                                # Verilator -Wall, both clock configurations
+make -C tb_itch TOP=ab                        # two receive lines; TOP=arb and TOP=rxcdc: arbiter and crossing alone
+make itch-lint                                # Verilator -Wall, both clock configurations, one and two lines
 make replay-gen replay-run                    # synthetic burst through RTL and C++: bit-exact check and percentiles
+make replay-ab                                # the same burst on two lines that both lose packets
 python3 scripts/replay_itch_pcap.py --help    # the same with a Nasdaq file or a pcap capture
 cd baseline && make itch-check itch-bench     # the C++ program alone
 
@@ -153,6 +161,7 @@ Vivado, from the Tcl console (`build.tcl` forgets the settings at the end; set t
 cd C:/path/to/fpga-pipeline/syn
 set ASYNC_CORE 0                 ;# 0 = one clock, 1 = separate core clock, with a check of every crossing
 set RUN 34-short-name            ;# reports go to syn/runs/34-short-name
+                                 ;# two receive lines instead: set AB 1 (with ASYNC_CORE 0)
 source build.tcl                 ;# add  set PERIOD 4.0  and  set EFFORT high  before this for the 250 MHz build
 ```
 
@@ -162,10 +171,11 @@ Then `syn\run_sweep_par.bat 34-short-name` for the other clock targets. All vari
 
 ```
 rtl/        mdp_itch_top, mdp_itch_frame, mdp_itch_unit, mdp_pkt_fifo (hold FIFO), mdp_itch_book, mdp_ouch_tx, mdp_tx_fifo, mdp_fifo
+            two receive lines: mdp_rx_cdc, mdp_ab_arb
             timestamps and clock crossing: mdp_ptp_rtc, mdp_lat_stats, mdp_lat_hist, mdp_async_fifo, mdp_sync2, mdp_rst_sync
             ITCH-lite (first version): mdp_top, mdp_hdr_parse, mdp_msg_asm, mdp_book, mdp_order_tx
 model/      itch50.py (golden model), itch_replay.py (file readers, packetiser, unlimited reference book), mdp_model.py (ITCH-lite)
-tb_itch/    cocotb tests, mutation_test.py, replay/replay.cpp (Verilator harness);  tb/  the same for ITCH-lite
+tb_itch/    cocotb tests, mutation_test.py, replay/ (Verilator harnesses, one and two lines);  tb/  the same for ITCH-lite
 baseline/   C++ programs, checked bit for bit against the models
 scripts/    replay_itch_pcap.py, regress.sh, evidence.py
 syn/        Vivado and Yosys scripts, constraints, crossing check;  runs/  raw reports of every logged run
@@ -185,7 +195,7 @@ formal/     proofs for the FIFOs and for the forwarding in the order book (READM
 
 ## Next steps
 
-1. **The feed**: Nasdaq sends every packet twice, on lines A and B. Take whichever copy comes first, so that a loss on one line is no loss. Then read the answers of the exchange, so that exposure counts positions and not orders sent.
+1. **The feed**: read the answers of the exchange, so that exposure counts positions and not orders sent. Ask for a retransmission of what both lines have lost.
    And a price window that follows the market: now the main reason why the book is wrong.
 2. **Hardware**: a 10G MAC and a board with 10G transceivers, then latency measured with the on-chip clock.
 3. **Timing reserve** in the refill of the fourth-best level, which limits the two-clock build; a U50 run.

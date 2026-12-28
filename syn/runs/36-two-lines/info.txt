@@ -1,0 +1,6 @@
+run:        36-two-lines
+date:       2026-12-28 02:57
+git commit: de150da   (rtl: clean)
+top:        mdp_itch_top   ASYNC_CORE=0   part=xc7k70tfbg676-2   period=6.4 ns   core_period=4.0 ns   AB=1
+flow:       effort=normal place=Explore margin=0.100 ns (place and margin only used with effort=high)
+crossings:  checked again on the routed checkpoint with the cdc_ab_check.tcl of the commit after this one: clean.  At the end of this run the check itself was wrong (it counted 26 unused RAM outputs per line and had no waiver for the reset)

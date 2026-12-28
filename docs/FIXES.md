@@ -340,3 +340,36 @@ The independent review by a second tool that this project normally asks for did 
 - A new base price needs a reset. Thresholds and collars may change while the book is idle.
 - The guard sees only the design's own book. A book that crosses and uncrosses brings a second order for the same offer; `cfg_max_exp` limits how often.
 - A gap in the feed can leave the book crossed for good. With the guard that stock then stays silent, which is safer, but nothing reports it.
+
+## 8. Two receive lines: the first copy of every message (audit finding 11, 2026-12-28)
+
+Nasdaq sends every packet on two lines, A and B. The design listened to one, and after one lost packet its book kept orders that were gone until a reset.
+
+**The rule now, with `AB` = 1.** Each line has its own clock, crossing, framer and hold FIFO. Behind them `mdp_ab_arb` compares message numbers and hands the first intact copy to the book. A line that is ahead of a hole waits for the other one, at most
+`cfg_ab_hold` cycles, and not at all if both are ahead. With `AB` = 0 the design is as before. The rules in full: [ITCH50.md](ITCH50.md#two-receive-lines).
+
+**Why messages and not packets.** Whether a packet is intact is known at its end, and the two lines may cut the same messages differently. Numbers are the only thing that both share. **Why the wait.** Without it "first copy wins" repairs next to nothing: the
+line that lost packet N shows N+1 before the other one shows N. The control below proves it.
+
+### Results
+
+| Check | Outcome |
+|---|---|
+| Replay with 1 % of the packets lost or damaged on each line, 1 us apart, A or B first: 2 runs on a synthetic burst, 3 on Nasdaq windows [simulation] | 5 of 5 give every book update, refusal and order of the feed without losses |
+| Control: the same burst with `cfg_ab_hold` = 0 | fails: 1,719 messages lost, 56 orders instead of 155 |
+| 0.1 % lost on each line, 10 us apart, 2 Nasdaq windows | **missed**, 0 of 2: 152 and 38 messages lost, all counted. 144 waiting messages are not enough. With queues four times as deep (`MSGQ_AW` = 9) 3 of 3 windows pass; that size has not been built |
+| Arbiter, crossing and the whole design on two lines, one and two core clocks | 4, 2, 10 and 10 tests pass |
+| Proofs of the arbiter and of the crossing ([formal/README.md](../formal/README.md)) | hold, 13 of 13 planted faults found |
+| 36 planted faults (`tb_itch/mutation_test.py --suite ab`) | 35 caught, 1 changes nothing |
+
+### What it costs
+
+One or two receive lines [post-route, default flow, runs 37 and 36, same RTL]: 24,490 LUTs against 17,984 (+36 %), 13,618 flip-flops against 11,308, block RAM and DSP unchanged. The two hold FIFOs take 5,690 of the LUTs: 256 places of 408 bits each, in distributed RAM.
+Slack at 156.25 MHz **+0.017 ns**, against +0.304 with one line: met, but without a margin. It limits in line B's hold FIFO. Other clock targets were not tried with two lines. The crossings are clean: 4 bus skews met, no Critical and no Warning without a waiver.
+A message takes 3 to 4 cycles more, for the crossing of its line.
+
+### Limits
+
+- **An intact copy can go unused (audit finding 16, open).** Each framer doubts a packet that is 128 or more messages ahead by itself. After such an outage on one line its first packet is thrown away, even if the other line has lost just that one.
+- **Heartbeats report no loss (audit finding 17, open).** What both lines lose is counted with the next message, not with the next heartbeat.
+- What both lines lose is still not asked for again, so finding 11 stays open for that and for `AB` = 0.
