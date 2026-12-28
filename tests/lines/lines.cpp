@@ -1,7 +1,7 @@
 // Two receive lines against the promise in rtl/mdp_itch_top.sv: "The first intact copy of every message is used, and what one line loses the other one brings."
 //
 // The reference knows nothing of the design's rules for sequence numbers.  It is a set: every message that came intact on at least one line has to reach the book, once and in order.
-// Every message is an Add whose order reference is its own number, so what the book is handed (book_word) says which one it is.  Clocks: 6.400 ns, line A 6.399, line B 6.401.
+// Every message is an Add, or every third one a Replace, on which the book makes the arbiter wait for a cycle.  Its order reference is its own number, so what the book is handed (book_word) says which one it is.  Clocks: 6.400 ns, line A 6.399, line B 6.401.
 //
 //   lines outage <messages per packet> <packets that A loses in a row> <packets that B loses right behind them>
 //   lines silence <heartbeats>        both lines lose the last packet, then only heartbeats come
@@ -34,6 +34,7 @@ Bytes add(u64 ref, char side, uint32_t shares, const char* stock, uint32_t px) {
     Bytes b = head('A'); put(b, ref, 8); b.push_back(uint8_t(side)); put(b, shares, 4); text(b, stock, 8); put(b, px, 4); return b;
 }
 Bytes gone(u64 ref) { Bytes b = head('D'); put(b, ref, 8); return b; }
+Bytes replace(u64 ref) { Bytes b = head('U'); put(b, ref, 8); put(b, ref | 1ull << 40, 8); put(b, 100, 4); put(b, BASE, 4); return b; }
 Bytes frame(u64 number, const std::vector<Bytes>& msgs) {                      // no message: a heartbeat
     Bytes body;
     for (const Bytes& m : msgs) { put(body, m.size(), 2); body.insert(body.end(), m.begin(), m.end()); }
@@ -125,7 +126,7 @@ struct Feed {                                                                  /
     u64 next = 1;
     const Bytes* data(unsigned n) {
         std::vector<Bytes> m; std::vector<u64> h;
-        for (unsigned i = 0; i < n; i++) { m.push_back(add(next, 'S', 100, "OTHER   ", BASE)); h.push_back(next++); }
+        for (unsigned i = 0; i < n; i++) { m.push_back(next % 3 ? add(next, 'S', 100, "OTHER   ", BASE) : replace(next)); h.push_back(next++); }
         frames.push_back(frame(h[0], m)); has.push_back(h);
         return &frames.back();
     }

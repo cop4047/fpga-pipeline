@@ -10,6 +10,8 @@ test_bug_* are strict xfails, open findings of docs/AUDIT.md: green while the bu
 """
 import os
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 
 import pytest
 
@@ -83,16 +85,22 @@ def test_bug_heartbeats_report_no_loss(beats):
 
 
 # ------------------------------------------------------------------ bursts of losses on both lines
+@lru_cache(None)
+def random_runs(build):
+    with ThreadPoolExecutor(int(os.environ.get("J", "4"))) as pool:
+        return list(pool.map(lambda s: run(build, "random", s, 3000), SEEDS))
+
+
 @pytest.mark.parametrize("seed", SEEDS)
 def test_random_losses_without_the_doubt(seed):
     """The rest of the path, crossing, framer, hold FIFO and arbiter: nothing may be missing, twice or out of order."""
-    r = run("believe", "random", seed, 3000)
+    r = random_runs("believe")[seed - SEEDS[0]]
     control(r["cnt_ovf"] == r["cut"] == 0 and r["due"] > 5000, r)
     assert (r["missing"], r["wrong"]) == (0, 0), r
 
 
 @bug(16, "random bursts of losses: intact messages are missing")
 def test_bug_random_losses():
-    rs = [run("two", "random", s, 3000) for s in SEEDS]
+    rs = random_runs("two")
     control(all(r["cnt_ovf"] == r["cut"] == r["wrong"] == 0 for r in rs), "overflow, or a message twice")
     assert sum(r["missing"] for r in rs) == 0
