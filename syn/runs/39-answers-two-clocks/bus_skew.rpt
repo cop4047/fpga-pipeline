@@ -1,0 +1,539 @@
+Copyright 1986-2022 Xilinx, Inc. All Rights Reserved. Copyright 2022-2026 Advanced Micro Devices, Inc. All Rights Reserved.
+------------------------------------------------------------------------------------------------------------------------------------------------
+| Tool Version : Vivado v.2026.1 (win64) Build 6511674 Tue Jun 16 11:02:23 MDT 2026
+| Date         : Mon Dec 28 07:50:19 2026
+| Host         : A-Laptop running 64-bit major release  (build 9200)
+| Command      : report_bus_skew -file C:/Users/alros/Documents/Projects/FPGA-Project/fpga-pipeline/syn/runs/39-answers-two-clocks/bus_skew.rpt
+| Design       : mdp_itch_top
+| Device       : 7k70t-fbg676
+| Speed File   : -2  PRODUCTION 1.12 2017-02-17
+| Design State : Routed
+------------------------------------------------------------------------------------------------------------------------------------------------
+
+Bus Skew Report
+
+Table of Contents
+-----------------
+1. Bus Skew Report Summary
+2. Bus Skew Report Per Constraint
+
+1. Bus Skew Report Summary
+--------------------------
+
+Id  Position  From                            To                              Corner  Requirement(ns)  Actual(ns)  Slack(ns)
+--  --------  ------------------------------  ------------------------------  ------  ---------------  ----------  ---------
+1   4         [all_fanin -flat -startpoints_only -only_cells [get_pins -of_objects [get_cells -quiet -hierarchical -filter {NAME =~ *u_msg_fifo/u_w2r/s1_reg* && IS_PRIMITIVE}] -filter {REF_PIN_NAME == D}]]
+                                              [get_cells -quiet -hierarchical -filter {NAME =~ *u_msg_fifo/u_w2r/s1_reg* && IS_PRIMITIVE}]
+                                                                              Slow              4.000       0.596      3.404
+2   6         [all_fanin -flat -startpoints_only -only_cells [get_pins -of_objects [get_cells -quiet -hierarchical -filter {NAME =~ *u_msg_fifo/u_r2w/s1_reg* && IS_PRIMITIVE}] -filter {REF_PIN_NAME == D}]]
+                                              [get_cells -quiet -hierarchical -filter {NAME =~ *u_msg_fifo/u_r2w/s1_reg* && IS_PRIMITIVE}]
+                                                                              Slow              4.000       0.382      3.618
+3   9         [all_fanin -flat -startpoints_only -only_cells [get_pins -of_objects [get_cells -quiet -hierarchical -filter {NAME =~ *u_ord_fifo/u_w2r/s1_reg* && IS_PRIMITIVE}] -filter {REF_PIN_NAME == D}]]
+                                              [get_cells -quiet -hierarchical -filter {NAME =~ *u_ord_fifo/u_w2r/s1_reg* && IS_PRIMITIVE}]
+                                                                              Slow              4.000       0.529      3.471
+4   11        [all_fanin -flat -startpoints_only -only_cells [get_pins -of_objects [get_cells -quiet -hierarchical -filter {NAME =~ *u_ord_fifo/u_r2w/s1_reg* && IS_PRIMITIVE}] -filter {REF_PIN_NAME == D}]]
+                                              [get_cells -quiet -hierarchical -filter {NAME =~ *u_ord_fifo/u_r2w/s1_reg* && IS_PRIMITIVE}]
+                                                                              Slow              4.000       0.693      3.307
+5   14        [all_fanin -flat -startpoints_only -only_cells [get_pins -of_objects [get_cells -quiet -hierarchical -filter {NAME =~ *u_rel_fifo/u_w2r/s1_reg* && IS_PRIMITIVE}] -filter {REF_PIN_NAME == D}]]
+                                              [get_cells -quiet -hierarchical -filter {NAME =~ *u_rel_fifo/u_w2r/s1_reg* && IS_PRIMITIVE}]
+                                                                              Slow              4.000       0.430      3.570
+6   16        [all_fanin -flat -startpoints_only -only_cells [get_pins -of_objects [get_cells -quiet -hierarchical -filter {NAME =~ *u_rel_fifo/u_r2w/s1_reg* && IS_PRIMITIVE}] -filter {REF_PIN_NAME == D}]]
+                                              [get_cells -quiet -hierarchical -filter {NAME =~ *u_rel_fifo/u_r2w/s1_reg* && IS_PRIMITIVE}]
+                                                                              Slow              4.000       0.403      3.597
+
+
+2. Bus Skew Report Per Constraint
+---------------------------------
+
+Id: 1
+set_bus_skew -from [all_fanin -flat -startpoints_only -only_cells [get_pins -of_objects [get_cells -quiet -hierarchical -filter {NAME =~ *u_msg_fifo/u_w2r/s1_reg* && IS_PRIMITIVE}] -filter {REF_PIN_NAME == D}]] -to [get_cells -quiet -hierarchical -filter {NAME =~ *u_msg_fifo/u_w2r/s1_reg* && IS_PRIMITIVE}] 4.000
+Requirement: 4.000ns
+Endpoints: 6
+
+From Clock            To Clock              Endpoint Pin                    Reference Pin                   Corner  Actual(ns)  Slack(ns)
+--------------------  --------------------  ------------------------------  ------------------------------  ------  ----------  ---------
+clk                   clk_core              g_mq.u_msg_fifo/u_w2r/s1_reg[1]/D
+                                                                            g_mq.u_msg_fifo/u_w2r/s1_reg[4]/D
+                                                                                                            Slow         0.596      3.404
+
+
+Slack (MET) :             3.404ns  (requirement - actual skew)
+  Endpoint Source:        g_mq.u_msg_fifo/wgray_reg[1]/C
+                            (rising edge-triggered cell FDRE clocked by clk)
+  Endpoint Destination:   g_mq.u_msg_fifo/u_w2r/s1_reg[1]/D
+                            (rising edge-triggered cell FDRE clocked by clk_core)
+  Reference Source:       g_mq.u_msg_fifo/wgray_reg[4]/C
+                            (rising edge-triggered cell FDRE clocked by clk)
+  Reference Destination:  g_mq.u_msg_fifo/u_w2r/s1_reg[4]/D
+                            (rising edge-triggered cell FDRE clocked by clk_core)
+  Path Type:              Bus Skew (Max at Slow Process Corner)
+  Requirement:            4.000ns
+  Endpoint Relative Delay:    0.868ns
+  Reference Relative Delay:   0.272ns
+  Relative CRPR:              0.000ns
+  Actual Bus Skew:            0.596ns  (Endpoint Relative Delay - Reference Relative Delay - Relative CRPR)
+
+Endpoint path:
+    Location             Delay type                Incr(ns)  Path(ns)    Netlist Resource(s)
+  -------------------------------------------------------------------    -------------------
+                         (clock clk rise edge)        0.000     0.000 r  <hidden>
+                                                      0.000     0.000 r  clk
+                         net (fo=5764, unset)         0.537     0.537    g_mq.u_msg_fifo/clk
+    SLICE_X57Y12         FDRE                                         r  g_mq.u_msg_fifo/wgray_reg[1]/C
+  -------------------------------------------------------------------    -------------------
+    SLICE_X57Y12         FDRE (Prop_fdre_C_Q)         0.223     0.760 r  g_mq.u_msg_fifo/wgray_reg[1]/Q
+                         net (fo=1, routed)           0.608     1.368    g_mq.u_msg_fifo/u_w2r/in0[1]
+    SLICE_X55Y11         FDRE                                         r  g_mq.u_msg_fifo/u_w2r/s1_reg[1]/D
+  -------------------------------------------------------------------    -------------------
+
+                         (clock clk_core rise edge)
+                                                      0.000     0.000 r  <hidden>
+                                                      0.000     0.000 r  clk_core
+                         net (fo=11773, unset)        0.510     0.510    g_mq.u_msg_fifo/u_w2r/clk_core
+    SLICE_X55Y11         FDRE                                         r  g_mq.u_msg_fifo/u_w2r/s1_reg[1]/C
+                         clock pessimism              0.000     0.510    <hidden>
+    SLICE_X55Y11         FDRE (Setup_fdre_C_D)       -0.010     0.500    g_mq.u_msg_fifo/u_w2r/s1_reg[1]
+  -------------------------------------------------------------------
+                         data arrival                           1.368    <hidden>
+                         clock arrival                          0.500    <hidden>
+  -------------------------------------------------------------------
+                         relative delay                         0.868    <hidden>
+
+Reference path:
+    Location             Delay type                Incr(ns)  Path(ns)    Netlist Resource(s)
+  -------------------------------------------------------------------    -------------------
+                         (clock clk rise edge)        0.000     0.000 r  <hidden>
+                                                      0.000     0.000 r  clk
+                         net (fo=5764, unset)         0.510     0.510    g_mq.u_msg_fifo/clk
+    SLICE_X52Y12         FDRE                                         r  g_mq.u_msg_fifo/wgray_reg[4]/C
+  -------------------------------------------------------------------    -------------------
+    SLICE_X52Y12         FDRE (Prop_fdre_C_Q)         0.178     0.688 r  g_mq.u_msg_fifo/wgray_reg[4]/Q
+                         net (fo=1, routed)           0.238     0.926    g_mq.u_msg_fifo/u_w2r/in0[4]
+    SLICE_X52Y11         FDRE                                         r  g_mq.u_msg_fifo/u_w2r/s1_reg[4]/D
+  -------------------------------------------------------------------    -------------------
+
+                         (clock clk_core rise edge)
+                                                      0.000     0.000 r  <hidden>
+                                                      0.000     0.000 r  clk_core
+                         net (fo=11773, unset)        0.537     0.537    g_mq.u_msg_fifo/u_w2r/clk_core
+    SLICE_X52Y11         FDRE                                         r  g_mq.u_msg_fifo/u_w2r/s1_reg[4]/C
+                         clock pessimism              0.000     0.537    <hidden>
+    SLICE_X52Y11         FDRE (Hold_fdre_C_D)         0.117     0.654    g_mq.u_msg_fifo/u_w2r/s1_reg[4]
+  -------------------------------------------------------------------
+                         data arrival                           0.926    <hidden>
+                         clock arrival                          0.654    <hidden>
+  -------------------------------------------------------------------
+                         relative delay                         0.272    <hidden>
+
+
+
+Id: 2
+set_bus_skew -from [all_fanin -flat -startpoints_only -only_cells [get_pins -of_objects [get_cells -quiet -hierarchical -filter {NAME =~ *u_msg_fifo/u_r2w/s1_reg* && IS_PRIMITIVE}] -filter {REF_PIN_NAME == D}]] -to [get_cells -quiet -hierarchical -filter {NAME =~ *u_msg_fifo/u_r2w/s1_reg* && IS_PRIMITIVE}] 4.000
+Requirement: 4.000ns
+Endpoints: 6
+
+From Clock            To Clock              Endpoint Pin                    Reference Pin                   Corner  Actual(ns)  Slack(ns)
+--------------------  --------------------  ------------------------------  ------------------------------  ------  ----------  ---------
+clk_core              clk                   g_mq.u_msg_fifo/u_r2w/s1_reg[4]/D
+                                                                            g_mq.u_msg_fifo/u_r2w/s1_reg[0]/D
+                                                                                                            Slow         0.382      3.618
+
+
+Slack (MET) :             3.618ns  (requirement - actual skew)
+  Endpoint Source:        g_mq.u_msg_fifo/rgray_r_reg[4]/C
+                            (rising edge-triggered cell FDRE clocked by clk_core)
+  Endpoint Destination:   g_mq.u_msg_fifo/u_r2w/s1_reg[4]/D
+                            (rising edge-triggered cell FDRE clocked by clk)
+  Reference Source:       g_mq.u_msg_fifo/rgray_r_reg[0]/C
+                            (rising edge-triggered cell FDRE clocked by clk_core)
+  Reference Destination:  g_mq.u_msg_fifo/u_r2w/s1_reg[0]/D
+                            (rising edge-triggered cell FDRE clocked by clk)
+  Path Type:              Bus Skew (Max at Slow Process Corner)
+  Requirement:            4.000ns
+  Endpoint Relative Delay:    0.673ns
+  Reference Relative Delay:   0.290ns
+  Relative CRPR:              0.000ns
+  Actual Bus Skew:            0.382ns  (Endpoint Relative Delay - Reference Relative Delay - Relative CRPR)
+
+Endpoint path:
+    Location             Delay type                Incr(ns)  Path(ns)    Netlist Resource(s)
+  -------------------------------------------------------------------    -------------------
+                         (clock clk_core rise edge)
+                                                      0.000     0.000 r  <hidden>
+                                                      0.000     0.000 r  clk_core
+                         net (fo=11773, unset)        0.537     0.537    g_mq.u_msg_fifo/clk_core
+    SLICE_X52Y13         FDRE                                         r  g_mq.u_msg_fifo/rgray_r_reg[4]/C
+  -------------------------------------------------------------------    -------------------
+    SLICE_X52Y13         FDRE (Prop_fdre_C_Q)         0.223     0.760 r  g_mq.u_msg_fifo/rgray_r_reg[4]/Q
+                         net (fo=1, routed)           0.414     1.174    g_mq.u_msg_fifo/u_r2w/in0[4]
+    SLICE_X55Y12         FDRE                                         r  g_mq.u_msg_fifo/u_r2w/s1_reg[4]/D
+  -------------------------------------------------------------------    -------------------
+
+                         (clock clk rise edge)        0.000     0.000 r  <hidden>
+                                                      0.000     0.000 r  clk
+                         net (fo=5764, unset)         0.510     0.510    g_mq.u_msg_fifo/u_r2w/clk
+    SLICE_X55Y12         FDRE                                         r  g_mq.u_msg_fifo/u_r2w/s1_reg[4]/C
+                         clock pessimism              0.000     0.510    <hidden>
+    SLICE_X55Y12         FDRE (Setup_fdre_C_D)       -0.009     0.501    g_mq.u_msg_fifo/u_r2w/s1_reg[4]
+  -------------------------------------------------------------------
+                         data arrival                           1.174    <hidden>
+                         clock arrival                          0.501    <hidden>
+  -------------------------------------------------------------------
+                         relative delay                         0.673    <hidden>
+
+Reference path:
+    Location             Delay type                Incr(ns)  Path(ns)    Netlist Resource(s)
+  -------------------------------------------------------------------    -------------------
+                         (clock clk_core rise edge)
+                                                      0.000     0.000 r  <hidden>
+                                                      0.000     0.000 r  clk_core
+                         net (fo=11773, unset)        0.510     0.510    g_mq.u_msg_fifo/clk_core
+    SLICE_X52Y13         FDRE                                         r  g_mq.u_msg_fifo/rgray_r_reg[0]/C
+  -------------------------------------------------------------------    -------------------
+    SLICE_X52Y13         FDRE (Prop_fdre_C_Q)         0.178     0.688 r  g_mq.u_msg_fifo/rgray_r_reg[0]/Q
+                         net (fo=1, routed)           0.257     0.945    g_mq.u_msg_fifo/u_r2w/in0[0]
+    SLICE_X52Y14         FDRE                                         r  g_mq.u_msg_fifo/u_r2w/s1_reg[0]/D
+  -------------------------------------------------------------------    -------------------
+
+                         (clock clk rise edge)        0.000     0.000 r  <hidden>
+                                                      0.000     0.000 r  clk
+                         net (fo=5764, unset)         0.537     0.537    g_mq.u_msg_fifo/u_r2w/clk
+    SLICE_X52Y14         FDRE                                         r  g_mq.u_msg_fifo/u_r2w/s1_reg[0]/C
+                         clock pessimism              0.000     0.537    <hidden>
+    SLICE_X52Y14         FDRE (Hold_fdre_C_D)         0.118     0.655    g_mq.u_msg_fifo/u_r2w/s1_reg[0]
+  -------------------------------------------------------------------
+                         data arrival                           0.945    <hidden>
+                         clock arrival                          0.655    <hidden>
+  -------------------------------------------------------------------
+                         relative delay                         0.290    <hidden>
+
+
+
+Id: 3
+set_bus_skew -from [all_fanin -flat -startpoints_only -only_cells [get_pins -of_objects [get_cells -quiet -hierarchical -filter {NAME =~ *u_ord_fifo/u_w2r/s1_reg* && IS_PRIMITIVE}] -filter {REF_PIN_NAME == D}]] -to [get_cells -quiet -hierarchical -filter {NAME =~ *u_ord_fifo/u_w2r/s1_reg* && IS_PRIMITIVE}] 4.000
+Requirement: 4.000ns
+Endpoints: 8
+
+From Clock            To Clock              Endpoint Pin                    Reference Pin                   Corner  Actual(ns)  Slack(ns)
+--------------------  --------------------  ------------------------------  ------------------------------  ------  ----------  ---------
+clk_core              clk                   g_oq.u_ord_fifo/u_w2r/s1_reg[7]/D
+                                                                            g_oq.u_ord_fifo/u_w2r/s1_reg[1]/D
+                                                                                                            Slow         0.529      3.471
+
+
+Slack (MET) :             3.471ns  (requirement - actual skew)
+  Endpoint Source:        g_oq.u_ord_fifo/wbin_reg[7]/C
+                            (rising edge-triggered cell FDRE clocked by clk_core)
+  Endpoint Destination:   g_oq.u_ord_fifo/u_w2r/s1_reg[7]/D
+                            (rising edge-triggered cell FDRE clocked by clk)
+  Reference Source:       g_oq.u_ord_fifo/wgray_reg[1]/C
+                            (rising edge-triggered cell FDRE clocked by clk_core)
+  Reference Destination:  g_oq.u_ord_fifo/u_w2r/s1_reg[1]/D
+                            (rising edge-triggered cell FDRE clocked by clk)
+  Path Type:              Bus Skew (Max at Slow Process Corner)
+  Requirement:            4.000ns
+  Endpoint Relative Delay:    0.772ns
+  Reference Relative Delay:   0.243ns
+  Relative CRPR:              0.000ns
+  Actual Bus Skew:            0.529ns  (Endpoint Relative Delay - Reference Relative Delay - Relative CRPR)
+
+Endpoint path:
+    Location             Delay type                Incr(ns)  Path(ns)    Netlist Resource(s)
+  -------------------------------------------------------------------    -------------------
+                         (clock clk_core rise edge)
+                                                      0.000     0.000 r  <hidden>
+                                                      0.000     0.000 r  clk_core
+                         net (fo=11773, unset)        0.537     0.537    g_oq.u_ord_fifo/clk_core
+    SLICE_X47Y99         FDRE                                         r  g_oq.u_ord_fifo/wbin_reg[7]/C
+  -------------------------------------------------------------------    -------------------
+    SLICE_X47Y99         FDRE (Prop_fdre_C_Q)         0.223     0.760 r  g_oq.u_ord_fifo/wbin_reg[7]/Q
+                         net (fo=4, routed)           0.513     1.273    g_oq.u_ord_fifo/u_w2r/in0[7]
+    SLICE_X47Y100        FDRE                                         r  g_oq.u_ord_fifo/u_w2r/s1_reg[7]/D
+  -------------------------------------------------------------------    -------------------
+
+                         (clock clk rise edge)        0.000     0.000 r  <hidden>
+                                                      0.000     0.000 r  clk
+                         net (fo=5764, unset)         0.510     0.510    g_oq.u_ord_fifo/u_w2r/clk
+    SLICE_X47Y100        FDRE                                         r  g_oq.u_ord_fifo/u_w2r/s1_reg[7]/C
+                         clock pessimism              0.000     0.510    <hidden>
+    SLICE_X47Y100        FDRE (Setup_fdre_C_D)       -0.009     0.501    g_oq.u_ord_fifo/u_w2r/s1_reg[7]
+  -------------------------------------------------------------------
+                         data arrival                           1.273    <hidden>
+                         clock arrival                          0.501    <hidden>
+  -------------------------------------------------------------------
+                         relative delay                         0.772    <hidden>
+
+Reference path:
+    Location             Delay type                Incr(ns)  Path(ns)    Netlist Resource(s)
+  -------------------------------------------------------------------    -------------------
+                         (clock clk_core rise edge)
+                                                      0.000     0.000 r  <hidden>
+                                                      0.000     0.000 r  clk_core
+                         net (fo=11773, unset)        0.510     0.510    g_oq.u_ord_fifo/clk_core
+    SLICE_X47Y99         FDRE                                         r  g_oq.u_ord_fifo/wgray_reg[1]/C
+  -------------------------------------------------------------------    -------------------
+    SLICE_X47Y99         FDRE (Prop_fdre_C_Q)         0.178     0.688 r  g_oq.u_ord_fifo/wgray_reg[1]/Q
+                         net (fo=1, routed)           0.244     0.932    g_oq.u_ord_fifo/u_w2r/in0[1]
+    SLICE_X48Y98         FDRE                                         r  g_oq.u_ord_fifo/u_w2r/s1_reg[1]/D
+  -------------------------------------------------------------------    -------------------
+
+                         (clock clk rise edge)        0.000     0.000 r  <hidden>
+                                                      0.000     0.000 r  clk
+                         net (fo=5764, unset)         0.537     0.537    g_oq.u_ord_fifo/u_w2r/clk
+    SLICE_X48Y98         FDRE                                         r  g_oq.u_ord_fifo/u_w2r/s1_reg[1]/C
+                         clock pessimism              0.000     0.537    <hidden>
+    SLICE_X48Y98         FDRE (Hold_fdre_C_D)         0.152     0.689    g_oq.u_ord_fifo/u_w2r/s1_reg[1]
+  -------------------------------------------------------------------
+                         data arrival                           0.932    <hidden>
+                         clock arrival                          0.689    <hidden>
+  -------------------------------------------------------------------
+                         relative delay                         0.243    <hidden>
+
+
+
+Id: 4
+set_bus_skew -from [all_fanin -flat -startpoints_only -only_cells [get_pins -of_objects [get_cells -quiet -hierarchical -filter {NAME =~ *u_ord_fifo/u_r2w/s1_reg* && IS_PRIMITIVE}] -filter {REF_PIN_NAME == D}]] -to [get_cells -quiet -hierarchical -filter {NAME =~ *u_ord_fifo/u_r2w/s1_reg* && IS_PRIMITIVE}] 4.000
+Requirement: 4.000ns
+Endpoints: 8
+
+From Clock            To Clock              Endpoint Pin                    Reference Pin                   Corner  Actual(ns)  Slack(ns)
+--------------------  --------------------  ------------------------------  ------------------------------  ------  ----------  ---------
+clk                   clk_core              g_oq.u_ord_fifo/u_r2w/s1_reg[7]/D
+                                                                            g_oq.u_ord_fifo/u_r2w/s1_reg[6]/D
+                                                                                                            Slow         0.693      3.307
+
+
+Slack (MET) :             3.307ns  (requirement - actual skew)
+  Endpoint Source:        g_oq.u_ord_fifo/rbin_reg[7]/C
+                            (rising edge-triggered cell FDRE clocked by clk)
+  Endpoint Destination:   g_oq.u_ord_fifo/u_r2w/s1_reg[7]/D
+                            (rising edge-triggered cell FDRE clocked by clk_core)
+  Reference Source:       g_oq.u_ord_fifo/rgray_r_reg[6]/C
+                            (rising edge-triggered cell FDRE clocked by clk)
+  Reference Destination:  g_oq.u_ord_fifo/u_r2w/s1_reg[6]/D
+                            (rising edge-triggered cell FDRE clocked by clk_core)
+  Path Type:              Bus Skew (Max at Slow Process Corner)
+  Requirement:            4.000ns
+  Endpoint Relative Delay:    0.919ns
+  Reference Relative Delay:   0.227ns
+  Relative CRPR:              0.000ns
+  Actual Bus Skew:            0.693ns  (Endpoint Relative Delay - Reference Relative Delay - Relative CRPR)
+
+Endpoint path:
+    Location             Delay type                Incr(ns)  Path(ns)    Netlist Resource(s)
+  -------------------------------------------------------------------    -------------------
+                         (clock clk rise edge)        0.000     0.000 r  <hidden>
+                                                      0.000     0.000 r  clk
+                         net (fo=5764, unset)         0.537     0.537    g_oq.u_ord_fifo/clk
+    SLICE_X41Y96         FDRE                                         r  g_oq.u_ord_fifo/rbin_reg[7]/C
+  -------------------------------------------------------------------    -------------------
+    SLICE_X41Y96         FDRE (Prop_fdre_C_Q)         0.223     0.760 r  g_oq.u_ord_fifo/rbin_reg[7]/Q
+                         net (fo=5, routed)           0.692     1.452    g_oq.u_ord_fifo/u_r2w/in0[7]
+    SLICE_X44Y98         FDRE                                         r  g_oq.u_ord_fifo/u_r2w/s1_reg[7]/D
+  -------------------------------------------------------------------    -------------------
+
+                         (clock clk_core rise edge)
+                                                      0.000     0.000 r  <hidden>
+                                                      0.000     0.000 r  clk_core
+                         net (fo=11773, unset)        0.510     0.510    g_oq.u_ord_fifo/u_r2w/clk_core
+    SLICE_X44Y98         FDRE                                         r  g_oq.u_ord_fifo/u_r2w/s1_reg[7]/C
+                         clock pessimism              0.000     0.510    <hidden>
+    SLICE_X44Y98         FDRE (Setup_fdre_C_D)        0.023     0.533    g_oq.u_ord_fifo/u_r2w/s1_reg[7]
+  -------------------------------------------------------------------
+                         data arrival                           1.452    <hidden>
+                         clock arrival                          0.533    <hidden>
+  -------------------------------------------------------------------
+                         relative delay                         0.919    <hidden>
+
+Reference path:
+    Location             Delay type                Incr(ns)  Path(ns)    Netlist Resource(s)
+  -------------------------------------------------------------------    -------------------
+                         (clock clk rise edge)        0.000     0.000 r  <hidden>
+                                                      0.000     0.000 r  clk
+                         net (fo=5764, unset)         0.510     0.510    g_oq.u_ord_fifo/clk
+    SLICE_X41Y96         FDRE                                         r  g_oq.u_ord_fifo/rgray_r_reg[6]/C
+  -------------------------------------------------------------------    -------------------
+    SLICE_X41Y96         FDRE (Prop_fdre_C_Q)         0.178     0.688 r  g_oq.u_ord_fifo/rgray_r_reg[6]/Q
+                         net (fo=1, routed)           0.228     0.917    g_oq.u_ord_fifo/u_r2w/in0[6]
+    SLICE_X42Y96         FDRE                                         r  g_oq.u_ord_fifo/u_r2w/s1_reg[6]/D
+  -------------------------------------------------------------------    -------------------
+
+                         (clock clk_core rise edge)
+                                                      0.000     0.000 r  <hidden>
+                                                      0.000     0.000 r  clk_core
+                         net (fo=11773, unset)        0.537     0.537    g_oq.u_ord_fifo/u_r2w/clk_core
+    SLICE_X42Y96         FDRE                                         r  g_oq.u_ord_fifo/u_r2w/s1_reg[6]/C
+                         clock pessimism              0.000     0.537    <hidden>
+    SLICE_X42Y96         FDRE (Hold_fdre_C_D)         0.153     0.690    g_oq.u_ord_fifo/u_r2w/s1_reg[6]
+  -------------------------------------------------------------------
+                         data arrival                           0.917    <hidden>
+                         clock arrival                          0.690    <hidden>
+  -------------------------------------------------------------------
+                         relative delay                         0.227    <hidden>
+
+
+
+Id: 5
+set_bus_skew -from [all_fanin -flat -startpoints_only -only_cells [get_pins -of_objects [get_cells -quiet -hierarchical -filter {NAME =~ *u_rel_fifo/u_w2r/s1_reg* && IS_PRIMITIVE}] -filter {REF_PIN_NAME == D}]] -to [get_cells -quiet -hierarchical -filter {NAME =~ *u_rel_fifo/u_w2r/s1_reg* && IS_PRIMITIVE}] 4.000
+Requirement: 4.000ns
+Endpoints: 5
+
+From Clock            To Clock              Endpoint Pin                    Reference Pin                   Corner  Actual(ns)  Slack(ns)
+--------------------  --------------------  ------------------------------  ------------------------------  ------  ----------  ---------
+clk                   clk_core              g_rel.u_rel_fifo/u_w2r/s1_reg[0]/D
+                                                                            g_rel.u_rel_fifo/u_w2r/s1_reg[2]/D
+                                                                                                            Slow         0.430      3.570
+
+
+Slack (MET) :             3.570ns  (requirement - actual skew)
+  Endpoint Source:        g_rel.u_rel_fifo/wgray_reg[0]/C
+                            (rising edge-triggered cell FDRE clocked by clk)
+  Endpoint Destination:   g_rel.u_rel_fifo/u_w2r/s1_reg[0]/D
+                            (rising edge-triggered cell FDRE clocked by clk_core)
+  Reference Source:       g_rel.u_rel_fifo/wgray_reg[2]/C
+                            (rising edge-triggered cell FDRE clocked by clk)
+  Reference Destination:  g_rel.u_rel_fifo/u_w2r/s1_reg[2]/D
+                            (rising edge-triggered cell FDRE clocked by clk_core)
+  Path Type:              Bus Skew (Max at Slow Process Corner)
+  Requirement:            4.000ns
+  Endpoint Relative Delay:    0.711ns
+  Reference Relative Delay:   0.281ns
+  Relative CRPR:              0.000ns
+  Actual Bus Skew:            0.430ns  (Endpoint Relative Delay - Reference Relative Delay - Relative CRPR)
+
+Endpoint path:
+    Location             Delay type                Incr(ns)  Path(ns)    Netlist Resource(s)
+  -------------------------------------------------------------------    -------------------
+                         (clock clk rise edge)        0.000     0.000 r  <hidden>
+                                                      0.000     0.000 r  clk
+                         net (fo=5764, unset)         0.537     0.537    g_rel.u_rel_fifo/clk
+    SLICE_X10Y103        FDRE                                         r  g_rel.u_rel_fifo/wgray_reg[0]/C
+  -------------------------------------------------------------------    -------------------
+    SLICE_X10Y103        FDRE (Prop_fdre_C_Q)         0.236     0.773 r  g_rel.u_rel_fifo/wgray_reg[0]/Q
+                         net (fo=1, routed)           0.359     1.132    g_rel.u_rel_fifo/u_w2r/in0[0]
+    SLICE_X11Y103        FDRE                                         r  g_rel.u_rel_fifo/u_w2r/s1_reg[0]/D
+  -------------------------------------------------------------------    -------------------
+
+                         (clock clk_core rise edge)
+                                                      0.000     0.000 r  <hidden>
+                                                      0.000     0.000 r  clk_core
+                         net (fo=11773, unset)        0.510     0.510    g_rel.u_rel_fifo/u_w2r/clk_core
+    SLICE_X11Y103        FDRE                                         r  g_rel.u_rel_fifo/u_w2r/s1_reg[0]/C
+                         clock pessimism              0.000     0.510    <hidden>
+    SLICE_X11Y103        FDRE (Setup_fdre_C_D)       -0.089     0.421    g_rel.u_rel_fifo/u_w2r/s1_reg[0]
+  -------------------------------------------------------------------
+                         data arrival                           1.132    <hidden>
+                         clock arrival                          0.421    <hidden>
+  -------------------------------------------------------------------
+                         relative delay                         0.711    <hidden>
+
+Reference path:
+    Location             Delay type                Incr(ns)  Path(ns)    Netlist Resource(s)
+  -------------------------------------------------------------------    -------------------
+                         (clock clk rise edge)        0.000     0.000 r  <hidden>
+                                                      0.000     0.000 r  clk
+                         net (fo=5764, unset)         0.510     0.510    g_rel.u_rel_fifo/clk
+    SLICE_X10Y104        FDRE                                         r  g_rel.u_rel_fifo/wgray_reg[2]/C
+  -------------------------------------------------------------------    -------------------
+    SLICE_X10Y104        FDRE (Prop_fdre_C_Q)         0.206     0.716 r  g_rel.u_rel_fifo/wgray_reg[2]/Q
+                         net (fo=1, routed)           0.220     0.936    g_rel.u_rel_fifo/u_w2r/in0[2]
+    SLICE_X11Y103        FDRE                                         r  g_rel.u_rel_fifo/u_w2r/s1_reg[2]/D
+  -------------------------------------------------------------------    -------------------
+
+                         (clock clk_core rise edge)
+                                                      0.000     0.000 r  <hidden>
+                                                      0.000     0.000 r  clk_core
+                         net (fo=11773, unset)        0.537     0.537    g_rel.u_rel_fifo/u_w2r/clk_core
+    SLICE_X11Y103        FDRE                                         r  g_rel.u_rel_fifo/u_w2r/s1_reg[2]/C
+                         clock pessimism              0.000     0.537    <hidden>
+    SLICE_X11Y103        FDRE (Hold_fdre_C_D)         0.118     0.655    g_rel.u_rel_fifo/u_w2r/s1_reg[2]
+  -------------------------------------------------------------------
+                         data arrival                           0.936    <hidden>
+                         clock arrival                          0.655    <hidden>
+  -------------------------------------------------------------------
+                         relative delay                         0.281    <hidden>
+
+
+
+Id: 6
+set_bus_skew -from [all_fanin -flat -startpoints_only -only_cells [get_pins -of_objects [get_cells -quiet -hierarchical -filter {NAME =~ *u_rel_fifo/u_r2w/s1_reg* && IS_PRIMITIVE}] -filter {REF_PIN_NAME == D}]] -to [get_cells -quiet -hierarchical -filter {NAME =~ *u_rel_fifo/u_r2w/s1_reg* && IS_PRIMITIVE}] 4.000
+Requirement: 4.000ns
+Endpoints: 5
+
+From Clock            To Clock              Endpoint Pin                    Reference Pin                   Corner  Actual(ns)  Slack(ns)
+--------------------  --------------------  ------------------------------  ------------------------------  ------  ----------  ---------
+clk_core              clk                   g_rel.u_rel_fifo/u_r2w/s1_reg[4]/D
+                                                                            g_rel.u_rel_fifo/u_r2w/s1_reg[2]/D
+                                                                                                            Slow         0.403      3.597
+
+
+Slack (MET) :             3.597ns  (requirement - actual skew)
+  Endpoint Source:        g_rel.u_rel_fifo/rbin_reg[4]/C
+                            (rising edge-triggered cell FDRE clocked by clk_core)
+  Endpoint Destination:   g_rel.u_rel_fifo/u_r2w/s1_reg[4]/D
+                            (rising edge-triggered cell FDRE clocked by clk)
+  Reference Source:       g_rel.u_rel_fifo/rgray_r_reg[2]/C
+                            (rising edge-triggered cell FDRE clocked by clk_core)
+  Reference Destination:  g_rel.u_rel_fifo/u_r2w/s1_reg[2]/D
+                            (rising edge-triggered cell FDRE clocked by clk)
+  Path Type:              Bus Skew (Max at Slow Process Corner)
+  Requirement:            4.000ns
+  Endpoint Relative Delay:    0.657ns
+  Reference Relative Delay:   0.254ns
+  Relative CRPR:              0.000ns
+  Actual Bus Skew:            0.403ns  (Endpoint Relative Delay - Reference Relative Delay - Relative CRPR)
+
+Endpoint path:
+    Location             Delay type                Incr(ns)  Path(ns)    Netlist Resource(s)
+  -------------------------------------------------------------------    -------------------
+                         (clock clk_core rise edge)
+                                                      0.000     0.000 r  <hidden>
+                                                      0.000     0.000 r  clk_core
+                         net (fo=11773, unset)        0.537     0.537    g_rel.u_rel_fifo/clk_core
+    SLICE_X12Y104        FDRE                                         r  g_rel.u_rel_fifo/rbin_reg[4]/C
+  -------------------------------------------------------------------    -------------------
+    SLICE_X12Y104        FDRE (Prop_fdre_C_Q)         0.236     0.773 r  g_rel.u_rel_fifo/rbin_reg[4]/Q
+                         net (fo=3, routed)           0.304     1.077    g_rel.u_rel_fifo/u_r2w/in0[4]
+    SLICE_X9Y104         FDRE                                         r  g_rel.u_rel_fifo/u_r2w/s1_reg[4]/D
+  -------------------------------------------------------------------    -------------------
+
+                         (clock clk rise edge)        0.000     0.000 r  <hidden>
+                                                      0.000     0.000 r  clk
+                         net (fo=5764, unset)         0.510     0.510    g_rel.u_rel_fifo/u_r2w/clk
+    SLICE_X9Y104         FDRE                                         r  g_rel.u_rel_fifo/u_r2w/s1_reg[4]/C
+                         clock pessimism              0.000     0.510    <hidden>
+    SLICE_X9Y104         FDRE (Setup_fdre_C_D)       -0.090     0.420    g_rel.u_rel_fifo/u_r2w/s1_reg[4]
+  -------------------------------------------------------------------
+                         data arrival                           1.077    <hidden>
+                         clock arrival                          0.420    <hidden>
+  -------------------------------------------------------------------
+                         relative delay                         0.657    <hidden>
+
+Reference path:
+    Location             Delay type                Incr(ns)  Path(ns)    Netlist Resource(s)
+  -------------------------------------------------------------------    -------------------
+                         (clock clk_core rise edge)
+                                                      0.000     0.000 r  <hidden>
+                                                      0.000     0.000 r  clk_core
+                         net (fo=11773, unset)        0.510     0.510    g_rel.u_rel_fifo/clk_core
+    SLICE_X12Y104        FDRE                                         r  g_rel.u_rel_fifo/rgray_r_reg[2]/C
+  -------------------------------------------------------------------    -------------------
+    SLICE_X12Y104        FDRE (Prop_fdre_C_Q)         0.206     0.716 r  g_rel.u_rel_fifo/rgray_r_reg[2]/Q
+                         net (fo=1, routed)           0.228     0.944    g_rel.u_rel_fifo/u_r2w/in0[2]
+    SLICE_X14Y104        FDRE                                         r  g_rel.u_rel_fifo/u_r2w/s1_reg[2]/D
+  -------------------------------------------------------------------    -------------------
+
+                         (clock clk rise edge)        0.000     0.000 r  <hidden>
+                                                      0.000     0.000 r  clk
+                         net (fo=5764, unset)         0.537     0.537    g_rel.u_rel_fifo/u_r2w/clk
+    SLICE_X14Y104        FDRE                                         r  g_rel.u_rel_fifo/u_r2w/s1_reg[2]/C
+                         clock pessimism              0.000     0.537    <hidden>
+    SLICE_X14Y104        FDRE (Hold_fdre_C_D)         0.153     0.690    g_rel.u_rel_fifo/u_r2w/s1_reg[2]
+  -------------------------------------------------------------------
+                         data arrival                           0.944    <hidden>
+                         clock arrival                          0.690    <hidden>
+  -------------------------------------------------------------------
+                         relative delay                         0.254    <hidden>
+
+
+

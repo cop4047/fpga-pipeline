@@ -30,6 +30,11 @@ Otherwise it waits for the end of the packet, because the checksum that proves t
  line A, own clock --> mdp_rx_cdc --> mdp_itch_frame --> hold FIFO --+
                                                                      +--> mdp_ab_arb: the first copy of each message, in order --> mdp_itch_book
  line B, own clock --> mdp_rx_cdc --> mdp_itch_frame --> hold FIFO --+
+
+ the way back from the exchange:
+ ox_axis --> mdp_ouch_rx: OUCH 4.2 answers in --> mdp_order_track: the last 1,024 orders --> position and open shares per stock
+             UFO packets, in order, once                          |
+                                                                  +--> cancelled and refused shares --> back to the risk gate of the book
 ```
 
 | Cycle | 1 | 2 | 3 | 4 | edge after 4 |
@@ -51,9 +56,10 @@ Otherwise it waits for the end of the packet, because the checksum that proves t
 | The MAC may not be ready, a frame must not be cut | 64-beat FIFO that is bypassed while empty; a frame starts only if all of it fits |
 | A wrong sequence number must not silence the design | one that is far ahead counts only when a second packet agrees |
 | A packet is lost on one line | `AB=1`: a second line fills the hole. Messages are compared by number, the first copy wins, and a line that is ahead waits for the other one, but not for ever ([why](docs/FIXES.md)) |
+| Shares sent are not a position | the exchange's answers are read: a cancel or a refusal gives its shares back to the risk gate, a fill does not. What is lost on the way makes the gate too strict, never too loose ([why](docs/FIXES.md)) |
 | Two clocks | Gray-coded FIFOs; every crossing has a bound and is checked after routing |
 
-Risk gate: order size, price collar, shares sent per symbol, kill switch. Protocol rules and all design decisions: [docs/ITCH50.md](docs/ITCH50.md).
+Risk gate: order size, price collar, exposure per symbol (position plus open shares), kill switch. Protocol rules and all design decisions: [docs/ITCH50.md](docs/ITCH50.md).
 
 ## Results
 
@@ -127,7 +133,7 @@ Method, p99.9 and the synthetic bursts: [docs/OVERNIGHT_SUMMARY.md](docs/OVERNIG
 1. **The book is not complete on the real feed.** Its best prices are wrong after 10.9 % of the messages above, almost always because of point 2. And the order table is too small for the busiest funds: in eight
    other windows, with SPY, QQQ and the like, 11.3 % of the new orders found no place [model], and 22 of the 229 orders due left late or never [simulation].
 2. **A price window of 64 ticks per stock that does not move.** Each stock has its own base price, set before the start; what trades outside is not seen.
-3. **No session.** OUCH goes out as a bare UDP payload: no SoupBinTCP or UFO, no login, and answers from the exchange are not read. So exposure counts shares sent, not positions.
+3. **No session.** OUCH goes out as a bare UDP payload: no SoupBinTCP or UFO around it, no login. Answers are read from UFO packets, but a lost one has to be asked for by the host. Positions start at 0 with every reset, and a broken trade is only flagged.
 4. **The MAC must report damaged frames** on `s_tuser` together with the last beat, and `s_tuser` must be connected.
 5. **Overflow is counted, not prevented.** The MAC may hold the design back with `m_tready`, but the feed cannot be stopped: with 133 orders waiting the next one is lost. And queued orders have no age limit.
 6. **Sequence gaps** are repaired only with two receive lines (`AB=1`), and only if the other line brings the message in time; otherwise they are counted. A lost message about a trading halt is not noticed. A wrong sequence number less than 128 ahead is still believed until the feed has caught up ([FIXES.md](docs/FIXES.md), 5).
@@ -143,14 +149,15 @@ make itch-pipe                                # whole pipeline, one clock
 make ptp-sim                                  # clock and FIFO unit tests, then the pipeline with one and with two clocks
 make itch-sim itch-book itch-hist itch-txfifo # framer, book (one message per cycle), histogram, TX FIFO
 make itch-pipe SYM_W=2 ORD_AW=10              # another size: 4 symbols, 4,096 orders
-make -C tb_itch TOP=ab                        # two receive lines; TOP=arb and TOP=rxcdc: arbiter and crossing alone
+make itch-ab                                  # two receive lines: arbiter and crossing alone, then the pipeline
+make itch-exec                                # answers of the exchange: parser and tracker alone, then position and exposure in the pipeline
 make itch-lint                                # Verilator -Wall, both clock configurations, one and two lines
 make replay-gen replay-run                    # synthetic burst through RTL and C++: bit-exact check and percentiles
 make replay-ab                                # the same burst on two lines that both lose packets
 python3 scripts/replay_itch_pcap.py --help    # the same with a Nasdaq file or a pcap capture
 cd baseline && make itch-check itch-bench     # the C++ program alone
 
-make itch-mutation itch-book-mutation itch-hold-mutation itch-ouch-mutation itch-size-mutation itch-inv-mutation ptp-mutation     # injected faults, slow
+make itch-mutation itch-book-mutation itch-hold-mutation itch-ouch-mutation itch-size-mutation itch-inv-mutation itch-exec-mutation ptp-mutation     # injected faults, slow
 scripts/regress.sh -m                         # all of the above in parallel on a clean export of the git index
 make evidence                                 # rewrite the result tables from the raw evidence
 ```
@@ -171,10 +178,10 @@ Then `syn\run_sweep_par.bat 34-short-name` for the other clock targets. All vari
 
 ```
 rtl/        mdp_itch_top, mdp_itch_frame, mdp_itch_unit, mdp_pkt_fifo (hold FIFO), mdp_itch_book, mdp_ouch_tx, mdp_tx_fifo, mdp_fifo
-            two receive lines: mdp_rx_cdc, mdp_ab_arb
+            two receive lines: mdp_rx_cdc, mdp_ab_arb;  answers of the exchange: mdp_ouch_rx, mdp_order_track
             timestamps and clock crossing: mdp_ptp_rtc, mdp_lat_stats, mdp_lat_hist, mdp_async_fifo, mdp_sync2, mdp_rst_sync
             ITCH-lite (first version): mdp_top, mdp_hdr_parse, mdp_msg_asm, mdp_book, mdp_order_tx
-model/      itch50.py (golden model), itch_replay.py (file readers, packetiser, unlimited reference book), mdp_model.py (ITCH-lite)
+model/      itch50.py (golden model), ouch_rx.py (answers of the exchange, position), itch_replay.py (file readers, packetiser, unlimited reference book), mdp_model.py (ITCH-lite)
 tb_itch/    cocotb tests, mutation_test.py, replay/ (Verilator harnesses, one and two lines);  tb/  the same for ITCH-lite
 baseline/   C++ programs, checked bit for bit against the models
 scripts/    replay_itch_pcap.py, regress.sh, evidence.py
@@ -195,7 +202,7 @@ formal/     proofs for the FIFOs and for the forwarding in the order book (READM
 
 ## Next steps
 
-1. **The feed**: read the answers of the exchange, so that exposure counts positions and not orders sent. Ask for a retransmission of what both lines have lost.
+1. **The session**: orders in UFO packets as well, and requests for what was lost, of the feed and of the exchange's answers, by the design itself.
    And a price window that follows the market: now the main reason why the book is wrong.
 2. **Hardware**: a 10G MAC and a board with 10G transceivers, then latency measured with the on-chip clock.
 3. **Timing reserve** in the refill of the fourth-best level, which limits the two-clock build; a U50 run.

@@ -276,7 +276,7 @@ is gone or the book is wrong. After a halt that is the normal case: the auction 
 |---|---|---|
 | 0 | order size is not 0 and not above the limit | `cfg_max_qty` |
 | 1 | order price inside the collar of the stock (inclusive) | `cfg_col_lo[32*i +: 32]`, `cfg_col_hi[32*i +: 32]` |
-| 2 | shares sent for this symbol since the last clear, plus this order, not above the limit | `cfg_max_exp`, cleared by a rising edge on `risk_exp_clr[symbol]` |
+| 2 | exposure of this symbol since the last clear (below), plus this order, not above the limit | `cfg_max_exp`, cleared by a rising edge on `risk_exp_clr[symbol]` |
 | 3 | kill switch off | `risk_kill` (may change at any time) |
 
 - **A refused trigger is used up.** It does not fire later when the limit is lifted or the kill switch is released;
@@ -285,8 +285,8 @@ is gone or the book is wrong. After a halt that is the normal case: the auction 
   discarded and counted in `cnt_kill`, and so are whole frames that wait in the TX FIFO. A frame whose first beat is on `m_axis` is finished, never cut.
 - **The kill holds itself until the order FIFO and the TX FIFO are empty.** Discarding takes one cycle per order, up to 128, and one per beat in the TX FIFO, once the MAC has taken the frame that has begun. A shorter pulse still
   discards all of them, and the book refuses new triggers (reason bit 3) until then (`test_kill_pulse`).
-- Exposure is **gross shares sent**. There is no inbound path for fills, cancels or rejects, so it only goes down when the
-  host clears it, and orders discarded by the kill switch stay counted.
+- With `cfg_pos_en` = 1 exposure is **shares sent minus shares that the exchange has cancelled or refused**, so position plus open shares ([below](#answers-of-the-exchange)). With 0 it is gross shares sent.
+  Either way orders discarded by the kill switch or lost in a full queue stay counted until the host clears the exposure.
 - The collar is a fixed pair of prices per stock, not a band around the last trade.
 - With a separate core clock, `risk_kill` reaches the book through a two-flop synchroniser; the transmitter sees it one
   network clock after it is raised. Hold it until traffic has drained (at least about 20 network clocks): a pulse shorter
@@ -345,8 +345,8 @@ the host configures; such orders are refused with the size or collar reason.
 **What the host has to do.** Change `cfg_tok_prefix` after every reset (tokens must be unique per day, and the counter
 restarts at 1), supply the IPv4 checksum for total length 77, and set the character fields to values the specification allows.
 
-**What is missing for a real session.** Nasdaq carries OUCH inside SoupBinTCP or UFO; there is no login, no session header
-and no TCP here, and answers from the exchange (accepted, executed, rejected) are not read.
+**What is missing for a real session.** Nasdaq carries OUCH inside SoupBinTCP or UFO; on the way out there is no login, no session header
+and no TCP here. Answers are read from UFO packets, see below.
 
 **Order rate.** A frame takes 12 cycles, but at line rate the book can decide an order every 7.4 (add, delete, add, ...) and, with the
 microprice signal, every 5.25 (two 21-byte Deletes). Bursts wait in the 128-entry order FIFO and leave as back-to-back frames without an idle
@@ -363,6 +363,28 @@ buffer cannot take every beat of a burst. It says so on `m_tready`, and the beat
 
 Into a MAC that keeps to the wire, the same dense burst may be 197 orders long (`test_mac_at_wire_rate`), against 213 into one that buffers. Like the 213 this holds for the way in which that test cuts the
 burst into packets; others lose orders a little earlier ([AUDIT.md](AUDIT.md), finding 10).
+
+## Answers of the exchange
+
+`rtl/mdp_ouch_rx.sv` reads OUCH 4.2 outbound messages in UFO 1.0 packets from `ox_axis`, `rtl/mdp_order_track.sv` keeps the orders. Rules from Nasdaq's "O\*U\*C\*H Version 4.2", section 3, and "UFO (UDP for Orders) Version 1.0", section 2.
+
+| Message | Length | What it does |
+|---|---|---|
+| `A` Accepted | 66 | shares that were not accepted come back; order state `D` (dead): all of them |
+| `E` Executed, `G` Executed with reference price | 40, 45 | open shares go down, the position goes up. **Nothing comes back** |
+| `C` Canceled, `D` AIQ Canceled | 28, 38 | the shares named in the message ("decrement") come back |
+| `J` Rejected | 24 | all shares come back |
+| `B` Broken Trade | 32 | the message has no number of shares, so nothing changes, and `pos_err` of the stock is set |
+| `S`, `U`, `P`, `I`, `T`, `M` | | counted by their number and otherwise ignored: the design sends no cancel, replace or modify |
+
+- **In order, each message once.** A packet that starts behind `ox_next` is not used, `ox_gap` stays 1, and the host has to ask for a retransmission from `ox_next` on. Of a packet that overlaps only the new messages count. Heartbeats and the end of the session show a loss too.
+- **All of a packet or nothing.** Damaged (`ox_tuser`), cut and malformed packets count as never received.
+- **An answer belongs to an order** if its token is `cfg_tok_prefix` and eight upper-case hex digits, and the number is one of the last 1,024 orders sent. That is why the prefix has to change with every reset. Others are counted in `cnt_ox_unk`.
+- **`risk_exp_clr` starts a new epoch.** Orders remember theirs, and shares of an order from before the clear do not come off the new count.
+- **`pos_shares`, `pos_open`** are per stock and start at 0 with a reset. `pos_err` means that the position is not to be trusted: a broken trade, more shares executed or cancelled than were open, or, for all stocks, a fill of an order that is ours but not known any more. It
+  stops no order; the host has to act on it.
+- **`cfg_ox_first`** is the number of the first message to use after a reset: 1 at the start of a session.
+- Not connected: tie `ox_tvalid` and `cfg_pos_en` to 0, and the risk gate behaves as before.
 
 ## Hardware timestamps and clock crossing (step 4)
 

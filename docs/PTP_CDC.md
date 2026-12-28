@@ -119,16 +119,22 @@ Each line's MAC has its own recovered clock, so its beats cross to `clk` before 
 `syn/cdc_ab.xdc` bounds the four pointer buses (`set_max_delay -datapath_only` and `set_bus_skew`, the shorter period) and the two words (one period of `clk`). `syn/cdc_ab_check.tcl` fails the build if a crossing has no bound, if
 `clk_a` and `clk_b` have any path between them, or if `report_cdc` has a Critical or a Warning left.
 
+### Shares that come back (`u_rel_fifo`, `ASYNC_CORE` = 1)
+
+The answers of the exchange are read on `clk`, the risk gate is on `clk_core`. Each release (stock, epoch, shares) crosses in an `mdp_async_fifo` of 16 places, like a message. One comes every third cycle of `clk` at most and one is taken in every cycle of the core, so
+it never fills with a core clock above a third of the network clock; a simulation stops if it does.
+
 ### Constraints (`syn/cdc.xdc`, checked by `syn/cdc_check.tcl`)
 
 | Crossing | Constraint | Why |
 |---|---|---|
-| Gray pointers (4 buses) | `set_max_delay -datapath_only` and `set_bus_skew`, both the shorter clock period | two bits of a pointer must not arrive in the wrong order |
+| Gray pointers (6 buses) | `set_max_delay -datapath_only` and `set_bus_skew`, both the shorter clock period | two bits of a pointer must not arrive in the wrong order |
 | FIFO word, LUTRAM to the reading side | `set_max_delay -datapath_only`, two reader periods | the word is used three reader edges after its pointer can first be seen |
+| Order word, LUTRAM to the output register of its FIFO | `set_max_delay -datapath_only`, one period of `clk` | the register loads it one edge earlier |
 | `risk_kill`, `risk_exp_clr` | `set_max_delay -datapath_only`, one core period | independent single bits |
 | `rst` | false path to the `PRE` pins of `mdp_rst_sync` | asynchronous assert |
 
-Three faults were found when this was first run in Vivado, none of them visible in RTL simulation:
+Four faults were found by running this in Vivado, none of them visible in RTL simulation. The first three with the first build:
 
 1. **The pointers had no bound at all.** The old file also had `set_clock_groups -asynchronous`, which takes precedence over
    `set_max_delay`. Vivado reported the pointer path as "Asynchronous Clock Groups", with no requirement and no slack. The clock group is gone,
@@ -139,6 +145,9 @@ Three faults were found when this was first run in Vivado, none of them visible 
    FIFO is empty its output moves with the *other* clock, and a block RAM whose address violates setup on an enabled port may lose
    stored data, even on a read ([DS189](https://docs.amd.com/r/en-US/ds189-spartan-7-data-sheet/Block-RAM-and-FIFO-Switching-Characteristics)).
    The port is now enabled only when a message is accepted (`ord_rd_en`), at no cost in latency. With `MDP_CDC_SIM` the simulation checks it.
+
+4. **The order word went into flops and a block RAM without an enable** (found on 2026-12-28, run 39). The time stamps in the TX FIFO have been there since 2026-12-27, unnoticed because the two-clock build had not been repeated since; the order
+   tracker added more. What could go wrong lay in bits that nobody reads at that moment, but a flop that catches a moving word can also become metastable. The order FIFO now has an output register (`REG_OUT` = 1), which takes no cycle.
 
 `cdc_check.tcl` runs after routing. It fails if a crossing has no `-datapath_only` bound or negative slack, a bus skew is violated, the block
 RAM enable is missing, or `report_cdc` has any Critical **or Warning** left. Each waiver needs its evidence in the routed netlist:
