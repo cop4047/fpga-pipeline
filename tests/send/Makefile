@@ -1,5 +1,6 @@
 # The way of an order out of the design, and a reset while one is on its way: docs/AUDIT.md, finding 20.  Simulation only: Verilator 5, g++, python3 with pytest, git; once the network (../moonshot/fetch_mac.sh).
 #   make check      random orders, MAC, kill switch, halts and guard with one and two clocks; a reset at every beat of an order.  Open bugs are strict xfails: green while they are there, red once they are fixed
+#   make faults     19 faults planted in that path, one at a time: does the random traffic notice them?
 #   J=<number>      simulations at the same time (4)
 # The RTL is that of this tree if it has the TX FIFO, else that of commit REV from the history (a git worktree made on Windows has to be cloned for that in WSL).
 # Generated files go to build/ and out/ (ignored by git).
@@ -12,7 +13,7 @@ NAMES := mdp_fifo mdp_pkt_fifo mdp_sync2 mdp_async_fifo mdp_rst_sync mdp_ptp_rtc
 RTL  := $(NAMES:%=$(SRC)/%.sv)
 one  := 0
 two  := 1
-.PHONY: check build clean
+.PHONY: check build faults clean
 
 check: build
 	$(PY) -m pytest -q -s -rxX -p no:cacheprovider test_send.py
@@ -31,6 +32,9 @@ build/%/send: send.cpp send_top.sv $(RTL) $(MAC)/axis_baser_tx_64.v Makefile
 	verilator --cc --exe --build -j 4 -O3 --unroll-count 4 --assert --x-initial unique -Wno-fatal -Wno-lint -Wno-style -Wno-TIMESCALEMOD --top-module send_top -GASYNC_CORE=$($*) \
 	    -CFLAGS "-O2 -std=c++20 -Wall -Wextra -DTWO=$($*)" --Mdir $(@D) -o send \
 	    $(abspath $(RTL)) $(MAC)/axis_baser_tx_64.v $(MAC)/lfsr.v $(CURDIR)/send_top.sv $(CURDIR)/send.cpp > $(@D)/build.log 2>&1 || (grep -m5 -A8 -i error $(@D)/build.log; tail -5 $(@D)/build.log; false)
+
+faults: $(RTL) $(MAC)/axis_baser_tx_64.v
+	RTL_DIR=$(abspath $(SRC)) RTL_FILES="$(RTL)" MAC=$(MAC) $(PY) faults.py
 
 clean:
 	rm -rf build out

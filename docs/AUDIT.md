@@ -24,6 +24,7 @@ fixed, so that the marker gets removed.
 | 17 | Two receive lines: a loss on both is not reported before the next message | with one line the next heartbeat raises `cnt_gap`; with two, `cnt_gap` and `cnt_ab_lost` stay 0 | `make -C tests/lines check` (xfail) |
 | 18 | Two receive lines: one intact packet of line A whose number is 1 to 127 too high takes away what line B brought intact | up to 127 messages missing and the wrong packet used in their place; the design can buy an offer that both lines have said is gone. Line B alone would have lost nothing. With short pauses `cnt_gap` and `cnt_ab_lost` stay 0 | `make -C tests/lines check` (xfail) |
 | 19 | Two receive lines: a packet that the MAC of a line never ends is glued to the next one of that line, and the two pass as one good packet | needs a MAC that stops in the middle of a packet and says nothing, which the documents do not forbid. Up to 2 messages missing, others repeated or altered, and `cnt_gap` and `cnt_ab_lost` stay 0 | `make -C tests/lines check` (xfail) |
+| 20 | A reset while an order is on its way cuts its frame, and the first order after the reset is lost or glued to it | the design counts that order as sent. Not if the send side of the MAC is reset as well, which no document asks for | `make -C tests/send check` (xfail) |
 
 **1. Target part.** All post-route results are for `xc7k70tfbg676-2`. In the FBG676 package a -2 Kintex-7 transceiver reaches 6.6 Gb/s; 10GBASE-R needs 10.3125 (AMD DS182 v2.16, table 56, read in a
 [mirror copy](https://yibeiic-shop.oss-cn-hangzhou.aliyuncs.com/media/store/1/file/20250403/1743664873861207.pdf)). The same table allows 10.3125 Gb/s in the FBG484 package, in which the data sheet also
@@ -210,10 +211,41 @@ verdict of the second packet passes for both. Line B is perfect again, 100 cycle
 - It is a requirement on the MAC that is not written down rather than a fault of the logic: [ITCH50.md](ITCH50.md) asks it to flag damaged frames with `s_tlast`, not to end every frame it has begun. Whether a real MAC leaves one open
   has not been looked into. One sentence there would settle it, or a check that ends a packet as damaged when no beat has come for some cycles (not tried).
 
+**20. A reset in the middle of an order.** `rst` takes `m_tvalid` away at once, and no beat with `m_tlast` ever follows. A MAC that is not reset together with the design still waits for that end. In the test an order is on its way, the reset comes
+after 1 to 11 of its 12 beats, then two more orders are due under a new token prefix [simulation, RTL of de150da, the same as in the author's local `main` at 07cd7d4; one and two clocks give the same]:
+
+| What stands behind `m_axis` | The order that was cut | First order after the reset | Second one |
+|---|---|---|---|
+| The open-source 10GBASE-R MAC of `tests/moonshot` | ends as a broken frame on the wire | **never leaves**, 11 of 11 | leaves |
+| A sink that takes every beat and ends a frame at `m_tlast`, as a buffer in front of a MAC does | **glued to the next one**: one frame of 99 to 179 bytes | is the second half of that frame, 11 of 11 | leaves |
+| Either one, reset together with the design | cut | leaves | leaves |
+| Either one, reset before the first beat or behind the last | none, or whole | leaves | leaves |
+
+- `cnt_ord` and `lat_cnt` say 2 orders since the reset, while 1 has left whole.
+- The MAC does what it is meant to: it reports the hole (`error_underflow`) and drops everything up to the next end of a frame. The design leaves that signal to whoever wires the MAC; its ports have no input for it.
+- With the plain sink and a cut after 10 or 11 beats, a receiver that goes by the length in the IP header reads the *old* order, with its old token, stock, size and price, behind the reset. Only its last fields are wrong: after 11 beats the
+  minimum quantity, cross type and customer type. Whether an exchange would take it is not known here; the cross type is 0, which is no letter.
+- A reset is no rare event by the documents: it is the only cure for a book that has gone wrong (finding 11), and a new base price needs one. How often it meets an order is not known. An order is on its way for 12 cycles, or longer behind a MAC that
+  makes it wait, and in a burst one follows the other.
+- The TX FIFO has not brought this: in this branch, which does not have it, `mdp_ouch_tx` drives `m_axis` itself and its reset clears `m_tvalid` in the same way (read, not simulated). Neither [ITCH50.md](ITCH50.md) nor
+  [PTP_CDC.md](PTP_CDC.md) says anything about it. ITCH50.md says that nothing is ever aborted.
+- Ideas, not tried: one sentence that the send side of the MAC has to be reset together with the design, which is enough in this test; or an output stage that ends an open frame as damaged before the reset takes effect.
+
 *Smaller points*, all in [CLAIMS.md](CLAIMS.md): the limit of 213 orders (finding 10) still stands in the README; "no order leaves until it trades again" leaves out orders that are already in the queue; the sentence on the
 229 orders due leaves out 7 that nobody asked for.
 
 ## Checked without a finding
+
+- **The way of an order to the MAC, apart from finding 20**: every order that is decided leaves whole, in order and once, or is counted. `make -C tests/send check` [simulation, RTL of de150da, one receive line]:
+  - 48 random runs, half of them with two clocks (6.4 and 5.0 ns): 1.8 million messages, 306,259 orders. 227,385 left, 41,463 were discarded by the kill switch and 37,411 lost, one clock: only with a full queue; two clocks: with 120 or more of its 128 places taken as the reading side sees it.
+    `cnt_ord`, `cnt_rej`, `cnt_ovf`, `cnt_kill` and `lat_cnt` agree with that. No order from before a kill began later than one cycle behind the edge that registers it, and no offered beat was taken back or changed.
+  - Whether an order is due comes from a reference written for this test: a window, a threshold and a collar per stock, halts, and in half of the runs the guard against a crossed book. It knows one sell and one buy order per stock, so this is no test of the book.
+  - Would it notice a wrong design? 19 of 19 faults planted in the TX FIFO, its wiring, the transmitter, the limits per stock and the guard (`make -C tests/send faults`, one clock). Two more change nothing, because the situation they need cannot come up;
+    a check for it stayed silent in the 8 runs, and a looser one did not.
+  - The criteria were written down before the first run (df223b9). Corrected after it: the traffic, which at first never filled the queue, limits that were the same for all stocks, and an order that with two clocks the test itself counted as discarded
+    although it had been lost.
+  - Not covered: the microprice condition, limits that change during the traffic, a kill of less than 20 cycles with two clocks (ITCH50.md asks for 20), core clocks other than 5.0 ns, the values of the latencies, a reset in the random traffic. A second opinion from `agy` was not to be had
+    (quota).
 
 - **Two receive lines, apart from findings 16 to 19**: nothing lost, repeated or out of order. `make -C tests/lines check` compares what the book is handed with a plain set: every message that came intact on at least one
   line [simulation, RTL of de150da, one core clock, three clocks 6.399 to 6.401 ns].
@@ -222,7 +254,6 @@ verdict of the second packet passes for both. Line B is perfect again, 100 cycle
     107 periods from 2.13 to 6.37 ns, so that the crossing cuts packets. After a reset with all clocks running nothing old comes back. The criteria were written down before the first run (c40b382); most of the clock periods, the contents of the packet without an end and the trade of finding 18 came later.
   - Would it notice a wrong design? 12 of 12 faults planted in arbiter, crossing, framer, hold FIFO and top level (`make -C tests/lines faults`). At first one of them passed, because the traffic had only Adds and the book never made the
     arbiter wait. Since then every third message is a Replace.
-  - Read, but not tested here: the transmit FIFO, the windows per stock and the guard against a crossed book.
   - Not covered: two lines together with a separate core clock, lines further apart than `cfg_ab_hold`, more than 144 waiting messages, a broken line B next to a perfect line A. A second opinion from `agy` was not to be had (quota).
 
 - **What would a sceptical reviewer reject?** (backlog R4) [GAPS.md](research/GAPS.md): 13 objections, each with the experiment that answers it and the result that would end the claim. Today the work would be rejected.

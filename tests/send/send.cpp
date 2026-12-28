@@ -20,7 +20,9 @@
 namespace {
 using Bytes = std::vector<uint8_t>;
 using u64 = uint64_t;
-constexpr int N = 8, THR = 40, COLLAR = 35;                                     // the trigger buys up to level 40, the collar refuses more than level 35
+constexpr int N = 8;
+int thr(int s) { return 34 + s; }                                              // the trigger buys stock s up to this level
+int collar(int s) { return 33 - s; }                                           // and the collar refuses more than this one
 constexpr u64 NET = 6400, CORE = TWO ? 5000 : 6400;                             // ps
 
 [[noreturn]] void die(const char* f, ...) { va_list a; va_start(a, f); std::printf("DIFFERENCE "); std::vprintf(f, a); std::printf("\n"); std::exit(1); }
@@ -118,7 +120,7 @@ struct Bench {
     void ready() { for (int i = 0; i < 20000 && !d.o_ready; i++) idle(1); if (!d.o_ready) die("the design never gets ready"); idle(1100); }     // the walk over the limits: 1,024 cycles
     Bench() {
         for (int s = 0; s < N; s++) {
-            set(&d.cfg_base_px[0], s, base(s)); set(&d.cfg_buy_px[0], s, price(s, THR) + 99); set(&d.cfg_col_hi[0], s, price(s, COLLAR));
+            set(&d.cfg_base_px[0], s, base(s)); set(&d.cfg_buy_px[0], s, price(s, thr(s)) + 99); set(&d.cfg_col_hi[0], s, price(s, collar(s)));
             u64 w = 0; for (char c : name(s)) w = w << 8 | uint8_t(c);
             d.cfg_watch[2 * s] = uint32_t(w); d.cfg_watch[2 * s + 1] = uint32_t(w >> 32);
         }
@@ -192,22 +194,23 @@ int do_random(u64 seed, int packets) {
     struct Wait { int s, lvl; u64 at; };
     std::deque<Due> due;                                                         // conditions that became true, in the order of the messages
     std::deque<Wait> wait;                                                       // decided and not yet begun
-    u64 ref = 1, number = 1, last_kill = 0, busy = 0, orders = 0, frames = 0, dead = 0, lost = 0, refused = 0, held = 0, by_kill = 0, seen_tok = 0, cores = 0, halted = 0, full = 0;
+    u64 ref = 1, number = 1, last_kill = 0, busy = 0, orders = 0, frames = 0, dead = 0, lost = 0, refused = 0, held = 0, by_kill = 0, seen_tok = 0, cores = 0, halted = 0, full = 0, purged = 0;
     bool killed = false;                                                         // ever
+    bool dense = false;                                                          // for some packets: orders as fast as they can come, without pauses, so that the queue fills up
     auto message = [&]() -> Bytes {
         const int s = roll(N);
         Stock& x = st[s];
         Bytes m;
-        if (roll(60) == 0) { x.trades = roll(3) != 0; return action(s, x.trades ? 'T' : "HPQ"[roll(3)]); }
-        const int k = roll(10);
+        if (roll(dense ? 600 : 60) == 0) { x.trades = roll(3) != 0; return action(s, x.trades ? 'T' : "HPQ"[roll(3)]); }
+        const int k = roll(dense ? 7 : 10);
         if (k < 7) {                                                             // the sell order: comes, goes or moves
-            if (!x.ask.ref) { x.ask = {ref++, x.next++ % 48}; m = add(x.ask.ref, 'S', s, x.ask.lvl); }           // up to level 47: some are above the threshold, some outside the collar
+            if (!x.ask.ref) { x.ask = {ref++, x.next++ % (dense ? 26 : 48)}; m = add(x.ask.ref, 'S', s, x.ask.lvl); }           // up to level 47: some are above the threshold, some outside the collar
             else if (roll(5)) { m = gone(x.ask.ref); x.ask.ref = 0; }
-            else { const u64 o = x.ask.ref; x.ask = {ref++, x.next++ % 48}; m = moved(o, x.ask.ref, s, x.ask.lvl); }
+            else { const u64 o = x.ask.ref; x.ask = {ref++, x.next++ % (dense ? 26 : 48)}; m = moved(o, x.ask.ref, s, x.ask.lvl); }
         } else if (!x.bid.ref) { x.bid = {ref++, roll(3) ? roll(6) : roll(64)}; m = add(x.bid.ref, 'B', s, x.bid.lvl); }
         else { m = gone(x.bid.ref); x.bid.ref = 0; }
-        bool on = x.trades && x.ask.ref && x.ask.lvl <= THR;
-        halted += !x.trades && x.ask.ref && x.ask.lvl <= THR;
+        bool on = x.trades && x.ask.ref && x.ask.lvl <= thr(s);
+        halted += !x.trades && x.ask.ref && x.ask.lvl <= thr(s);
         if (on && b.d.cfg_x_guard && x.bid.ref && x.bid.lvl >= x.ask.lvl) { on = false; held++; }
         if (on && !x.was) due.push_back({s, x.ask.lvl});
         x.was = on;
@@ -220,18 +223,19 @@ int do_random(u64 seed, int packets) {
     auto core = [&] {
         cores++;
         if (b.d.o_lost) {
-            if (wait.empty()) die("an order is lost, but none was decided");
             if (TWO ? b.d.ordq < 120 : b.d.ordq < 127) die("an order is lost while only %d wait", int(b.d.ordq));
             size_t i = wait.size();                                              // the one that was decided one cycle ago: another one may have come in this cycle, but it is not in the list yet
             while (i && wait[i - 1].at != cores - 1) i--;
-            if (!i) die("an order is lost, but none was decided in the cycle before");
-            wait.erase(wait.begin() + long(i) - 1); lost++;
+            if (i) wait.erase(wait.begin() + long(i) - 1);
+            else if (TWO && purged == cores - 1) dead--;                          // two clocks: the kill came between the decision and the report of the loss.  It was never in the queue
+            else die("an order is lost, but none was decided in the cycle before");
+            lost++;
         }
         if (b.d.o_ord || b.d.o_rej) {
             if (due.empty()) die("cycle %llu: a decision without a reason", (unsigned long long)b.cycle);
             const Due x = due.front(); due.pop_front();
             const int why = b.d.o_rej ? int(b.d.o_why) : 0;
-            if ((why & 7) != (x.lvl > COLLAR ? 2 : 0)) die("stock %d level %d: reasons %d", x.s, x.lvl, why);
+            if ((why & 7) != (x.lvl > collar(x.s) ? 2 : 0)) die("stock %d level %d: reasons %d", x.s, x.lvl, why);
             if (b.d.o_rej && b.d.o_ord) die("sent and refused");
             if (b.d.o_rej && !why) die("refused without a reason");
             if (why & 8) { by_kill++; if (b.cycle > last_kill + 400 && b.cycle > busy + 400) die("cycle %llu: the kill is still in force, 400 cycles after the switch and after the last thing in its way", (unsigned long long)b.cycle); }
@@ -241,7 +245,7 @@ int do_random(u64 seed, int packets) {
     };
     auto net = [&] {
         // the kill was seen by the edge two cycles ago: what has not begun by now must never begin
-        if (hist[1]) { if (!TWO || !wait.empty()) dead += wait.size(); wait.clear(); }
+        if (hist[1] && !wait.empty()) { dead += wait.size(); purged = wait.back().at; wait.clear(); }
         const bool v = b.d.m_tvalid, r = b.d.m_tready;
         if (waiting && (!v || beat[0] != b.d.m_tdata || beat[1] != (u64(b.d.m_tkeep) << 1 | b.d.m_tlast))) die("cycle %llu: a beat that was not taken has changed", (unsigned long long)b.cycle);
         if (v && !open) {
@@ -267,7 +271,7 @@ int do_random(u64 seed, int packets) {
         hist[1] = hist[0]; hist[0] = b.d.risk_kill;
     };
     auto drive = [&] {
-        if (roll(400) == 0) { static constexpr int P[] = {0, 5, 30, 60, 83, 95, 100, 100}; pace = P[roll(8)]; }
+        if (roll(dense ? 3000 : 400) == 0) { static constexpr int P[] = {0, 5, 30, 60, 83, 95, 100, 100}; pace = P[roll(8)]; }
         if (roll(4000) == 0) { static constexpr int K[] = {0, 0, 1, 4}; kill_rate = K[roll(4)]; }
         b.d.tb_ready = roll(100) < pace;
         if (kill_left) kill_left--;
@@ -276,11 +280,12 @@ int do_random(u64 seed, int packets) {
         b.step(core, net);
     };
     for (int p = 0; p < packets; p++) {
+        if (roll(dense ? 60 : 300) == 0) { dense = !dense; if (dense) { pace = roll(3) ? 0 : 60; kill_rate = 0; } }
         std::vector<Bytes> ms;
-        for (int n = 1 + roll(roll(3) ? 6 : 40); n--;) ms.push_back(message());
+        for (int n = dense ? 30 : 1 + roll(roll(3) ? 6 : 40); n--;) ms.push_back(message());
         b.q.push_back(packet(number, ms)); number += ms.size();
         while (!b.q.empty()) drive();
-        for (int n = roll(3) ? 0 : roll(roll(8) ? 60 : 1500); n--;) drive();
+        for (int n = dense || roll(3) ? 0 : roll(roll(8) ? 60 : 1500); n--;) drive();
     }
     pace = 100;
     for (int i = 0; i < 4000; i++) { b.d.tb_ready = 1; b.d.risk_kill = 0; b.step(core, net); }

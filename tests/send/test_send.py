@@ -9,6 +9,7 @@ Fixed before the first run:
     so it swallows the first order after the reset, or glues it to the old one, while the design counts it as sent.  Refuted if order 2 leaves whole for each of the 11 places at which the frame can be
     cut, with the open-source MAC and with a plain sink.  Controls: no order on its way (0 beats), the frame just finished (12), and the MAC reset together with the design: there order 2 has to leave
   * order 3 is there to see whether only one order is lost
+What came out: 20 as suspected, at all 11 places, and only one order is lost.  Nothing else.
 test_bug_* are strict xfails, open findings of docs/AUDIT.md: green while the bug is there, red once it is fixed.
 """
 import os
