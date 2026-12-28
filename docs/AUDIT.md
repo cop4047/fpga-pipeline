@@ -32,6 +32,7 @@ fixed, so that the marker gets removed.
 | 25 | One packet of the exchange with too high a number, and `ox_gap` stays 1 although nothing is missing | no answer is lost, but from then on the signal says nothing | `make -C tests/answers check` (xfail) |
 | 26 | One late heartbeat takes `ox_gap` back although an answer is missing | the case that the rule against finding 25 is meant to exclude. Until the exchange's next packet the host sees no reason to ask, and the answer, a fill for instance, is not used. Needs packets that overtake each other | `make -C tests/receiver check` (xfail) |
 | 27 | A reset just behind a packet of the exchange: fills in it can be in no position, and no warning says so | up to 3,400 shares in the test, if the reset comes 1 to 102 cycles (0.65 us) behind a packet with 34 fills. The host has done what ITCH50.md asks. A `cfg_ox_first` that is 300 cycles old avoids it | `make -C tests/restart check` (xfail) |
+| 28 | Two clocks: the order table is also read while the message FIFO can be empty, which the documents and the check behind the waiver rule out | no wrong result is shown. In the second step of a replace only the gates in front of the address and of 64 flops hold off a word that moves with the other clock, and no check looks at them. A mistake there corrupts the table, unseen by `cdc_check.tcl` | `make -C tests/epoch open` (xfail) |
 
 **1. Target part.** All post-route results are for `xc7k70tfbg676-2`. In the FBG676 package a -2 Kintex-7 transceiver reaches 6.6 Gb/s; 10GBASE-R needs 10.3125 (AMD DS182 v2.16, table 56, read in a
 [mirror copy](https://yibeiic-shop.oss-cn-hangzhou.aliyuncs.com/media/store/1/file/20250403/1743664873861207.pdf)). The same table allows 10.3125 Gb/s in the FBG484 package, in which the data sheet also
@@ -328,10 +329,41 @@ One packet says that every order has been filled, 100 shares each; the host note
 - Until it is fixed: take the `ox_next` for `cfg_ox_first` at least 300 cycles before the reset, and `pos_shares` right before it. What was booked in between is then sent again and sets `pos_err`, which is the safe side. In the random runs every
   release had arrived 300 cycles behind its packet; that the host may do it like this follows from the rules and has not been simulated as a case of its own.
 
+**28. The read port of the order table.** While the message FIFO is empty its word moves with the other clock, and a block RAM whose address moves at the edge of an enabled port may lose data. So [PTP_CDC.md](PTP_CDC.md) says "The port is now enabled only when a message is accepted",
+`syn/cdc.xdc` says the same, and `syn/cdc_check.tcl` waives CDC-13 "because the port is disabled while the word can change". The RTL says `ord_rd_en = accept || dx_first`: a replace reads a second time, one cycle behind its message, whether there is a next one or not. The book behind its FIFO, wired as in the
+top level, 156.25 MHz and about 200 MHz [simulation, RTL of 2227c28; the line is the same in the RTL of this branch and on GitHub, since 929e860]:
+
+| 4,000 pairs of messages, every second pair begins with a replace | |
+|---|---|
+| Reads of the table | 10,000 |
+| of these with the FIFO empty | 2,000: the second read of every replace |
+| the word in front of the port moved in such a cycle, more than 1 ns behind the edge | 174 times |
+| the address at the port moved with it | 0 times |
+
+- What protects the table is the multiplexer in front of the address, which selects the replace's new reference in that cycle. In the RTL that is enough, for the table and for the reference register `k_ref`, whose 64 flops load in the same cycle (that is the waiver for CDC-15, "only when one is accepted").
+  In hardware it depends on gates that must not glitch when an input moves that is not selected. One LUT per bit is commonly held to be safe; how Vivado has built these bits is in no report of the repository, and no document was opened for this.
+- The check does not see it: `cdc_check.tcl` only asks that the enable is driven by logic. With the multiplexer taken out, the address moves 174 times in the same run (`make -C tests/epoch faults-port`), and the enable is driven by logic as before (from reading; Vivado was not run). The simulation with `MDP_CDC_SIM` looks behind the
+  multiplexer, so it would notice that, but no glitch.
+- The weight is low: a wrong reason for a waiver, not a wrong order. It matters because the waiver is the evidence for this crossing.
+- Idea, not tried: say in the three places what really holds, and let `cdc_check.tcl` check in the routed netlist that between the FIFO's memory and each address bit, and each D pin of `k_ref`, the selection sits in one LUT.
+
 *Smaller points*, all in [CLAIMS.md](CLAIMS.md): the limit of 213 orders (finding 10) still stands in the README; "no order leaves until it trades again" leaves out orders that are already in the queue; the sentence on the
 229 orders due leaves out 7 that nobody asked for.
 
 ## Checked without a finding
+
+- **The exposure gate with its epochs, and what may look at the memory of a crossing, apart from finding 28**: the gate is never too loose, and never too strict without the reason that ITCH50.md gives. `make -C tests/epoch check` and `cross` [formal, and Yosys' netlist; RTL of 2227c28, only in the author's
+  local `main` when this was written]:
+  - Proved at the size that is built (8 stocks, 13 bits of epoch, each stock in a run of its own) and at a small one (2 stocks, 2 bits), for any length of time, any order size, limit, feed, clears, releases and resets: the shares counted since the last clear, less those of these orders that came back, stay
+    within the limit in every cycle. An order carries the number of its epoch. It is refused for the exposure if and only if it did not fit two cycles earlier. A release counts from two cycles behind its arrival on, only for its own stock and epoch, and never in the last epoch.
+  - 5846ea0, the RTL in front of that commit, keeps the same promises at the ports (`make -C tests/epoch before`). That the two are equal cycle by cycle was not proved as such.
+  - Every path between two clocks of the top level with two receive lines and a core clock (four clocks, 11,798 flops): no flop without an enable, no reset, no enable and no output looks at the memory of a crossing, and a flop of another clock is only seen by a synchroniser. For the output registers inside the FIFOs only the enable is asked for here; `tests/track` proves the rest for the order queue. In 5846ea0 the
+    same rules find exactly one place, `rl_v`, which is the one that 2227c28 repairs.
+  - Would it notice a wrong design? 20 of 20 faults planted in the gate break a promise at the ports, one more edit is proved to change nothing. 11 of 11 planted in the crossings are found (`make -C tests/epoch faults`).
+  - The promises were written down before the first run (6f5ad69). Changed after it, and this matters for one of them: the rule "the enable is 0 while the FIFO is empty" **was broken** by 444 bits, those of finding 28 (`k_ref` 64, the entries read from the table 380). They now pass by a second rule, that no
+    bit of the memory gets through the gates in front of D, and are listed in every run. The promises at the ports of the gate did not change. Each stock got a run of its own because a free choice was too slow, and 5846ea0 got its own version of one statement about a register.
+  - What the proof takes for granted is in the head of `gate_props.sv`: limits that do not change while running, no more shares back than the orders had (`tests/track` proves that for the tracker), no decision in the cycle behind a reset, fewer than 2^32 - 2 clears.
+  - Not covered: Vivado's netlist, metastability, the skew between the bits of a pointer, the build with one clock in the check of the crossings, whether the trigger and the price collar in front of the gate are right (here they are free). A second opinion from `agy` was not to be had (quota).
 
 - **A reset while orders, answers and both receive lines are busy, apart from finding 27**: nothing of the old run shows up in the new one. `make -C tests/restart check` [simulation, RTL of 5846ea0, all four builds: one or two clocks, one or two receive lines]. This is the first
   audit test of two lines together with a separate core clock and with the answers of the exchange:

@@ -19,6 +19,7 @@ import re
 import subprocess
 import sys
 from collections import defaultdict
+from concurrent.futures import ProcessPoolExecutor
 from itertools import product
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -257,6 +258,17 @@ def check(m):
     return sorted(bad), dict(num), dict(gated)
 
 
+def fault(k):
+    file, old, new, what, want = F[k]
+    text = open(os.path.join(SRC, "rtl", file + ".sv"), encoding="utf-8").read()
+    assert text.count(old) == 1, (what, text.count(old))
+    copy = os.path.join(HERE, "build", f"cross_{k}", file + ".sv")
+    os.makedirs(os.path.dirname(copy), exist_ok=True)
+    open(copy, "w", encoding="utf-8").write(text.replace(old, new))
+    bad, *_ = check(netlist(f"cross_{k}", {"": SRC, file: copy}))
+    return what, any(re.search(want, " ".join(b)) for b in bad), bad
+
+
 def main():
     if sys.argv[1] == "check":
         ok = True
@@ -271,16 +283,10 @@ def main():
                 print(f"      gated: {to}, {bits} bits of {mem}")
         return 0 if ok else 1
     ok = True
-    for k, (file, old, new, what, want) in enumerate(F):
-        text = open(os.path.join(SRC, "rtl", file + ".sv"), encoding="utf-8").read()
-        assert text.count(old) == 1, (what, text.count(old))
-        copy = os.path.join(HERE, "build", f"cross_{k}", file + ".sv")
-        os.makedirs(os.path.dirname(copy), exist_ok=True)
-        open(copy, "w", encoding="utf-8").write(text.replace(old, new))
-        bad, *_ = check(netlist(f"cross_{k}", {"": SRC, file: copy}))
-        good = any(re.search(want, " ".join(b)) for b in bad)
-        ok &= good
-        print(f"{'ok  ' if good else 'FAIL'} {what}: {len(bad)} broken rules{', for instance ' + ' '.join(bad[0]) if bad else ''}", flush=True)
+    with ProcessPoolExecutor(int(os.environ.get("J", 4))) as pool:
+        for what, good, bad in pool.map(fault, range(len(F))):
+            ok &= good
+            print(f"{'ok  ' if good else 'FAIL'} {what}: {len(bad)} broken rules{', for instance ' + ' '.join(bad[0]) if bad else ''}", flush=True)
     return 0 if ok else 1
 
 

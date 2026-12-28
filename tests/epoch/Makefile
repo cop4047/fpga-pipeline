@@ -5,7 +5,8 @@
 #   make cross      every path between two clocks of the top level, in Yosys' netlist (rules: head of crossings.py), and the same for 5846ea0, where one flop has to be found
 #   make open       finding 28: the read port of the order table is enabled while the word in front of it may move (Icarus 12, pytest)
 #   make faults     faults planted in the gate and in the crossings, one at a time: are they noticed?
-#   J=<number>      solvers at the same time (4)
+#                   (three parts that do not depend on each other: faults-gate, faults-cross, faults-port, or make -j3 faults)
+#   J=<number>      solvers or netlists at the same time (4)
 # The RTL is that of this tree if it has the tracker, else that of commit REV from the history (a git worktree made on Windows has to be cloned for that in WSL).
 ROOT := $(abspath $(CURDIR)/../..)
 REV  ?= 2227c28
@@ -15,7 +16,7 @@ NAMES := mdp_fifo mdp_pkt_fifo mdp_sync2 mdp_async_fifo mdp_rst_sync mdp_ptp_rtc
          mdp_ouch_rx mdp_order_track mdp_itch_top
 FILES := $(NAMES:%=rtl/%.sv)
 J    ?= 4
-.PHONY: check before cross open faults clean
+.PHONY: check before cross open faults faults-gate faults-cross faults-port clean
 
 check: $(FILES:%=$(SRC)/%)
 	SRC=$(abspath $(SRC)) python3 -B prove.py check -j $(J)
@@ -30,9 +31,15 @@ open: $(FILES:%=$(SRC)/%)
 	iverilog -g2012 -DSYNTHESIS -DXMSG_AW=$(shell sed -n 's/.*parameter int XMSG_AW *= *\([0-9]*\).*/\1/p' $(SRC)/rtl/mdp_itch_top.sv) -o build/open.vvp -s open_tb open_tb.sv $(SRC)/rtl/mdp_itch_book.sv $(SRC)/rtl/mdp_async_fifo.sv $(SRC)/rtl/mdp_sync2.sv
 	python3 -B -m pytest -q -s -rxX -p no:cacheprovider test_open.py
 
-faults: $(FILES:%=$(SRC)/%)
+faults: faults-gate faults-cross faults-port
+
+faults-gate: $(FILES:%=$(SRC)/%)
 	SRC=$(abspath $(SRC)) python3 -B prove.py faults -j $(J)
-	SRC=$(abspath $(SRC)) python3 -B crossings.py faults
+
+faults-cross: $(FILES:%=$(SRC)/%)
+	SRC=$(abspath $(SRC)) J=$(J) python3 -B crossings.py faults
+
+faults-port: $(FILES:%=$(SRC)/%)
 	@mkdir -p build/leak
 	sed 's/= dx_first ? r_ref2\[ORD_AW-1:0\] : in_idx;/= in_idx;/' $(SRC)/rtl/mdp_itch_book.sv > build/leak/mdp_itch_book.sv
 	! cmp -s $(SRC)/rtl/mdp_itch_book.sv build/leak/mdp_itch_book.sv
