@@ -20,6 +20,8 @@ fixed, so that the marker gets removed.
 | 13 | The README's results are those of an older RTL, and `make evidence-check` does not notice | simulation figures are still right, repeated; the timing of today's RTL is unknown. Two documented commands fail | `pytest tests/claims` (xfail), `make -C baseline itch-check`, `make itch-mutation` |
 | 14 | Two results in the README have no log: the C++ times and the timing of ITCH-lite | nobody can check them; the second one belongs to no version that is named | `pytest tests/claims` (xfail) |
 | 15 | "The true best bid and ask" counts prices only | with their sizes, which the microprice uses, 57.6 % instead of 96.1 % on the eight other windows | `make -C tests/l2 real` |
+| 16 | Two receive lines (`AB` = 1): after an outage of 128 messages or more on one line, its first intact packet is not used, even if the other line has lost that one | the message is missing although it arrived; the design can then buy an offer that is gone. `cnt_ab_lost` counts it | `make -C tests/lines check` (xfail) |
+| 17 | Two receive lines: a loss on both is not reported before the next message | with one line the next heartbeat raises `cnt_gap`; with two, `cnt_gap` and `cnt_ab_lost` stay 0 | `make -C tests/lines check` (xfail) |
 
 **1. Target part.** All post-route results are for `xc7k70tfbg676-2`. In the FBG676 package a -2 Kintex-7 transceiver reaches 6.6 Gb/s; 10GBASE-R needs 10.3125 (AMD DS182 v2.16, table 56, read in a
 [mirror copy](https://yibeiic-shop.oss-cn-hangzhou.aliyuncs.com/media/store/1/file/20250403/1743664873861207.pdf)). The same table allows 10.3125 Gb/s in the FBG484 package, in which the data sheet also
@@ -154,10 +156,62 @@ the eight other windows only the prices (96.1 %). There prices *and* sizes are r
 alone. The likely reason, not tested: an order that found no place in the table is missing from a level that other orders keep alive, so the price is right and the size is not. The microprice condition weighs the sizes, so on
 these funds its inputs are wrong after 45 % of the messages. The windows of the README have that condition switched off, so no latency or order count there is affected.
 
+**16. An intact copy that is not used.** The RTL with two lines is not in this branch: it was read and tested at commit de150da of the author's local `main`, not yet on GitHub. Its top level says "The first intact copy of every
+message is used, and what one line loses the other one brings." Each line has a framer of its own, and each framer doubts by itself a packet that starts 128 or more messages ahead (the fix of finding 8). So when line A comes
+back after such an outage, its first packet only serves as a proof of the number. If line B loses just that packet, nobody brings it, although A had it intact [simulation]:
+
+| Line A misses, then line B loses the next packet | Intact messages missing | With the doubt put off to 65,536 messages (`FAR_W` = 16) |
+|---|---|---|
+| 127 messages (packets of 1) or 120 (packets of 10) | 0 | 0 |
+| 128 messages, packets of 1 | 1 | 0 |
+| 130 messages, packets of 10 | 10 | 0 |
+| 200 messages, packets of 100 | 100 | 0 |
+
+- What it can do: line A misses 130 messages, then says that the best offer is deleted, and line B loses that packet. The design buys at level 20; the exchange's best offer is at level 40. This is the small case of finding 11, which the
+  second line is there to cure. It needs the microprice condition.
+- 40 random runs, 120,000 packets, both lines losing packets in bursts of up to 60: 1,340 of 597,834 messages that came intact on at least one line did not reach the book. Without the doubt: none. The bursts were made up to
+  provoke it, so this is no estimate of how often it happens.
+- How long 128 messages take in 16 real windows: 3.7 to 4.9 us at the least, 0.1 to 3.4 ms in the median, depending on the window [model; packets rebuilt]. So an outage of a few microseconds can be enough. How often the other line loses the very
+  next packet is not known here; bursts that hit both lines at once would make it more likely.
+- Why no test had shown it: the reference in `tb_itch/test_ab.py` puts each line through the same rule before it joins them. [FIXES.md](FIXES.md), 5, does say that such a loss costs one more packet, but for one line.
+- An idea, not tried: a framer could measure the distance from the number the arbiter is waiting for, if that is higher than its own. A setting of `FAR_W` = 16 is no cure: a wrong number up to 65,535 ahead would be believed again (finding 8).
+
+**17. A loss that nothing reports.** Both lines lose the last packet before a pause, and then only heartbeats come. They carry the next number, and both framers notice (`cnt_ab_miss_a` and `cnt_ab_miss_b` go up). But `cnt_gap` and
+`cnt_ab_lost` are fed by the arbiter, which sees messages only. After 10 heartbeats on each line both are still 0; the next message brings them to 1 and 5 [simulation]. With one line the first heartbeat raises `cnt_gap`. By finding 11 that count is
+the only sign of a wrong book, so in the pause a host that watches it believes in a book that is not right. `cnt_ab_miss_a` and `cnt_ab_miss_b` are no substitute: each also counts the gaps that the other line has filled.
+
 *Smaller points*, all in [CLAIMS.md](CLAIMS.md): the limit of 213 orders (finding 10) still stands in the README; "no order leaves until it trades again" leaves out orders that are already in the queue; the sentence on the
 229 orders due leaves out 7 that nobody asked for.
 
 ## Checked without a finding
+
+- **Two receive lines, apart from findings 16 and 17**: nothing lost, repeated or out of order. `make -C tests/lines check` compares what the book is handed with a plain set: every message that came intact on at least one
+  line [simulation, RTL of de150da, one core clock, three clocks 6.399 to 6.401 ns].
+  - 40 random runs with bursts of losses, damaged packets, heartbeats, up to 200 cycles between the lines and a book that makes the arbiter wait, in the build that does not doubt numbers: 597,834 messages due, none missing.
+  - Would it notice a wrong design? 7 of 7 faults planted in arbiter, framer and top level (`make -C tests/lines faults`). At first one of them passed, because the traffic had only Adds and the book never made the arbiter wait. Since
+    then every third message is a Replace.
+  - Read, but not tested here: the crossing with clocks further apart, the transmit FIFO, the windows per stock and the guard against a crossed book.
+  - Not covered: two lines together with a separate core clock, waits longer than `cfg_ab_hold`, more than 144 waiting messages. A second opinion from `agy` was not to be had (quota).
+
+- **What would a sceptical reviewer reject?** (backlog R4) [GAPS.md](research/GAPS.md): 13 objections, each with the experiment that answers it and the result that would end the claim. Today the work would be rejected.
+  - Tried for it: what forwarding costs. Against books that wait, the order table costs 22 to 83 LUTs (below 1 % of the book) and the top of book 952 to 1,059 (6 to 7 %) [estimate: Yosys, four flows, no clock speed; `make -C tests/gaps area`].
+    Yosys is 18 to 24 % above Vivado for the forwarding book, and sees a difference of 996 to 1,025 LUTs where Vivado has measured 834.
+  - A copy without git history, as a double-blind review needs it, cannot repeat the comparison before and after `deea6a5`: the old books are read from the history. 287 files name the author (`make -C tests/gaps anon`).
+  - For the documents here: QUESTION.md and BEFORE_AFTER.md did not say that the one day of data was a shortened trading day. They do now. A second opinion from `agy` was not to be had (quota).
+
+- **What did `deea6a5` gain, and what of it is forwarding?** (backlog R3) [BEFORE_AFTER.md](research/BEFORE_AFTER.md), `make -C tests/stall check real model` [simulation]. No bug: in all runs without a loss every price, drop and order is that of the golden model.
+  - On 16 real windows, before and after: p50 4 and 4 cycles, p99 6 and 5, p99.99 7 and 5, maximum 10 and 5, nothing lost in either.
+  - Set against the new pipeline with stalls instead of forwarding, **most of this is pipelining**. No message gained anything from the forwarded result of another one there, only replaces from their own first half. Full packets of Cancels
+    overrun the old book whatever they are about, the stalling one only if all are for one order.
+  - For the documents here: the messages that the old book lost must not be put down to forwarding alone. [LATENCY_REPORT.md](LATENCY_REPORT.md) and [BREAKTHROUGH_LOG.md](BREAKTHROUGH_LOG.md) compare before and after without saying which part did it.
+  - The predictions of R2 hold in today's RTL to the cycle. Its model was off by one place for a full queue and by 3 cycles for 2 of 203,587 updates; both are corrected and held by a test or by `make model`. A second opinion from `agy` was not to be had (quota).
+
+- **Is the cost and the tail latency of stall-free forwarding a research question?** (backlog R2) Yes, but not as it stood: [QUESTION.md](research/QUESTION.md). The criteria were committed before the measurement (dbabe7f).
+  - On 16 real windows a book that waits on a conflict has a p99 of 29 instead of 25 cycles, the same median, p99.99 and maximum, and loses nothing [model; packets rebuilt]. All of it comes from the top of book. **Forwarding in the order table changes no
+    percentile up to p99.99**; it is what keeps a burst on one order from overflowing the hold FIFO.
+  - For the documents here: "forwarding shortens the tail" would be wrong for p99.99 and the maximum. No document says so today.
+  - What it costs is still unknown, and one Vivado run per design cannot tell a difference in clock speed.
+  - The model's distances were tried on the RTL with its forwarding switched off, and its forwarding book against the RTL on all 203,587 book updates of the 16 windows: not one is a cycle off. A second opinion from `agy` was not to be had (quota).
 
 - **Is the stall-free order book new?** (backlog R1) No. [RELATED.md](research/RELATED.md) lists 21 sources, opened and read in the parts cited. Forwarding instead of stalling is published for tables in FPGAs since 2015 and is in the public
   RTL of another order book. No claim to the contrary was found in the documents here, so there is nothing to correct.

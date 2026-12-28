@@ -1,0 +1,230 @@
+// Two receive lines against the promise in rtl/mdp_itch_top.sv: "The first intact copy of every message is used, and what one line loses the other one brings."
+//
+// The reference knows nothing of the design's rules for sequence numbers.  It is a set: every message that came intact on at least one line has to reach the book, once and in order.
+// Every message is an Add, or every third one a Replace, on which the book makes the arbiter wait for a cycle.  Its order reference is its own number, so what the book is handed (book_word) says which one it is.  Clocks: 6.400 ns, line A 6.399, line B 6.401.
+//
+//   lines outage <messages per packet> <packets that A loses in a row> <packets that B loses right behind them>
+//   lines silence <heartbeats>        both lines lose the last packet, then only heartbeats come
+//   lines random <seed> <packets>     both lines lose packets in bursts, some arrive damaged, with heartbeats in between and one line up to 200 cycles behind
+//   lines trade <0|1>                 the packet that only A has deletes the best offer.  1: A has been out for 130 messages before
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <random>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "Vmdp_itch_top.h"
+#include "Vmdp_itch_top___024root.h"
+#include "verilated.h"
+
+namespace {
+using Bytes = std::vector<uint8_t>;
+using u64 = uint64_t;
+constexpr char SESSION[] = "SESSION001";
+constexpr unsigned PORT = 26400, HOLD = 600;                                  // cfg_ab_hold: three times the largest distance between the lines
+constexpr uint32_t BASE = 1'000'000, TICK = 100;
+
+void put(Bytes& b, u64 v, int n) { while (n--) b.push_back(uint8_t(v >> 8 * n)); }
+void text(Bytes& b, const char* s, size_t n) { for (size_t i = 0; i < n; i++) b.push_back(uint8_t(s[i])); }
+Bytes head(char type) { Bytes b; b.push_back(uint8_t(type)); put(b, 1, 2); put(b, 0, 2); put(b, 0, 6); return b; }       // type, locate, tracking, time
+Bytes add(u64 ref, char side, uint32_t shares, const char* stock, uint32_t px) {
+    Bytes b = head('A'); put(b, ref, 8); b.push_back(uint8_t(side)); put(b, shares, 4); text(b, stock, 8); put(b, px, 4); return b;
+}
+Bytes gone(u64 ref) { Bytes b = head('D'); put(b, ref, 8); return b; }
+Bytes replace(u64 ref) { Bytes b = head('U'); put(b, ref, 8); put(b, ref | 1ull << 40, 8); put(b, 100, 4); put(b, BASE, 4); return b; }
+Bytes frame(u64 number, const std::vector<Bytes>& msgs) {                      // no message: a heartbeat
+    Bytes body;
+    for (const Bytes& m : msgs) { put(body, m.size(), 2); body.insert(body.end(), m.begin(), m.end()); }
+    Bytes f(12, 0x01);
+    put(f, 0x0800, 2);
+    f.push_back(0x45); f.push_back(0); put(f, 20 + 8 + 20 + body.size(), 2); put(f, 0, 4); f.push_back(64); f.push_back(17); put(f, 0, 2); put(f, 0x0A000001, 4); put(f, 0xE9360C6F, 4);
+    put(f, 1, 2); put(f, PORT, 2); put(f, 8 + 20 + body.size(), 2); put(f, 0, 2);
+    text(f, SESSION, 10); put(f, number, 8); put(f, msgs.size(), 2);
+    f.insert(f.end(), body.begin(), body.end());
+    return f;
+}
+
+enum Fate { OK, LOST, DAMAGED };
+struct Item { u64 at; const Bytes* f; Fate fate; };                            // start: cycle of the line's clock, or later if the line is busy
+
+struct Bench {
+    VerilatedContext ctx;
+    Vmdp_itch_top d{&ctx};
+    std::deque<Item> q[2];
+    size_t pos[2] = {0, 0};
+    u64 cyc[2] = {0, 0}, ps = 0, edge[3] = {6400, 6399 + 700, 6401 + 3100}, clks = 0;
+    std::vector<u64> used;                                                     // reference of every message handed over
+    std::vector<uint32_t> orders;                                              // price of each order sent
+    Bytes out;
+
+    void line(int s) {                                                         // behind a rising edge of the line's clock
+        bool v = false, l = false, bad = false;
+        u64 data = 0; unsigned keep = 0;
+        while (!q[s].empty() && pos[s] == 0 && q[s].front().fate == LOST) q[s].pop_front();
+        if (!q[s].empty() && (pos[s] || cyc[s] >= q[s].front().at)) {
+            const Bytes& f = *q[s].front().f;
+            const size_t n = std::min<size_t>(8, f.size() - pos[s]);
+            std::memcpy(&data, &f[pos[s]], n);
+            keep = (1u << n) - 1; v = true; pos[s] += n; l = pos[s] == f.size();
+            bad = l && q[s].front().fate == DAMAGED;
+            if (l) { q[s].pop_front(); pos[s] = 0; if (!q[s].empty()) q[s].front().at = std::max(q[s].front().at, cyc[s] + 4); }
+        }
+        cyc[s]++;
+        if (s == 0) { d.s_tdata = data; d.s_tkeep = keep; d.s_tvalid = v; d.s_tlast = l; d.s_tuser = bad; }
+        else        { d.sb_tdata = data; d.sb_tkeep = keep; d.sb_tvalid = v; d.sb_tlast = l; d.sb_tuser = bad; }
+    }
+    void step() {                                                              // to the next rising edge of any clock
+        int k = 0;
+        for (int i = 1; i < 3; i++) if (edge[i] < edge[k]) k = i;
+        ps = edge[k];
+        edge[k] += k == 0 ? 6400 : k == 1 ? 6399 : 6401;
+        d.eval();
+        if (k == 0 && !d.rst) {
+            const auto* r = d.rootp;
+            if (r->mdp_itch_top__DOT__book_in_valid && r->mdp_itch_top__DOT__book_in_ready) {
+                const auto& w = r->mdp_itch_top__DOT__book_word;               // bits 287:0 are bytes 0 to 35, the reference is bytes 11 to 18: bits 199:136
+                auto bits = [&](int lo) { return uint32_t(w[lo / 32] >> lo % 32 | (lo % 32 ? w[lo / 32 + 1] << (32 - lo % 32) : 0)); };
+                used.push_back(u64(bits(168)) << 32 | bits(136));
+            }
+            if (d.m_tvalid) {
+                for (int i = 0; i < 8; i++) if (d.m_tkeep >> i & 1) out.push_back(uint8_t(d.m_tdata >> 8 * i));
+                if (d.m_tlast) { uint32_t p = 0; for (int i = 0; i < 4; i++) p = p << 8 | out[42 + 1 + 14 + 1 + 4 + 8 + i]; orders.push_back(p); out.clear(); }   // OUCH: type, token, side, shares, stock, price
+            }
+        }
+        (k == 0 ? d.clk : k == 1 ? d.clk_a : d.clk_b) = 1; d.eval();
+        if (k) line(k - 1); else clks++;
+        (k == 0 ? d.clk : k == 1 ? d.clk_a : d.clk_b) = 0; d.eval();
+    }
+    void run(u64 n) { for (const u64 end = clks + n; clks < end;) step(); }
+    void finish() { while (!q[0].empty() || !q[1].empty()) step(); run(3 * HOLD + 1000); }
+    explicit Bench(bool sig = false) {
+        d.m_tready = 1; d.cfg_md_dport = PORT; d.cfg_en = 1; d.cfg_qty = 100; d.cfg_trading = 0xFF; d.cfg_max_qty = 1000; d.cfg_max_exp = 1'000'000;
+        d.cfg_sig_en = sig; d.cfg_sig_edge = 8; d.cfg_ab_hold = HOLD; d.cfg_ptp_inc = 0x666666666ull;
+        for (int i = 0; i < 8; i++) {
+            d.cfg_base_px[i] = BASE; d.cfg_buy_px[i] = BASE + 24 * TICK; d.cfg_col_lo[i] = 0; d.cfg_col_hi[i] = ~0u;
+            const u64 name = 0x5858585858585830ull + unsigned(i);                 // XXXXXXX0 ...
+            const u64 w = i ? name : 0x4141504C20202020ull;                       // "AAPL    "
+            d.cfg_watch[2 * i] = uint32_t(w); d.cfg_watch[2 * i + 1] = uint32_t(w >> 32);
+        }
+        u64 lo = 0; uint32_t hi = 0;
+        for (int i = 0; i < 2; i++) hi = hi << 8 | uint8_t(SESSION[i]);
+        for (int i = 2; i < 10; i++) lo = lo << 8 | uint8_t(SESSION[i]);
+        d.cfg_session[0] = uint32_t(lo); d.cfg_session[1] = uint32_t(lo >> 32); d.cfg_session[2] = hi;
+        d.rst = 0; d.eval(); d.rst = 1; run(16); d.rst = 0;
+        while (!d.o_ready) step();
+        run(100);
+        cyc[0] = cyc[1] = 0;
+    }
+};
+
+struct Feed {                                                                  // packets with their numbers
+    std::deque<Bytes> frames;
+    std::vector<std::vector<u64>> has;                                         // the messages of each
+    u64 next = 1;
+    const Bytes* data(unsigned n) {
+        std::vector<Bytes> m; std::vector<u64> h;
+        for (unsigned i = 0; i < n; i++) { m.push_back(next % 3 ? add(next, 'S', 100, "OTHER   ", BASE) : replace(next)); h.push_back(next++); }
+        frames.push_back(frame(h[0], m)); has.push_back(h);
+        return &frames.back();
+    }
+    const Bytes* heartbeat() { frames.push_back(frame(next, {})); has.push_back({}); return &frames.back(); }
+    const Bytes* own(const std::vector<Bytes>& m) { frames.push_back(frame(next, m)); next += m.size(); has.push_back({}); return &frames.back(); }
+};
+u64 length(const Bytes* f) { return (f->size() + 7) / 8 + 4; }                 // 4 cycles between two packets: preamble, checksum and gap are 24 bytes, so the wire has 3
+
+struct Verdict { size_t due, missing, wrong; u64 first; };
+Verdict judge(const Bench& b, const std::set<u64>& due) {
+    std::set<u64> got; Verdict v{due.size(), 0, 0, 0}; u64 last = 0;
+    for (u64 n : b.used) { v.wrong += n <= last || !due.count(n); last = n; got.insert(n); }
+    for (u64 n : due) if (!got.count(n)) { if (!v.missing++) v.first = n; }
+    return v;
+}
+
+int outage(unsigned size, unsigned out_a, unsigned out_b) {
+    Bench b; Feed feed; std::set<u64> due; u64 t = 0;
+    const unsigned total = 3 + out_a + out_b + 5;
+    for (unsigned i = 0; i < total; i++) {
+        const Bytes* f = feed.data(size);
+        const bool a_ok = i < 3 || i >= 3 + out_a, b_ok = i < 3 + out_a || i >= 3 + out_a + out_b;
+        b.q[0].push_back({t, f, a_ok ? OK : LOST}); b.q[1].push_back({t + 100, f, b_ok ? OK : LOST});
+        if (a_ok || b_ok) due.insert(feed.has.back().begin(), feed.has.back().end());
+        t += length(f) + 40;
+    }
+    b.finish();
+    const Verdict v = judge(b, due);
+    std::printf("RESULT outage size=%u a=%u b=%u messages_a_lost=%u due=%zu missing=%zu wrong=%zu first=%llu cnt_ab_lost=%llu cnt_far=%u cnt_ovf=%u\n", size, out_a, out_b, size * out_a, v.due, v.missing, v.wrong,
+                (unsigned long long)v.first, (unsigned long long)b.d.cnt_ab_lost, b.d.cnt_far, b.d.cnt_ovf);
+    return 0;
+}
+
+int silence(unsigned beats) {
+    Bench b; Feed feed; u64 t = 0;
+    for (int i = 0; i < 4; i++) {
+        const Bytes* f = feed.data(5);
+        b.q[0].push_back({t, f, i < 3 ? OK : LOST}); b.q[1].push_back({t + 100, f, i < 3 ? OK : LOST});
+        t += length(f) + 40;
+    }
+    for (unsigned i = 0; i < beats; i++) { const Bytes* f = feed.heartbeat(); t += 20000; b.q[0].push_back({t, f, OK}); b.q[1].push_back({t + 100, f, OK}); }
+    b.finish();
+    b.run(70000);                                                              // longer than the longest wait that cfg_ab_hold can ask for
+    std::printf("RESULT silence lines=%d heartbeats=%u used=%zu cnt_hb=%u cnt_gap=%u cnt_ab_lost=%llu miss_a=%u miss_b=%u\n", LINES, beats, b.used.size(), b.d.cnt_hb, b.d.cnt_gap,
+                (unsigned long long)b.d.cnt_ab_lost, b.d.cnt_ab_miss_a, b.d.cnt_ab_miss_b);
+    const Bytes* f = feed.data(1);                                             // control: the next message brings it to light
+    b.q[0].push_back({0, f, OK}); b.q[1].push_back({b.cyc[1] + 100, f, OK});
+    b.finish();
+    std::printf("RESULT silence_then_message lines=%d used=%zu cnt_gap=%u cnt_ab_lost=%llu\n", LINES, b.used.size(), b.d.cnt_gap, (unsigned long long)b.d.cnt_ab_lost);
+    return 0;
+}
+
+int random_lines(u64 seed, unsigned packets) {
+    std::mt19937_64 rng(seed);
+    auto below = [&](u64 n) { return rng() % n; };
+    Bench b; Feed feed; std::set<u64> due; u64 t = 0;
+    const int late = int(below(2)); const u64 lag = below(201);
+    unsigned left[2] = {0, 0}, bursts = 0, longest = 0;
+    for (unsigned i = 0; i < packets; i++) {
+        const bool hb = below(12) == 0;
+        const Bytes* f = hb ? feed.heartbeat() : feed.data(1 + unsigned(below(below(4) ? 4 : 30)));
+        for (int s = 0; s < 2; s++) if (!left[s] && below(40) == 0) { left[s] = 1 + unsigned(below(below(3) ? 4 : 60)); bursts++; longest = std::max(longest, left[s]); }
+        Fate fate[2];
+        for (int s = 0; s < 2; s++) { fate[s] = left[s] ? LOST : below(60) == 0 ? DAMAGED : OK; left[s] -= left[s] != 0; }
+        for (int s = 0; s < 2; s++) b.q[s].push_back({t + (s == late ? lag : 0), f, fate[s]});
+        if (fate[0] == OK || fate[1] == OK) due.insert(feed.has.back().begin(), feed.has.back().end());
+        t += length(f) + 30 + below(60);
+    }
+    b.finish();
+    const Verdict v = judge(b, due);
+    std::printf("RESULT random seed=%llu packets=%u late=%c lag=%llu bursts=%u longest=%u sent=%llu due=%zu missing=%zu wrong=%zu first=%llu cnt_far=%u cnt_ovf=%u cut=%u\n", (unsigned long long)seed, packets, "AB"[late],
+                (unsigned long long)lag, bursts, longest, (unsigned long long)feed.next - 1, v.due, v.missing, v.wrong, (unsigned long long)v.first, b.d.cnt_far, b.d.cnt_ovf, b.d.cnt_ab_cut_a + b.d.cnt_ab_cut_b);
+    return 0;
+}
+
+int trade(bool out) {
+    Bench b(true); Feed feed; u64 t = 0;                                       // buys only where the microprice says that the offer is about to go: finding 11's small case
+    auto send = [&](const Bytes* f, Fate a, Fate bb) { b.q[0].push_back({t, f, a}); b.q[1].push_back({t + 100, f, bb}); t += length(f) + 40; };
+    send(feed.own({add(1u << 20, 'S', 100, "AAPL    ", BASE + 20 * TICK), add((1u << 20) + 1, 'S', 100, "AAPL    ", BASE + 40 * TICK), add((1u << 20) + 2, 'B', 1, "AAPL    ", BASE + 19 * TICK)}), OK, OK);
+    for (int i = 0; i < 13; i++) send(feed.data(10), out ? LOST : OK, OK);
+    send(feed.own({gone(1u << 20)}), OK, LOST);                                // the offer at level 20 is gone: only line A says so, and it says so intact
+    send(feed.own({add((1u << 20) + 3, 'B', 5000, "AAPL    ", BASE + 19 * TICK)}), OK, OK);
+    for (int i = 0; i < 3; i++) send(feed.data(1), OK, OK);
+    b.finish();
+    std::printf("RESULT trade outage=%d orders=%zu", out, b.orders.size());
+    for (uint32_t p : b.orders) std::printf(" level=%u", (p - BASE) / TICK);
+    std::printf(" best_ask_at_the_exchange=40 cnt_ab_lost=%llu\n", (unsigned long long)b.d.cnt_ab_lost);
+    return 0;
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+    const std::string what = argc > 1 ? argv[1] : "";
+    auto n = [&](int i) { return i < argc ? std::strtoull(argv[i], nullptr, 10) : 0ull; };
+    if (what == "outage" && argc == 5) return outage(unsigned(n(2)), unsigned(n(3)), unsigned(n(4)));
+    if (what == "silence" && argc == 3) return silence(unsigned(n(2)));
+    if (what == "random" && argc == 4) return random_lines(n(2), unsigned(n(3)));
+    if (what == "trade" && argc == 3) return trade(n(2));
+    std::fprintf(stderr, "see the head of lines.cpp\n");
+    return 2;
+}

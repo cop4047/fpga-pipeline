@@ -6,6 +6,6 @@
 - [x] A5: Formal proofs for FIFOs and forwarding, with assumptions and cover points.
 - [x] A6: Trace every claim in README.md to a log or test.
 - [x] R1: docs/research/RELATED.md: related work, citing only papers opened, with links.
-- [ ] R2: docs/research/QUESTION.md: test whether the cost and tail-latency benefit of stall-free forwarding is a defensible research question.
-- [ ] R3: Reproducible simulation comparing commits before and after deea6a5 on identical real and synthetic traffic. Report p50, p99, p99.99, max, drops.
-- [ ] R4: docs/research/GAPS.md: what a sceptical FPL or FCCM reviewer would reject, and the experiment answering each.
+- [x] R2: docs/research/QUESTION.md: test whether the cost and tail-latency benefit of stall-free forwarding is a defensible research question.
+- [x] R3: Reproducible simulation comparing commits before and after deea6a5 on identical real and synthetic traffic. Report p50, p99, p99.99, max, drops.
+- [x] R4: docs/research/GAPS.md: what a sceptical FPL or FCCM reviewer would reject, and the experiment answering each.

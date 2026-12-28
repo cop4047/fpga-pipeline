@@ -7,7 +7,7 @@ an ITCH order book chooses the same for its order table and names the same reaso
 market data is different, or that the worst case counts. This repository has shown neither yet.
 
 **Not found:** a measurement of stalling against forwarding for the same order book on the same device, with tail latency, drops, area and clock. "Not found" is the result of the search in section 6, not a proof
-that there is none. Whether that gap is worth a paper is backlog item R2.
+that there is none. Whether that gap is worth a paper is backlog item R2: [QUESTION.md](QUESTION.md).
 
 Only sources that were opened for this list and read in the parts cited are used, on 2026-12-27; where in the source a figure stands is given with it. Figures are the authors' own. None was reproduced here. What could not be opened
 is in section 5 and supports nothing.
@@ -85,6 +85,7 @@ with its assumptions). A proof for an order table is not new either [O5]. There 
    traffic. No such figure for market data was found.
 3. A result that may come out against forwarding. In a pipeline of this depth one stall costs at most 3 cycles, 19.2 ns [estimate, from the distances in the header of the book]. The line is busy 0.4 to 5.4 % of the
    time in the eight real windows ([LATENCY_REPORT.md](../LATENCY_REPORT.md)). The median is not expected to move, and p99 may not either.
+   *Since tried in a model: the median stays, p99 moves by 4 cycles, and not because of the order table ([QUESTION.md](QUESTION.md)). RTL agrees ([BEFORE_AFTER.md](BEFORE_AFTER.md)).*
 4. The worst case, kept apart from the usual one. Cancels for one order arrive every 3.1 cycles at line rate, and a book that waits for each to be written takes one every 4: the queue grows for as long as the burst
    lasts [estimate]. This is where stalling must lose. How often a market does this is question 2.
 5. Area and clock of all three from the same flow, several runs each. Placement noise here is about ±0.5 ns, more than the 0.3 ns that the change seemed to cost.
