@@ -10,7 +10,7 @@ REV  ?= de150da
 SRC  := $(if $(wildcard $(ROOT)/rtl/mdp_tx_fifo.sv),$(ROOT)/rtl,build/$(REV)/rtl)
 MAC  := $(abspath ../moonshot/third_party/verilog-ethernet)
 PY   := python3 -B
-NAMES := mdp_fifo mdp_pkt_fifo mdp_sync2 mdp_async_fifo mdp_rst_sync mdp_ptp_rtc mdp_lat_stats mdp_lat_hist mdp_itch_unit mdp_itch_frame mdp_itch_book mdp_ouch_tx mdp_tx_fifo mdp_rx_cdc mdp_ab_arb mdp_itch_top
+NAMES := mdp_fifo mdp_pkt_fifo mdp_sync2 mdp_async_fifo mdp_rst_sync mdp_ptp_rtc mdp_lat_stats mdp_lat_hist mdp_itch_unit mdp_itch_frame mdp_itch_book mdp_ouch_tx mdp_tx_fifo mdp_rx_cdc mdp_ab_arb $(if $(wildcard $(ROOT)/rtl/mdp_ouch_rx.sv),mdp_ouch_rx mdp_order_track) mdp_itch_top
 RTL  := $(NAMES:%=$(SRC)/%.sv)
 one  := 0
 two  := 1
