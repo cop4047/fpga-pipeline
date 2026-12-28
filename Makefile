@@ -25,10 +25,11 @@
 #   make itch-yosys     open-source resource ESTIMATE of the ITCH design
 #   make ptp-sim        hardware clock + async FIFO unit tests, then the whole pipeline with one clock
 #                       and with two unrelated clocks (CDC-aware simulation model)          ~6 min
-#   make ptp-lint       Verilator -Wall lint, both configurations
+#   make ptp-lint       Verilator -Wall lint: one and two clocks, one and two receive lines
 #   make ptp-mutation   inject bugs into the clock, FIFO, timestamp path and CDC wiring      ~40 min
 #   make replay-gen     synthetic multi-symbol burst replay folder (real data: scripts/replay_itch_pcap.py itch)
 #   make replay-run REPLAY=<folder>   same frames through RTL (Verilator) and C++, both checked against the model, latency side by side
+#   make replay-ab REPLAY=<folder>    the same frames on two lines that both lose 1 %: the results must be those without losses
 #   make replay-test    unit tests of the replay tools (file readers, packetiser, window cut)
 #   make evidence       rewrite the result tables in README.md and the dossier from the raw reports
 #   make evidence-check  fail if those tables disagree with the reports
@@ -38,7 +39,7 @@ PART   ?= xc7k70tfbg676-2
 PERIOD ?= 6.4
 
 .PHONY: sim lint mutation sta formal yosys vivado sweep clean itch-sim itch-book itch-hist itch-size-mutation itch-pipe itch-lint itch-mutation itch-book-mutation itch-ouch-mutation itch-inv-mutation itch-hold-mutation itch-hold-states itch-seq-states itch-txfifo itch-yosys \
-        ptp-sim ptp-lint ptp-mutation replay-gen replay-run replay-test evidence evidence-check
+        ptp-sim ptp-lint ptp-mutation replay-gen replay-run replay-ab replay-test evidence evidence-check
 
 sim:
 	$(MAKE) -C tb
@@ -68,13 +69,15 @@ itch-pipe:
 	$(MAKE) -C tb_itch TOP=pipeline
 
 ITCH_RTL = rtl/mdp_fifo.sv rtl/mdp_pkt_fifo.sv rtl/mdp_sync2.sv rtl/mdp_async_fifo.sv rtl/mdp_rst_sync.sv rtl/mdp_ptp_rtc.sv rtl/mdp_lat_stats.sv rtl/mdp_lat_hist.sv \
-           rtl/mdp_itch_unit.sv rtl/mdp_itch_frame.sv rtl/mdp_itch_book.sv rtl/mdp_ouch_tx.sv rtl/mdp_tx_fifo.sv rtl/mdp_itch_top.sv
+           rtl/mdp_itch_unit.sv rtl/mdp_itch_frame.sv rtl/mdp_itch_book.sv rtl/mdp_ouch_tx.sv rtl/mdp_tx_fifo.sv rtl/mdp_rx_cdc.sv rtl/mdp_ab_arb.sv rtl/mdp_itch_top.sv
 
 itch-lint: ptp-lint
 
 ptp-lint:
 	verilator --lint-only -Wall -GASYNC_CORE=0 --top-module mdp_itch_top $(ITCH_RTL)
 	verilator --lint-only -Wall -GASYNC_CORE=1 --top-module mdp_itch_top $(ITCH_RTL)
+	verilator --lint-only -Wall -GAB=1 -GASYNC_CORE=0 --top-module mdp_itch_top $(ITCH_RTL)
+	verilator --lint-only -Wall -GAB=1 -GASYNC_CORE=1 --top-module mdp_itch_top $(ITCH_RTL)
 
 ptp-sim:
 	$(MAKE) -C tb_itch TOP=rtc SIM_BUILD=sim_build_rtc
@@ -157,6 +160,19 @@ replay-run: $(REPLAY_BUILD)/Vmdp_itch_top
 	$(REPLAY_BUILD)/Vmdp_itch_top $(REPLAY)
 	baseline/cpu_itch50 --replay $(REPLAY) --pin $(REPLAY_PIN) --passes $(REPLAY_PASSES)
 	python3 scripts/replay_itch_pcap.py report $(REPLAY)
+
+# the same folder on two lines that both lose packets: the results must be those of the feed without losses
+REPLAY_AB_BUILD ?= tb_itch/sim_build_replay_ab
+AB_LOSS ?= 10000 10000
+AB_LAG  ?= 156
+AB_WAIT ?= 2000
+$(REPLAY_AB_BUILD)/Vmdp_itch_top: $(ITCH_RTL) tb_itch/replay/replay_ab.cpp
+	verilator --cc --exe --build -j 8 -O3 --x-assign fast --x-initial fast --assert -CFLAGS "-O3 -march=native -std=c++20" -GAB=1 -GASYNC_CORE=0 --top-module mdp_itch_top \
+	    --Mdir $(REPLAY_AB_BUILD) $(ITCH_RTL) $(abspath tb_itch/replay/replay_ab.cpp) > /dev/null
+
+replay-ab: $(REPLAY_AB_BUILD)/Vmdp_itch_top
+	$(REPLAY_AB_BUILD)/Vmdp_itch_top $(REPLAY) $(AB_LOSS) $(AB_LAG) $(AB_WAIT)
+	$(REPLAY_AB_BUILD)/Vmdp_itch_top $(REPLAY) $(AB_LOSS) -$(AB_LAG) $(AB_WAIT) 2
 
 replay-test:
 	python3 -m pytest -q model/test_itch_replay.py

@@ -4,6 +4,16 @@
 //   s_axis -> mdp_itch_frame -> hold FIFO -> mdp_itch_book -> order FIFO -> mdp_ouch_tx -> TX FIFO -> m_axis
 //   |_______ network clock `clk` _______|  |__ core clock __|  |____________ network clock `clk` ___________|
 //
+// AB = 1  two lines that carry the same packets, each on the clock of its own MAC, in front of the same book:
+//
+//   s_axis  (clk_a) -> mdp_rx_cdc -> mdp_itch_frame -> hold FIFO -\
+//                                                                 mdp_ab_arb -> mdp_itch_book -> ...
+//   sb_axis (clk_b) -> mdp_rx_cdc -> mdp_itch_frame -> hold FIFO -/
+//
+//   The first intact copy of every message is used, and what one line loses the other one brings.  Everything behind mdp_rx_cdc runs on `clk`.
+//   A message is stamped behind that crossing, so the latency the hardware reports leaves the crossing out.
+//   All clocks have to run while `rst` is high, for at least three periods of the slowest one.
+//
 // ASYNC_CORE = 0  everything runs on `clk`; both FIFOs are synchronous and bypassed when
 //                 empty, so an idle pipeline adds no queueing delay (the v3 behaviour;
 //                 `clk_core` is ignored).  An idle transmitter starts the constant header in the cycle
@@ -43,12 +53,13 @@ module mdp_itch_top #(
     parameter int ORDQ_AW    = 7,        // 128 waiting orders; what that is enough for: see the order FIFO below
     parameter int TXQ_AW     = 6,        // 64 beats of order frames that the MAC has not taken: five frames
     parameter int ASYNC_CORE = 0,
+    parameter int AB         = 0,        // 1: two receive lines, see above
     parameter int FAR_W      = 7,        // a packet 2^FAR_W or more messages ahead is not used before the next one confirms it: see mdp_itch_frame
     parameter int TS_W       = 40       // timestamp = rtc[63 -: TS_W]: 32 bits of ns + 8 fractional bits
 ) (
     input  logic        clk,            // network clock (156.25 MHz for 10G)
     input  logic        clk_core,       // core clock (used only when ASYNC_CORE = 1)
-    input  logic        rst,            // active high; asynchronous when ASYNC_CORE = 1
+    input  logic        rst,            // active high; asynchronous when ASYNC_CORE = 1 or AB = 1
     // configuration (static while running)
     input  logic [15:0] cfg_md_dport,
     input  logic [79:0] cfg_session,
@@ -100,6 +111,17 @@ module mdp_itch_top #(
     input  logic        s_tvalid,
     input  logic        s_tlast,
     input  logic        s_tuser,        // read with s_tlast: 1 = the MAC found the frame damaged (wrong checksum, line error)
+    // AB = 1 only: s_* is line A and belongs to clk_a, sb_* is line B and belongs to clk_b.  With AB = 0 nothing looks at these inputs
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  logic        clk_a,
+    input  logic        clk_b,
+    input  logic [63:0] sb_tdata,
+    input  logic [7:0]  sb_tkeep,
+    input  logic        sb_tvalid,
+    input  logic        sb_tlast,
+    input  logic        sb_tuser,
+    input  logic [15:0] cfg_ab_hold,    // so many cycles of `clk` a line that is ahead waits for the other one: more than one line can lag behind
+    /* verilator lint_on UNUSEDSIGNAL */
     // orders out (AXI-Stream).  m_tready has to be connected: left open it is 0 after synthesis, and no order ever leaves
     output logic [63:0] m_tdata,
     output logic [7:0]  m_tkeep,
@@ -149,15 +171,27 @@ module mdp_itch_top #(
     output logic [31:0] cnt_ovf,
     output logic [31:0] cnt_rej,         // orders refused by the risk gate in the book
     output logic [31:0] cnt_kill,        // orders already queued, here or as a frame in the TX FIFO, when the kill switch discarded them
+    // AB = 1 only, else 0.  The counters above add up both lines, but cnt_msg counts messages used, cnt_dup every copy that was not, and cnt_gap
+    // the gaps that neither line could fill
+    output logic [31:0] cnt_ab_use_a,    // messages used from line A, because its copy was first
+    output logic [31:0] cnt_ab_use_b,
+    output logic [31:0] cnt_ab_miss_a,   // times line A was found to have lost something (the other one may have had it)
+    output logic [31:0] cnt_ab_miss_b,
+    output logic [63:0] cnt_ab_lost,     // messages that came on neither line, or too late
+    output logic [31:0] cnt_ab_cut_a,    // frames of line A that did not fit through its crossing (clk_a domain): clk_a is too fast
+    output logic [31:0] cnt_ab_cut_b,    // (clk_b domain)
     output logic        o_ready,         // RAM init sweep done; safe to send traffic
-    output logic [MSGQ_AW:0] dbg_msgq_count,
+    output logic [MSGQ_AW:0] dbg_msgq_count,        // AB = 1: of the fuller line
     output logic [ORDQ_AW:0] dbg_ordq_count,
     output logic [TXQ_AW:0]  dbg_txq_count      // beats that wait for the MAC
 );
     // ---- clocks and resets ------------------------------------------------------
     wire  clk_c = (ASYNC_CORE != 0) ? clk_core : clk;       // clock of the book / core domain
     logic rst_n, rst_c;                              // reset of the network / core domain
-    if (ASYNC_CORE != 0) begin : g_rst
+    if (ASYNC_CORE == 0 && AB != 0) begin : g_rst
+        mdp_rst_sync u_rn (.clk(clk),      .arst(rst), .rst_o(rst_n));
+        assign rst_c = rst_n;
+    end else if (ASYNC_CORE != 0) begin : g_rst
         mdp_rst_sync u_rn (.clk(clk),      .arst(rst), .rst_o(rst_n));
         mdp_rst_sync u_rc (.clk(clk_core), .arst(rst), .rst_o(rst_c));
     end else begin : g_rst
@@ -192,19 +226,25 @@ module mdp_itch_top #(
     );
     wire [TS_W-1:0] ts_now = ptp_time[63 -: TS_W];
 
+    // ---- receive side: line A as the framer sees it -------------------------------
+    logic [63:0]  a_tdata;
+    logic [7:0]   a_tkeep;
+    logic         a_tvalid, a_tlast, a_tuser;
+
     // ---- framing (network domain) ---------------------------------------------------
     logic         f_valid, f_commit, f_abort, ev_good, ev_bad, ev_hb, ev_eos, ev_gap, ev_far, ev_trunc;
     logic [15:0]  f_len, ev_msg, ev_dup;
     logic [TS_W-1:0] f_ts;
     /* verilator lint_off UNUSEDSIGNAL */
     logic [319:0] f_data;          // only bytes 0..35 are used by the book
+    logic [63:0]  f_num;           // AB = 1 only
     /* verilator lint_on UNUSEDSIGNAL */
 
     mdp_itch_frame #(.TS_W(TS_W), .FAR_W(FAR_W)) u_frame (
         .clk(clk), .rst(rst_n), .cfg_dport(cfg_md_dport), .cfg_session(cfg_session),
-        .s_tdata(s_tdata), .s_tkeep(s_tkeep), .s_tvalid(s_tvalid), .s_tlast(s_tlast), .s_tuser(s_tuser),
+        .s_tdata(a_tdata), .s_tkeep(a_tkeep), .s_tvalid(a_tvalid), .s_tlast(a_tlast), .s_tuser(a_tuser),
         .ts_now(ts_now),
-        .m_valid(f_valid), .m_len(f_len), .m_ts(f_ts), .m_data(f_data), .m_commit(f_commit), .m_abort(f_abort),
+        .m_valid(f_valid), .m_len(f_len), .m_ts(f_ts), .m_data(f_data), .m_num(f_num), .m_commit(f_commit), .m_abort(f_abort),
         .ev_good(ev_good), .ev_bad(ev_bad), .ev_hb(ev_hb), .ev_eos(ev_eos),
         .ev_gap(ev_gap), .ev_far(ev_far), .ev_trunc(ev_trunc), .ev_msg(ev_msg), .ev_dup(ev_dup)
     );
@@ -215,19 +255,116 @@ module mdp_itch_top #(
     // Depth: a frame of 1,514 bytes has room for 103 blocks of the shortest legal length (12 + 2 bytes).  While the next frame brings a
     // message at most every 1.75 cycles the book takes one per cycle, so on one clock 128 places are never exceeded.  A jumbo frame
     // with more than 128 messages loses the rest of them, counted in cnt_ovf.
+    // AB = 1: twice as deep, because messages also wait here for the other line, and each one brings its number along.
     localparam int MW = TS_W + 304;
+    localparam int HW = (AB != 0) ? MW + 64 : MW;
+    localparam int HQ_AW = (AB != 0) ? MSGQ_AW + 1 : MSGQ_AW;
     logic              mq_ovf, hold_valid, hold_rd;
     logic [MSGQ_AW:0]  hold_count;
+    logic              ha_valid, ha_rd;              // line A's hold FIFO; without a second line that is hold_*
+    logic [HQ_AW:0]    ha_count;
+    logic [HW-1:0]     ha_word;
     logic [MW-1:0]     hold_word, f_word, book_word;
     logic              book_in_valid, book_in_ready;
     assign f_word = {f_ts, f_len, f_data[319:32]};
 
-    mdp_pkt_fifo #(.W(MW), .AW(MSGQ_AW)) u_hold (
+    mdp_pkt_fifo #(.W(HW), .AW(HQ_AW)) u_hold (
         .clk(clk), .rst(rst_n),
-        .wr_en(f_valid), .wr_data(f_word), .wr_commit(f_commit), .wr_abort(f_abort),
-        .rd_valid(hold_valid), .rd_data(hold_word), .rd_en(hold_rd),
-        .count(hold_count), .ovf(mq_ovf)
+        .wr_en(f_valid), .wr_data(HW'({f_num, f_word})), .wr_commit(f_commit), .wr_abort(f_abort),
+        .rd_valid(ha_valid), .rd_data(ha_word), .rd_en(ha_rd),
+        .count(ha_count), .ovf(mq_ovf)
     );
+
+    // ---- second line and arbiter ----------------------------------------------------
+    logic        bf_commit, bf_abort, bf_ovf, eb_good, eb_bad, eb_hb, eb_eos, eb_far, eb_trunc;      // events of line B's framer
+    logic [15:0] eb_dup;
+    logic        ab_use_a, ab_use_b, ab_jump;
+    logic [1:0]  ab_old;
+    if (AB != 0) begin : g_ab
+        logic          rst_a, rst_b, cut_a, cut_b, b_tvalid, b_tlast, b_tuser, bf_valid, hb_valid, hb_rd, pa_q, pb_q, eb_gap;
+        logic [63:0]   b_tdata, bf_num;
+        logic [7:0]    b_tkeep;
+        logic [15:0]   bf_len;
+        logic [TS_W-1:0] bf_ts;
+        logic [HQ_AW:0]  hb_count;
+        logic [HW-1:0]   hb_word;
+        /* verilator lint_off UNUSEDSIGNAL */
+        logic [319:0]  bf_data;                      // as f_data
+        /* verilator lint_on UNUSEDSIGNAL */
+        mdp_rst_sync u_ra (.clk(clk_a), .arst(rst), .rst_o(rst_a));
+        mdp_rst_sync u_rb (.clk(clk_b), .arst(rst), .rst_o(rst_b));
+        mdp_rx_cdc u_rx_a (
+            .rclk(clk_a), .rrst(rst_a), .s_tdata(s_tdata), .s_tkeep(s_tkeep), .s_tvalid(s_tvalid), .s_tlast(s_tlast), .s_tuser(s_tuser), .ovf(cut_a),
+            .clk(clk), .rst(rst_n), .m_tdata(a_tdata), .m_tkeep(a_tkeep), .m_tvalid(a_tvalid), .m_tlast(a_tlast), .m_tuser(a_tuser)
+        );
+        mdp_rx_cdc u_rx_b (
+            .rclk(clk_b), .rrst(rst_b), .s_tdata(sb_tdata), .s_tkeep(sb_tkeep), .s_tvalid(sb_tvalid), .s_tlast(sb_tlast), .s_tuser(sb_tuser), .ovf(cut_b),
+            .clk(clk), .rst(rst_n), .m_tdata(b_tdata), .m_tkeep(b_tkeep), .m_tvalid(b_tvalid), .m_tlast(b_tlast), .m_tuser(b_tuser)
+        );
+        /* verilator lint_off PINCONNECTEMPTY */
+        mdp_itch_frame #(.TS_W(TS_W), .FAR_W(FAR_W)) u_frame_b (
+            .clk(clk), .rst(rst_n), .cfg_dport(cfg_md_dport), .cfg_session(cfg_session),
+            .s_tdata(b_tdata), .s_tkeep(b_tkeep), .s_tvalid(b_tvalid), .s_tlast(b_tlast), .s_tuser(b_tuser),
+            .ts_now(ts_now),
+            .m_valid(bf_valid), .m_len(bf_len), .m_ts(bf_ts), .m_data(bf_data), .m_num(bf_num), .m_commit(bf_commit), .m_abort(bf_abort),
+            .ev_good(eb_good), .ev_bad(eb_bad), .ev_hb(eb_hb), .ev_eos(eb_eos),
+            .ev_gap(eb_gap), .ev_far(eb_far), .ev_trunc(eb_trunc), .ev_msg(), .ev_dup(eb_dup)
+        );
+        /* verilator lint_on PINCONNECTEMPTY */
+        mdp_pkt_fifo #(.W(HW), .AW(HQ_AW)) u_hold_b (
+            .clk(clk), .rst(rst_n),
+            .wr_en(bf_valid), .wr_data(HW'({bf_num, bf_ts, bf_len, bf_data[319:32]})), .wr_commit(bf_commit), .wr_abort(bf_abort),
+            .rd_valid(hb_valid), .rd_data(hb_word), .rd_en(hb_rd),
+            .count(hb_count), .ovf(bf_ovf)
+        );
+        // Room for the largest frame (103 messages) is kept free: from here on a line does not wait for the other one any longer.
+        localparam int PRESS = (1 << HQ_AW) - 112;
+        always_ff @(posedge clk) begin
+            pa_q <= ha_count >= (HQ_AW+1)'(PRESS);
+            pb_q <= hb_count >= (HQ_AW+1)'(PRESS);
+        end
+        mdp_ab_arb #(.W(MW)) u_arb (
+            .clk(clk), .rst(rst_n), .cfg_hold(cfg_ab_hold),
+            .a_valid(ha_valid), .a_num(ha_word[HW-1:MW]), .a_data(ha_word[MW-1:0]), .a_press(pa_q), .a_rd(ha_rd),
+            .b_valid(hb_valid), .b_num(hb_word[HW-1:MW]), .b_data(hb_word[MW-1:0]), .b_press(pb_q), .b_rd(hb_rd),
+            .o_valid(hold_valid), .o_data(hold_word), .o_rd(hold_rd),
+            .ev_a(ab_use_a), .ev_b(ab_use_b), .ev_old(ab_old), .ev_jump(ab_jump), .lost(cnt_ab_lost)
+        );
+        // For dbg_msgq_count: the fuller one of the two queues, one cycle late.  They can hold more than the port can say: it stops at the
+        // largest value to which the words in the message crossing (two clocks) can still be added.
+        localparam logic [HQ_AW:0] SHOW = (HQ_AW+1)'((2 << MSGQ_AW) - 1 - (1 << XMSG_AW));
+        logic [HQ_AW:0]   hm;
+        logic [MSGQ_AW:0] hm_q;
+        assign hm = (ha_count > hb_count) ? ha_count : hb_count;
+        always_ff @(posedge clk) hm_q <= rst_n ? '0 : (hm > SHOW) ? SHOW[MSGQ_AW:0] : hm[MSGQ_AW:0];
+        assign hold_count = hm_q;
+        always_ff @(posedge clk) begin
+            if (rst_n) begin
+                cnt_ab_use_a <= '0; cnt_ab_use_b <= '0; cnt_ab_miss_a <= '0; cnt_ab_miss_b <= '0;
+            end else begin
+                if (ab_use_a) cnt_ab_use_a  <= cnt_ab_use_a  + 32'd1;
+                if (ab_use_b) cnt_ab_use_b  <= cnt_ab_use_b  + 32'd1;
+                if (ev_gap)   cnt_ab_miss_a <= cnt_ab_miss_a + 32'd1;
+                if (eb_gap)   cnt_ab_miss_b <= cnt_ab_miss_b + 32'd1;
+            end
+        end
+        always_ff @(posedge clk_a)
+            if (rst_a)      cnt_ab_cut_a <= '0;
+            else if (cut_a) cnt_ab_cut_a <= cnt_ab_cut_a + 32'd1;
+        always_ff @(posedge clk_b)
+            if (rst_b)      cnt_ab_cut_b <= '0;
+            else if (cut_b) cnt_ab_cut_b <= cnt_ab_cut_b + 32'd1;
+    end else begin : g_ab
+        assign {a_tdata, a_tkeep, a_tvalid, a_tlast, a_tuser} = {s_tdata, s_tkeep, s_tvalid, s_tlast, s_tuser};
+        assign hold_valid = ha_valid;
+        assign hold_word  = ha_word[MW-1:0];
+        assign ha_rd      = hold_rd;
+        assign hold_count = (MSGQ_AW+1)'(ha_count);
+        assign {bf_commit, bf_abort, bf_ovf, eb_good, eb_bad, eb_hb, eb_eos, eb_far, eb_trunc} = '0;
+        assign eb_dup = '0;
+        assign {ab_use_a, ab_use_b, ab_jump, ab_old} = '0;
+        assign {cnt_ab_use_a, cnt_ab_use_b, cnt_ab_miss_a, cnt_ab_miss_b, cnt_ab_lost, cnt_ab_cut_a, cnt_ab_cut_b} = '0;
+    end
 
     /* verilator lint_off PINCONNECTEMPTY */
     if (ASYNC_CORE != 0) begin : g_mq
@@ -401,12 +538,16 @@ module mdp_itch_top #(
     // ---- statistics ----------------------------------------------------------------
     // Messages that found no place in the hold FIFO (mq_ovf comes one cycle after such a message) count only once their frame is known to be
     // good: a damaged frame has nothing to lose.
-    logic        good_q, over_q;
-    logic [15:0] lost_q;
+    // With two lines the other one may still have the message; cnt_ab_lost counts those that were lost in the end.
+    logic        good_q, over_q, goodb_q, overb_q;
+    logic [15:0] lost_q, lostb_q;
     always_ff @(posedge clk) begin
         good_q <= f_commit;
         over_q <= f_commit || f_abort;
         lost_q <= (rst_n || over_q) ? 16'd0 : lost_q + 16'(mq_ovf);
+        goodb_q <= bf_commit;
+        overb_q <= bf_commit || bf_abort;
+        lostb_q <= (rst_n || overb_q) ? 16'd0 : lostb_q + 16'(bf_ovf);
     end
 
     logic [31:0] cnt_ovf_n, cnt_ovf_c;
@@ -428,6 +569,19 @@ module mdp_itch_top #(
             if (f_abort)        cnt_fcs      <= cnt_fcs      + 32'd1;
             cnt_kill <= cnt_kill + 32'(tx_req_valid && tx_drop) + 32'(tx_dropped);
             if (good_q)         cnt_ovf_n    <= cnt_ovf_n    + 32'(lost_q) + 32'(mq_ovf);
+            if (AB != 0) begin                       // both lines; these assignments replace the ones above
+                cnt_frm_good <= cnt_frm_good + 32'(ev_good)  + 32'(eb_good);
+                cnt_frm_bad  <= cnt_frm_bad  + 32'(ev_bad)   + 32'(eb_bad);
+                cnt_hb       <= cnt_hb       + 32'(ev_hb)    + 32'(eb_hb);
+                cnt_eos      <= cnt_eos      + 32'(ev_eos)   + 32'(eb_eos);
+                cnt_far      <= cnt_far      + 32'(ev_far)   + 32'(eb_far);
+                cnt_trunc    <= cnt_trunc    + 32'(ev_trunc) + 32'(eb_trunc);
+                cnt_fcs      <= cnt_fcs      + 32'(f_abort)  + 32'(bf_abort);
+                cnt_gap      <= cnt_gap      + 32'(ab_jump);
+                cnt_dup      <= cnt_dup      + 32'(ev_dup)   + 32'(eb_dup) + 32'(ab_old);
+                cnt_msg      <= cnt_msg      + 32'(ab_use_a) + 32'(ab_use_b);
+                cnt_ovf_n    <= cnt_ovf_n    + (good_q ? 32'(lost_q) + 32'(mq_ovf) : 32'd0) + (goodb_q ? 32'(lostb_q) + 32'(bf_ovf) : 32'd0);
+            end
         end
     end
     // order-FIFO overflow is counted where the write happens: the core domain (network when synchronous)
@@ -456,7 +610,7 @@ module mdp_itch_top #(
     int   ck_beats;                                  // of the open frame
     always_ff @(posedge clk) begin
         ck_rdy   <= !rst_n && o_ready;
-        ck_beats <= (rst_n || (s_tvalid && s_tlast)) ? 0 : ck_beats + 32'(s_tvalid);
+        ck_beats <= (rst_n || (a_tvalid && a_tlast)) ? 0 : ck_beats + 32'(a_tvalid);
         ck_long  <= !rst_n && (ck_long || ck_beats >= 190);
         if (ASYNC_CORE == 0 && ck_rdy && !rst_n && mq_ovf && !ck_long) $fatal(1, "mdp_itch_top: message FIFO overflow on one clock");
     end

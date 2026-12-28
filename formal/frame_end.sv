@@ -8,7 +8,7 @@ module frame_end_props (
     input logic [39:0] ts_now
 );
     logic m_valid, m_commit, m_abort;
-    mdp_itch_frame dut (.*, .m_len(), .m_ts(), .m_data(), .ev_good(), .ev_bad(), .ev_hb(), .ev_eos(), .ev_gap(), .ev_far(), .ev_trunc(), .ev_msg(), .ev_dup());
+    mdp_itch_frame dut (.*, .m_len(), .m_ts(), .m_data(), .m_num(), .ev_good(), .ev_bad(), .ev_hb(), .ev_eos(), .ev_gap(), .ev_far(), .ev_trunc(), .ev_msg(), .ev_dup());
     logic first = 1'b1;
     always_ff @(posedge clk) first <= 1'b0;
     always_ff @(posedge clk) if (!first) begin

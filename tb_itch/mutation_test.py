@@ -19,6 +19,7 @@ mutation -- inspect it).
     python3 tb_itch/mutation_test.py --suite ts-pipe    timestamp path + latency statistics, one clock
     python3 tb_itch/mutation_test.py --suite cdc-pipe   clock-crossing wiring of the whole pipeline (ASYNC=1)
     python3 tb_itch/mutation_test.py --suite inv-sfifo | inv-fifo | inv-pfifo | inv-txfifo | inv-book | inv-pipe | inv-cdc    the assertions in the RTL (see INV_*)
+    python3 tb_itch/mutation_test.py --suite ab       two receive lines: arbiter, crossing and their wiring   (tb_itch/test_arb.py, test_rx_cdc.py, test_ab.py)
     python3 tb_itch/mutation_test.py -k label-substring
     -k '=label' selects one mutant by its exact label
     -j N runs N mutants at the same time (each works in its own temporary copy)
@@ -659,7 +660,7 @@ CDC_PIPE_MUTANTS = [
 
 # A damaged frame counts as never received: the way from the MAC's verdict to the book, one clock.
 HOLD_MUTANTS = [
-    (TOP, ".s_tuser(s_tuser),", ".s_tuser(1'b0),", "the MAC's verdict ignored: finding 3 of docs/AUDIT.md"),
+    (TOP, ".s_tuser(a_tuser),", ".s_tuser(1'b0),", "the MAC's verdict ignored: finding 3 of docs/AUDIT.md"),
     (TOP, ".wr_commit(f_commit), .wr_abort(f_abort),", ".wr_commit(f_commit || (f_valid && !f_abort)), .wr_abort(f_abort),", "messages reach the book before the verdict"),
     (TOP, ".wr_commit(f_commit), .wr_abort(f_abort),", ".wr_commit(f_commit || f_abort), .wr_abort(1'b0),", "messages of a damaged frame released at its end"),
     (TOP, ".wr_commit(f_commit), .wr_abort(f_abort),", ".wr_commit(f_commit), .wr_abort(1'b0),", "messages of a damaged frame released with the next frame"),
@@ -866,6 +867,47 @@ INV_TXFIFO_MUTANTS = [
 
 TX_TESTS = ["TOP=pipeline", "COCOTB_TEST_FILTER=test_[mk][ai][cl]"]       # those that look at the TX FIFO, before the complete regression
 
+ARB, RXC = "mdp_ab_arb.sv", "mdp_rx_cdc.sv"
+AB_MUTANTS = [
+    (ARB, "assign b_rd    = b_old || (b_hit && o_rd && !a_hit);", "assign b_rd    = b_old || (b_hit && o_rd);", "arb: a message that both lines show counts for both"),
+    (ARB, "assign o_data  = a_hit ? a_data : b_data;", "assign o_data  = a_valid ? a_data : b_data;", "arb: number of one line with the words of the other"),
+    (ARB, "(a_num < exp_q)", "(a_num[31:0] < exp_q[31:0])", "arb: 32 bits of the number compared"),
+    (ARB, "(b_num == exp_q)", "(b_num[47:0] == exp_q[47:0])", "arb: 48 bits of line B's number compared"),
+    (ARB, "wire         jump   = (a_ahead && b_ahead) || ", "wire         jump   = ", "arb: waits although both lines have lost it"),
+    (ARB, "(a_ahead && !b_valid && (done || a_press))", "(a_ahead && (done || a_press))", "arb: gives up while line B works through its old copies"),
+    (ARB, "(b_ahead && !a_valid && (done || b_press))", "(b_ahead && !a_valid && done)", "arb: line B waits until its queue overflows"),
+    (ARB, "(a_num < b_num)", "(a_num[15:0] < b_num[15:0])", "arb: the smaller number chosen by 16 bits"),
+    (ARB, "exp_q <= to_a ? a_num : b_num;", "exp_q <= exp_q + 1'b1;", "arb: a gap is walked through number by number"),
+    (ARB, "(wait_q >= cfg_hold)", "(wait_q[7:0] >= cfg_hold[7:0])", "arb: 8 bits of the wait compared"),
+    (ARB, "else if (alone && wait_q != '1)", "else if ((a_ahead || b_ahead) && wait_q != '1)", "arb: the clock runs on while the other line works through old copies"),
+    (ARB, "else if (!a_ahead && !b_ahead)    wait_q <= '0;", "else                              wait_q <= '0;", "arb: the clock starts again with every old copy"),
+    (ARB, "exp_q  <= N'(1);", "exp_q  <= N'(0);", "arb: the first message of the day has number 0"),
+    (ARB, "lost <= lost + (exp_q - from_q);", "lost <= lost + 1'b1;", "arb: gaps counted, not messages"),
+    (ARB, "2'(a_old) + 2'(b_old)", "2'(a_old || b_old)", "arb: two old copies in one cycle counted once"),
+    (RXC, "END_BAD = {1'b1, 1'b1,", "END_BAD = {1'b0, 1'b1,", "rx: a cut frame ends as a good one"),
+    (RXC, "if (lose)                       skip_q <= !s_tlast;", "if (lose)                       skip_q <= 1'b0;", "rx: a frame goes on behind a hole"),
+    (RXC, "end_q <= (lose && open_q) || (end_q && full);", "end_q <= 1'b0;", "rx: a cut frame has no end"),
+    (RXC, "(lose && open_q) || (end_q && full);", "lose || (end_q && full);", "rx: an end for a frame that never began"),
+    (RXC, "ovf <= lose;", "ovf <= lose && open_q;", "rx: frames left out as a whole not counted"),
+    (RXC, "{s_tuser, s_tlast, s_tkeep, s_tdata}),", "{1'b0, s_tlast, s_tkeep, s_tdata}),", "rx: the MAC's verdict does not cross"),
+    (RXC, ".rd_en(1'b1)", ".rd_en(!head[72])", "rx: stops at the end of a frame"),
+    (ASYNC_FIFO, "out_q <= mem[rbin_n[AW-1:0]];", "out_q <= mem[rbin[AW-1:0]];", "rx: output register one word behind"),
+    (TOP, ".s_tuser(sb_tuser), .ovf(cut_b)", ".s_tuser(1'b0), .ovf(cut_b)", "top: damaged frames of line B taken for good"),
+    (TOP, ".rclk(clk_b), .rrst(rst_b)", ".rclk(clk_a), .rrst(rst_a)", "top: line B read with the clock of line A"),
+    (TOP, ".a_num(ha_word[HW-1:MW])", ".a_num(64'(ha_word[MW+15:MW]))", "top: 16 bits of line A's number arrive"),
+    (TOP, ".wr_commit(bf_commit), .wr_abort(bf_abort),", ".wr_commit(bf_commit || bf_abort), .wr_abort(1'b0),", "top: messages of a damaged frame of line B used"),
+    (TOP, ".cfg_hold(cfg_ab_hold)", ".cfg_hold(16'd0)", "top: no wait: first copy wins and nothing is repaired (finding 11 of docs/AUDIT.md)"),
+    (TOP, "pa_q <= ha_count >= (HQ_AW+1)'(PRESS);", "pa_q <= 1'b0;", "top: line A waits until its hold FIFO overflows"),
+    (TOP, "localparam int HQ_AW = (AB != 0) ? MSGQ_AW + 1 : MSGQ_AW;", "localparam int HQ_AW = MSGQ_AW;", "top: hold FIFOs of two lines only half as deep"),
+    (TOP, "+ 32'(eb_dup) + 32'(ab_old);", "+ 32'(eb_dup);", "top: copies thrown away by the arbiter not counted"),
+    (TOP, "cnt_gap      <= cnt_gap      + 32'(ab_jump);", "cnt_gap      <= cnt_gap      + 32'(ev_gap);", "top: gaps of line A counted as gaps of the feed"),
+    (TOP, "if (eb_gap)   cnt_ab_miss_b", "if (ev_gap)   cnt_ab_miss_b", "top: losses of line A counted for line B"),
+    (TOP, ".ts_now(ts_now),\n            .m_valid(bf_valid)", ".ts_now('0),\n            .m_valid(bf_valid)", "top: messages of line B without a time stamp"),
+    (FRAME, "if (sync2_q)      num_q <= gap_q ? seq_q : exp_q;", "if (sync2_q)      num_q <= seq_q;", "framer: packet that starts in front of the expected number: numbers too low"),
+    (FRAME, "else if (m_valid) num_q <= num_q + 64'd1;", "else if (m_valid) num_q[15:0] <= num_q[15:0] + 16'd1;", "framer: number of a message counts with 16 bits"),
+]
+AB_SMALL = ["SYM_W=2", "ORD_AW=10"]                                   # clearing 1,024 sets instead of 4,096 after each reset
+
 # suite -> (mutants, make arguments of each regression to run until one fails, strict: the pattern must occur exactly once)
 SUITES = {
     "framer": (FRAMER_MUTANTS, [[]], False),
@@ -883,6 +925,7 @@ SUITES = {
     "inv-pipe": (INV_PIPE_MUTANTS, [["TOP=pipeline"]], True),
     "inv-txfifo": (INV_TXFIFO_MUTANTS, [TX_TESTS], True),
     "txfifo": (TXFIFO_MUTANTS, [["TOP=txfifo"], TX_TESTS, ["TOP=pipeline"]], True),
+    "ab": (AB_MUTANTS, [["TOP=arb"], ["TOP=rxcdc"], ["TOP=ab"] + AB_SMALL], True),
     "rtc": (RTC_MUTANTS, [["TOP=rtc"]], True),
     "fifo": (FIFO_MUTANTS, [["TOP=fifo"]], True),
     "pfifo": (PFIFO_MUTANTS, [["TOP=pfifo"]], True),

@@ -28,7 +28,7 @@ PORT = os.path.join(ROOT, "baseline", "cpu_itch50.cpp")
 MODEL = os.path.join(ROOT, "model")
 SUITES = {"table": "", "hazard": "HAZARD_MUTANTS", "book": "BOOK_MUTANTS", "size": "SIZE_MUTANTS", "ouch": "OUCH_MUTANTS", "hold": "HOLD_MUTANTS", "pfifo": "PFIFO_MUTANTS"}
 RTL = ("mdp_fifo.sv mdp_pkt_fifo.sv mdp_sync2.sv mdp_async_fifo.sv mdp_rst_sync.sv mdp_ptp_rtc.sv mdp_lat_stats.sv mdp_lat_hist.sv mdp_itch_unit.sv mdp_itch_frame.sv "
-       "mdp_itch_book.sv mdp_ouch_tx.sv mdp_tx_fifo.sv mdp_itch_top.sv").split()
+       "mdp_itch_book.sv mdp_ouch_tx.sv mdp_tx_fifo.sv mdp_rx_cdc.sv mdp_ab_arb.sv mdp_itch_top.sv").split()
 # Seeds and messages.  The first group finds nearly all and is built without optimisation, which takes the least time; the others are for what it misses.
 QUICK = [(s, 12000) for s in (1, 2, 3)]
 REST = [(s, 60000) for s in range(4, 16)]

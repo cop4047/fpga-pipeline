@@ -8,6 +8,9 @@
 #   make TOP=sfifo             mdp_fifo unit test (one clock)
 #   make TOP=pfifo             mdp_pkt_fifo unit tests (words hidden until their packet is good)
 #   make TOP=txfifo            mdp_tx_fifo unit tests (a MAC that is not always ready, the kill switch)
+#   make TOP=arb               mdp_ab_arb alone, against a Python model in every cycle
+#   make TOP=rxcdc             mdp_rx_cdc alone: two clocks, frames that do not fit
+#   make TOP=ab [ASYNC=1]      the whole pipeline with two receive lines on clocks of their own (AB = 1)
 #   make TOP=hist              mdp_lat_hist unit tests (one event per cycle, against a Python histogram)
 #   make TOP=pipeline SYM_W=2 ORD_AW=10    another size (4 symbols, 4,096 orders in 1,024 sets); also for TOP=book
 #   make TOP=rtc               mdp_ptp_rtc unit tests (cycle-exact against a Python model)
@@ -25,6 +28,15 @@ CORE_PHASE_PS      ?= 1370
 ifeq ($(TOP),pipeline)
 COCOTB_TOPLEVEL     = mdp_itch_top
 COCOTB_TEST_MODULES = test_pipeline
+else ifeq ($(TOP),ab)
+COCOTB_TOPLEVEL     = mdp_itch_top
+COCOTB_TEST_MODULES = test_ab
+else ifeq ($(TOP),arb)
+COCOTB_TOPLEVEL     = mdp_ab_arb
+COCOTB_TEST_MODULES = test_arb
+else ifeq ($(TOP),rxcdc)
+COCOTB_TOPLEVEL     = mdp_rx_cdc
+COCOTB_TEST_MODULES = test_rx_cdc
 else ifeq ($(TOP),book)
 COCOTB_TOPLEVEL     = mdp_itch_book
 COCOTB_TEST_MODULES = test_book
@@ -58,10 +70,11 @@ export CORE_PHASE_PS
 
 RTL_DIR = $(abspath $(CURDIR)/../rtl)
 VERILOG_SOURCES = $(RTL_DIR)/mdp_itch_unit.sv $(RTL_DIR)/mdp_itch_frame.sv
-ifeq ($(TOP),pipeline)
+ifneq ($(filter pipeline ab,$(TOP)),)
 VERILOG_SOURCES += $(RTL_DIR)/mdp_fifo.sv $(RTL_DIR)/mdp_pkt_fifo.sv $(RTL_DIR)/mdp_itch_book.sv $(RTL_DIR)/mdp_ouch_tx.sv $(RTL_DIR)/mdp_tx_fifo.sv \
                    $(RTL_DIR)/mdp_sync2.sv $(RTL_DIR)/mdp_async_fifo.sv $(RTL_DIR)/mdp_rst_sync.sv \
-                   $(RTL_DIR)/mdp_ptp_rtc.sv $(RTL_DIR)/mdp_lat_stats.sv $(RTL_DIR)/mdp_lat_hist.sv $(RTL_DIR)/mdp_itch_top.sv
+                   $(RTL_DIR)/mdp_ptp_rtc.sv $(RTL_DIR)/mdp_lat_stats.sv $(RTL_DIR)/mdp_lat_hist.sv \
+                   $(RTL_DIR)/mdp_rx_cdc.sv $(RTL_DIR)/mdp_ab_arb.sv $(RTL_DIR)/mdp_itch_top.sv
 endif
 ifeq ($(TOP),book)
 VERILOG_SOURCES = $(RTL_DIR)/mdp_itch_book.sv
@@ -81,20 +94,32 @@ endif
 ifeq ($(TOP),hist)
 VERILOG_SOURCES = $(RTL_DIR)/mdp_lat_hist.sv
 endif
+ifeq ($(TOP),arb)
+VERILOG_SOURCES = $(RTL_DIR)/mdp_ab_arb.sv
+endif
+ifeq ($(TOP),rxcdc)
+VERILOG_SOURCES = $(RTL_DIR)/mdp_sync2.sv $(RTL_DIR)/mdp_async_fifo.sv $(RTL_DIR)/mdp_rx_cdc.sv
+endif
 ifeq ($(TOP),rtc)
 VERILOG_SOURCES = $(RTL_DIR)/mdp_ptp_rtc.sv
 endif
 
 ifeq ($(SIM),icarus)
 COMPILE_ARGS += -g2012
-ifeq ($(TOP),pipeline)
+ifneq ($(filter pipeline ab,$(TOP)),)
 COMPILE_ARGS += -Pmdp_itch_top.ASYNC_CORE=$(ASYNC) -Pmdp_itch_top.SYM_W=$(SYM_W) -Pmdp_itch_top.ORD_AW=$(ORD_AW)
+endif
+ifeq ($(TOP),ab)
+COMPILE_ARGS += -Pmdp_itch_top.AB=1
+endif
+ifeq ($(TOP),arb)
+COMPILE_ARGS += -Pmdp_ab_arb.W=16
 endif
 ifeq ($(TOP),book)
 COMPILE_ARGS += -Pmdp_itch_book.SYM_W=$(SYM_W) -Pmdp_itch_book.ORD_AW=$(ORD_AW)
 endif
 # CDC-aware synchroniser model: bits changing inside the sampling aperture resolve at random
-ifneq ($(filter 1,$(ASYNC)),)
+ifneq ($(filter 1,$(ASYNC))$(filter ab rxcdc,$(TOP)),)
 COMPILE_ARGS += -DMDP_CDC_SIM
 endif
 ifeq ($(TOP),sfifo)

@@ -80,13 +80,14 @@ module w2w_top (
         .cfg_display, .cfg_capacity, .cfg_iso, .cfg_min_qty, .cfg_cross, .cfg_customer,
         .cfg_ptp_inc(40'h666666666), .cfg_ptp_trim('0), .ptp_set_en(1'b0), .ptp_set_time('0), .stat_clear(1'b0), .ptp_time(),
         .s_tdata(rx_d), .s_tkeep(rx_k), .s_tvalid(rx_v), .s_tlast(rx_last), .s_tuser(rx_bad && !tb_nofcs),
+        .clk_a(1'b0), .clk_b(1'b0), .sb_tdata('0), .sb_tkeep('0), .sb_tvalid(1'b0), .sb_tlast(1'b0), .sb_tuser(1'b0), .cfg_ab_hold('0),
         .m_tdata(tx_d), .m_tkeep(tx_k), .m_tvalid(tx_v), .m_tlast(tx_l), .m_tready(tx_r || tb_direct),
         .tap_tob_valid, .tap_tob_sym(), .tap_tob_bid_vld(), .tap_tob_bid_px(), .tap_tob_ask_vld(), .tap_tob_ask_px(),
         .tap_drop_valid, .tap_drop_reason(), .tap_rej_valid, .tap_rej_sym(), .tap_rej_reason(), .tap_trading(),
         .lat_valid, .lat_value, .lat_last(), .lat_min(), .lat_max(), .lat_sum(), .lat_cnt(),
         .hist_rd_en(1'b0), .hist_rd_bin('0), .hist_rd_valid(), .hist_rd_cnt(),
         .cnt_frm_good, .cnt_frm_bad, .cnt_fcs, .cnt_hb(), .cnt_eos(), .cnt_gap(), .cnt_far(), .cnt_dup(), .cnt_trunc, .cnt_msg, .cnt_ign(), .cnt_drop, .cnt_ord,
-        .cnt_ovf, .cnt_rej, .cnt_kill(), .o_ready, .dbg_msgq_count(), .dbg_ordq_count(), .dbg_txq_count(fill));
+        .cnt_ovf, .cnt_rej, .cnt_kill(), .cnt_ab_use_a(), .cnt_ab_use_b(), .cnt_ab_miss_a(), .cnt_ab_miss_b(), .cnt_ab_lost(), .cnt_ab_cut_a(), .cnt_ab_cut_b(), .o_ready, .dbg_msgq_count(), .dbg_ordq_count(), .dbg_txq_count(fill));
     /* verilator lint_on PINCONNECTEMPTY */
     assign ord_v    = tx_v && (tx_r || tb_direct);
     assign ord_last = tx_l;

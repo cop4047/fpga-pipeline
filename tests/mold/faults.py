@@ -117,7 +117,7 @@ WIRES = [(TOP, old, new, label) for old, new, label in (
     ("if (ev_bad)         cnt_frm_bad", "if (ev_bad || f_abort) cnt_frm_bad", "cnt_frm_bad: damaged ones, too"),
     (".ev_hb(ev_hb), .ev_eos(ev_eos)", ".ev_hb(ev_eos), .ev_eos(ev_hb)", "heartbeat and end of session swapped"),
     (".ev_far(ev_far), .ev_trunc(ev_trunc)", ".ev_far(ev_trunc), .ev_trunc(ev_far)", "far ahead and cut swapped"),
-    (".s_tlast(s_tlast), .s_tuser(s_tuser),\n        .ts_now", ".s_tlast(s_tlast), .s_tuser(1'b0),\n        .ts_now", "damaged packets count as intact"),
+    (".s_tlast(a_tlast), .s_tuser(a_tuser),\n        .ts_now", ".s_tlast(a_tlast), .s_tuser(1'b0),\n        .ts_now", "damaged packets count as intact"),
 )]
 AHEAD = "if (seq != expected_) { k.gaps++; expected_ = seq; }"
 CONFIRM = "if (!whole || !cand_vld_ || seq < cand_ || seq - cand_ >= FAR) {"

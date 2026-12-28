@@ -29,10 +29,14 @@ go book_s make -C tb_itch TOP=book SYM_W=2 ORD_AW=10
 go pipe1  make -C tb_itch TOP=pipeline ASYNC=0
 go pipe2  make -C tb_itch TOP=pipeline ASYNC=1
 go pipe_s make -C tb_itch TOP=pipeline SYM_W=2 ORD_AW=10
+go arb    make -C tb_itch TOP=arb
+go rx     make -C tb_itch TOP=rxcdc
+go ab1    make -C tb_itch TOP=ab SYM_W=2 ORD_AW=10
+go ab2    make -C tb_itch TOP=ab ASYNC=1 SYM_W=2 ORD_AW=10
 go lite   make sim
 go rtest  make replay-test
 go cppchk make -C baseline itch-check
-go replay make replay-gen replay-run
+go replay make replay-gen replay-run replay-ab
 wait
 grep -ohE '[0-9]+ orders in [0-9]+ cycles.*last order waited [0-9]+ ns' "$W/log/pipe1.txt" | sed 's/^/burst /'
 grep -ohE 'wire rate, [0-9]+ orders: .*waited [0-9]+ ns' "$W/log/pipe1.txt"
@@ -43,5 +47,5 @@ export MUTATION_TIMEOUT=${MUTATION_TIMEOUT:-6000}
 m() { j=$1; shift; for s in "$@"; do t=$SECONDS
     python3 tb_itch/mutation_test.py --suite "$s" -j "$j" > "$W/log/mut_$s.txt" 2>&1
     echo "mut_$s exit=$? $((SECONDS-t))s $(tail -1 "$W/log/mut_$s.txt")"; done; }
-m 10 hazard & m 10 book & m 8 halt framer rtc fifo pfifo ts-framer hist inv-sfifo inv-fifo inv-pfifo inv-txfifo inv-book size inv-pipe inv-cdc ts-pipe cdc-pipe hold ouch txfifo &
+m 10 hazard & m 10 book & m 8 halt framer rtc fifo pfifo ts-framer hist inv-sfifo inv-fifo inv-pfifo inv-txfifo inv-book size inv-pipe inv-cdc ts-pipe cdc-pipe hold ouch txfifo ab &
 wait
