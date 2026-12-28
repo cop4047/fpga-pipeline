@@ -48,7 +48,7 @@ module hold_miter #(
         i_same:  assert (o.wp == n.wp && o.cp == n.cp && o.rp == n.rp && o.rp_p1 == n.rp_p1 && o.any_q == n.any_q && o.vis_q == n.vis_q);
         i_next:  assert (n.rp_p1 == (AW+1)'(n.rp + 1'b1) && n.rp_p2 == AW'(n.rp + 2'd2));
         i_order: assert (n_count <= (AW+1)'(N) && (AW+1)'(n.cp - n.rp) <= n_count && n.any_q == (n.wp != n.rp) && n.vis_q == (n.cp != n.rp));
-        i_mem:   assert (o.mem[kq] == n.mem[kq]);
+        i_mem:   assert ({1'b0, AW'(kq - n.rp[AW-1:0])} >= n_count || o.mem[kq] == n.mem[kq]);      // only places in use: the others may never have been written
         i_head:  assert (!n.any_q || n.rp[AW-1:0] != kq || (o.head == n.mem[kq] && n.head == n.mem[kq]));
         i_nxt:   assert (n_count < (AW+1)'(2) || n.rp_p1[AW-1:0] != kq || n.nxt == n.mem[kq]);
 `endif

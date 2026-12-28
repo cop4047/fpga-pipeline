@@ -377,6 +377,22 @@ heartbeat that is late by a single packet hides the loss [simulation, receiver a
 
 ## Checked without a finding
 
+- **A read of the hold FIFO no longer addresses the memory** (34f03d9): the change does what it says and nothing else. `make -C tests/hold check faults paths` [formal, and Yosys' netlist; RTL of 34f03d9, only in the author's local `main` when this was written]. The author's tests and proofs compare the
+  FIFO with a rule. Here the reference is the FIFO as it was in 88ab015, side by side with the new one:
+  - Proved: `rd_valid`, `rd_data`, `count` and `ovf` are the same in every cycle, for every input and any length of time, with resets in any cycle, and `rd_data` also while nothing is valid. At the three sizes that are built (344 x 128 one line, 408 x 256 two lines, 69 x 64 answers of the exchange) and at
+    8 x 8 and 8 x 4, the smallest depth that the module allows. The 69 x 64 one is not among the proofs of [formal/README.md](../formal/README.md). So what is known here about the design with the old FIFO, open findings included, holds with the new one.
+  - The only assumptions are a reset at the start and that a packet is not good and damaged at once. `formal/frame_end.sv` proves the second one for the framer, and `mdp_ouch_rx.sv` cannot do it by the way it is written (`good` and `fin_q && !good`). If it happened, old and new would differ (`make both`).
+  - In the netlist, alone and in every hold FIFO of `mdp_itch_top` with one line, two lines and two clocks: `rd_en` does not reach the read address, all bits of the address are flops, and no compare is behind `rd_en`. The same rules do find `rd_en` in the old address, none of whose bits is a flop.
+  - The price is W + AW flops a FIFO, "about one word": 351, 416 and 75, so 832 for the two of two lines. What the commit does not mention: `rd_en` can now change the next value of 862 flops instead of 446 in each FIFO of two lines (729 instead of 378 with one). The late signal goes from an address to a wide
+    choice, and whether that closes 6.4 ns only Vivado can say.
+  - Would it notice a wrong design? 19 of 19 planted faults show at the ports, and two more edits are proved to change nothing, among them the one that the author's fault list calls equivalent. All 8 situations that matter come up, like a new word behind one whose packet was damaged, or a reset of a FIFO that has been full.
+  - The author's own checks, run again on 34f03d9: every state at 64, 128 and 256 places (232.7 million steps; the Makefile only asks for 128), the proofs, 11 of 11 and 34 of 34 planted faults, lint. The audit's benches for two lines, for the receiver and for resets under load give no new difference; the 15 cases of
+    open findings in `tests/lines` still fail as they did [simulation].
+  - The promises were written down before the first run (8ed6ebd) and did not change. Corrected after it, all in the bench: the first run failed because the checker also compared places of the memory that had never been written, and because its induction was one step too short; and `paths.py` now only takes flops without
+    asynchronous pins for registers, which `agy` had pointed out.
+  - Not covered: timing. -0.863 ns is in the report of run 51, on the path that the commit names. The -0.704 ns in the head of `mdp_pkt_fifo.sv` is in no report in the repository, and there is no run of the new RTL yet. Also not covered: Vivado's netlist, values before the first reset.
+  - A second opinion from `agy`: no input for which the two differ, and no hole in the proof.
+
 - **From the bytes of a message to the order**: decoding, the price window and limits of each stock, trading halts, the guard and the microprice do what ITCH50.md says. `make -C tests/trigger check` [formal; `mdp_itch_book.sv` of 2227c28, byte for byte the same in 810bfbc,
   the newest commit of the author's local `main` when this was written]. [formal/README.md](../formal/README.md) names decoding, price test, microprice, `fired` and halts as not proved. The rules are written down again in prices, not in levels:
   - Proved at the size that is built (8 stocks, the limits and the decision in a run of its own for each) and at the smallest one, for any feed, a message in every cycle, any prices, names and limits, and a reset at any time:

@@ -1,5 +1,5 @@
 # The hold FIFO before and after commit 34f03d9 ("a read chooses between two registers and no longer addresses the memory"): docs/AUDIT.md, "Checked without a finding".
-# Needs Yosys 0.72 with yices (OSS CAD Suite, as formal/), python3, git.  Each target takes about a minute or less; they do not depend on each other (make -j3 check faults paths).
+# Needs Yosys 0.72 with yices (OSS CAD Suite, as formal/), python3, git.  check takes 2 1/2 minutes on a busy machine, the others less; they do not depend on each other (make -j3 check faults paths).
 #   make check      no port differs in any cycle, at the sizes that are built and at the smallest one (promises: head of miter.sv)
 #   make faults     faults planted in the new FIFO, one at a time: does a port differ?
 #   make both       packets that are good and damaged at once, which no writer sends

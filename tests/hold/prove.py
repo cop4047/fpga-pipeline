@@ -87,7 +87,7 @@ def part(out, kind, steps, limit=900):
 
 
 def check(jobs):
-    runs = [(s, "base", 24 if s in ("8x8", "8x4") else 4) for s in SIZES] + [(s, "step", 1) for s in SIZES] + [(s, "cover", 24) for s in ("8x8", "8x4")]
+    runs = [(s, "base", 24 if s in ("8x8", "8x4") else 4) for s in SIZES] + [(s, "step", 2) for s in SIZES] + [(s, "cover", 24) for s in ("8x8", "8x4")]
     with ThreadPoolExecutor(jobs) as pool:
         outs = dict(zip(SIZES, pool.map(lambda s: build(s, s), SIZES)))
 
@@ -112,7 +112,7 @@ def fault(k):
     copy = os.path.join(d, "mdp_pkt_fifo.sv")
     open(copy, "w", encoding="utf-8").write(text.replace(old, new))
     if what.startswith(SAME):
-        got = [part(build(f"fault_{k}_{s}", s, copy), *p) for s in ("8x8", "8x4") for p in (("base", 24), ("step", 1))]
+        got = [part(build(f"fault_{k}_{s}", s, copy), *p) for s in ("8x8", "8x4") for p in (("base", 24), ("step", 2))]
         return all(v is True for v, _ in got), what, "proved the same" if all(v is True for v, _ in got) else "NOT THE SAME " + " ".join(t for _, t in got)
     v, text = part(build(f"fault_{k}", "8x8", copy, "-DPORTS"), "base", 24)
     return v is False and all(p.startswith("a_") for p in text.split()), what, text or "NOT NOTICED"

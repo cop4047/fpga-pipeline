@@ -19,6 +19,7 @@ BUILD = os.path.join(HERE, "build")
 DIR = {"old": os.environ["OLD"], "new": os.environ["NEW"]}
 NAMES = os.environ["NAMES"].split()
 FF = ("$dff", "$dffe", "$sdff", "$sdffe", "$sdffce", "$adff", "$adffe", "$aldff", "$aldffe", "$dffsr", "$dffsre")
+SYNC = ("$dff", "$dffe", "$sdff", "$sdffe", "$sdffce")                          # nothing but the clock moves their output
 COMPARE = ("$eq", "$ne", "$eqx", "$nex", "$lt", "$le", "$gt", "$ge")
 
 
@@ -57,9 +58,9 @@ def look(m, prefix):
             c = cells[name]
             if is_mem(c):
                 hit.setdefault(port, set()).add((name, i))
-                if port != "RD_ADDR":
+                if not port.startswith("RD_"):
                     continue                                                     # a write shows a cycle later
-            elif c["type"] in FF:
+            elif c["type"] in SYNC:
                 hit.setdefault("flop " + port, set()).add((name, i))
                 continue
             elif c["type"] in COMPARE:
@@ -74,7 +75,7 @@ def look(m, prefix):
     if len(mems) != 1:
         raise SystemExit(f"{prefix or 'FIFO'}: {len(mems)} memories found, not one")
     addr = [b for b in mems[0]["connections"]["RD_ADDR"] if isinstance(b, int)]
-    loose = [b for b in addr if b not in driver or cells[driver[b][0]]["type"] not in FF]
+    loose = [b for b in addr if b not in driver or cells[driver[b][0]]["type"] not in SYNC]
     flops = sum(len(c["connections"]["Q"]) for c in cells.values() if c["type"] in FF)
     return hit, loose, flops, len(addr)
 
