@@ -96,7 +96,7 @@ struct Bench {
             if (n) d.clk = 1;
             if (k) d.clk_core = 1;
             d.eval();
-            if (n) { d.clk = 0; t_net += NET; cycle++; done = true; shift(q, pos, gap, true); shift(back, bpos, bgap, !hole); }
+            if (n) { d.clk = 0; t_net += NET; cycle++; done = true; shift(q, pos, gap, d.s_tvalid); shift(back, bpos, bgap, d.ox_tvalid); }
             if (k) { d.clk_core = 0; t_core += CORE; }
             d.eval();
         }
@@ -111,7 +111,7 @@ struct Bench {
         if (!q.empty() && !gap) beat(q.front(), pos, d.s_tdata, d.s_tkeep, d.s_tvalid, d.s_tlast);
         if (!back.empty() && !bgap && !hole) { beat(back.front(), bpos, d.ox_tdata, d.ox_tkeep, d.ox_tvalid, d.ox_tlast); d.ox_tuser = d.ox_tlast && back.front().bad; }
     }
-    static void shift(std::deque<Line>& l, size_t& p, int& g, bool sent) {
+    static void shift(std::deque<Line>& l, size_t& p, int& g, bool sent) {              // sent: a beat was there in this cycle; net() may have added a packet since
         if (g > 0) { g--; return; }
         if (l.empty() || !sent) return;
         p += 8;
@@ -209,7 +209,7 @@ int do_far(unsigned ahead) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------- random traffic
-struct Order { int s = 0; unsigned epoch = 0; long live = QTY; size_t last = 0; };   // last: number of the exchange's last message about it
+struct Order { bool met = false; int s = 0; unsigned epoch = 0; long live = QTY; size_t last = 0; };   // last: number of the exchange's last message about it
 
 int do_random(u64 seed, int packets) {
     std::mt19937_64 rng(seed);
@@ -222,14 +222,17 @@ int do_random(u64 seed, int packets) {
     const int holes = seed % 5 == 0 ? 20 : 0;                                    // % of cycles without a beat in the middle of a packet
     b.ready();
 
-    struct Wait { int s; unsigned epoch; u64 at; };
+    struct Wait { int s; unsigned epoch; u64 at; bool met; };                    // met: decided in the very cycle of a clear
     std::deque<Wait> wait;                                                       // decided and not yet begun
     std::map<unsigned, Order> ord;                                               // by number, those that have begun to leave
     std::vector<unsigned> open_list;                                             // numbers whose last answer has not arrived
-    long truth[N] = {}, fills[N] = {}, add_[N] = {};
+    long truth[N] = {}, fills[N] = {}, add_[N] = {}, due[N] = {};                 // due: freed at the exchange, and the design need not know yet
+    struct Due { size_t nr; int s; unsigned epoch; long n; u64 at; };
+    u64 met = 0;                                                                 // releases that count, of orders decided in the cycle of a clear
+    std::deque<Due> dues;                                                        // at: the cycle in which its message has been taken
     bool zero[N] = {}, broke[N] = {};
     unsigned epoch[N] = {}, rises[N] = {};
-    uint32_t recent[N][5] = {};
+    uint32_t recent[N][5] = {}; unsigned early[N] = {}; u64 strict = 0;          // early, bit i: i cycles ago an order and a release met, and without the release there was no room
     u64 cores = 0, orders = 0, frames = 0, dead = 0, lost = 0, refused = 0, full_exp = 0, purged = 0, busy = 0, skipped = 0, loose = 0;
     unsigned token_now = 0;                                                      // number of the last order that has begun
     u64 said_unk = 0, said_rej = 0, said_brk = 0, fill_n = 0, freed = 0, late = 0, aged = 0;
@@ -237,14 +240,16 @@ int do_random(u64 seed, int packets) {
     auto core = [&] {
         cores++;
         for (int s = 0; s < N; s++) {                                            // what the edge before this cycle has done
-            if (zero[s]) truth[s] = 0;
+            const long full_ = (zero[s] ? 0 : long(recent[s][0])) + add_[s];     // the exposure without a release that came in the same cycle: the gate sees that one a cycle later (comment in mdp_itch_book.sv)
+            if (zero[s]) truth[s] = due[s] = 0;
             truth[s] += add_[s]; zero[s] = false; add_[s] = 0;
             const long x = b.exposure(s);
             if (x < truth[s]) die("cycle %llu: stock %d: the gate counts %ld shares, %ld are at risk", (ull)b.cycle, s, x, truth[s]);
             if (x > limit) die("cycle %llu: stock %d: the gate counts %ld shares, the limit is %ld", (ull)b.cycle, s, x, limit);
+            if (!old && x > truth[s] + due[s]) die("cycle %llu: stock %d: the gate counts %ld shares, %ld are at risk, and the answers for only %ld are on their way", (ull)b.cycle, s, x, truth[s], due[s]);
             loose += x > truth[s];
             for (int i = 4; i; i--) recent[s][i] = recent[s][i - 1];
-            recent[s][0] = uint32_t(x);
+            recent[s][0] = uint32_t(x); early[s] = early[s] << 1 | (full_ > x && full_ + QTY > limit);
             if (b.d.o_clr >> s & 1) { zero[s] = true; epoch[s]++; }
         }
         if (b.d.o_lost) {                                                        // as in ../send/send.cpp
@@ -255,13 +260,14 @@ int do_random(u64 seed, int packets) {
             else die("an order is lost, but none was decided in the cycle before");
             lost++;
         }
-        if (b.d.o_ord) { const int s = b.d.o_sym; add_[s] = QTY; wait.push_back({s, epoch[s], cores}); orders++; }
+        if (b.d.o_ord) { const int s = b.d.o_sym; add_[s] = QTY; wait.push_back({s, epoch[s], cores, bool(b.d.o_clr >> s & 1)}); orders++; }
         if (b.d.o_rej) {
             refused++;
             if (b.d.o_why & 4) {
                 full_exp++;
                 const long x = *std::max_element(recent[b.d.o_rsym], recent[b.d.o_rsym] + 5);
-                if (x + QTY <= limit) die("cycle %llu: stock %d is refused for its exposure, but the last 5 cycles never had more than %ld of %ld", (ull)b.cycle, int(b.d.o_rsym), x, limit);
+                if (x + QTY <= limit && early[b.d.o_rsym] & 2) strict++;         // decided in the one cycle in which the release did not count yet
+                else if (x + QTY <= limit) die("cycle %llu: stock %d is refused for its exposure, but the last 5 cycles never had more than %ld of %ld", (ull)b.cycle, int(b.d.o_rsym), x, limit);
             }
         }
     };
@@ -272,13 +278,13 @@ int do_random(u64 seed, int packets) {
     std::vector<Todo> todo;
     auto plan = [&](unsigned n, bool first, u64 wait_) { todo.push_back({b.cycle + wait_, n, first}); std::push_heap(todo.begin(), todo.end(), later); };
     bool ending = false;
-    auto free_ = [&](Order& o, long n) { o.live -= n; freed += u64(n); if (o.epoch == epoch[o.s]) { if (!zero[o.s]) truth[o.s] -= n; } else late++; };
+    auto free_ = [&](Order& o, long n) { o.live -= n; freed += u64(n); if (o.epoch == epoch[o.s]) { if (!zero[o.s]) { met += o.met; truth[o.s] -= n; due[o.s] += n; dues.push_back({b.hist.size(), o.s, o.epoch, n, 0}); } } else late++; };     // its message is the next one
     auto say = [&](const Bytes& m, Order* o) { b.hist.push_back(m); if (o) o->last = b.hist.size() - 1; };
     auto exchange = [&] {
         while (!todo.empty() && (todo.front().at <= b.cycle || (ending && !todo.front().first))) {
             const Todo t = todo.front(); std::pop_heap(todo.begin(), todo.end(), later); todo.pop_back();
             Order& o = ord.at(t.n); const std::string tok = token(b.tok, t.n);
-            const bool must = ending || (!old && token_now - t.n > 600);         // end it now
+            const bool must = ending || (!old && token_now - t.n > 300);         // end it now
             if (t.first) {
                 const int x = roll(100);
                 if (x < 15) { free_(o, o.live); say(rejected(tok), &o); said_rej++; }
@@ -296,17 +302,17 @@ int do_random(u64 seed, int packets) {
     };
 
     // ---- the way back
-    size_t cursor = 1; u64 asked = 0, damaged = 0, gone_ = 0, repeats = 0, beats = 0; int loss = 5; int rtt = 0;
+    size_t cursor = 1; u64 asked = 0, damaged = 0, gone_ = 0, repeats = 0, beats = 0; int loss = 5; int rtt = 0; u64 intact = 0; bool quiet = false;
     auto line = [&] {
-        if (!b.back.empty()) return;
+        if (!b.back.empty() || quiet) return;
         const size_t end = b.hist.size(); size_t a;
         if (roll(2000) == 0) { static constexpr int L[] = {0, 2, 10, 40}; loss = L[roll(4)]; }
         if (rtt) rtt--;
-        if (b.d.ox_gap && !rtt) { a = b.d.ox_next; asked++; rtt = roll(100); }   // the host has asked for what is missing
+        if (b.d.ox_gap && !rtt) { a = b.d.ox_next; asked++; rtt = roll(300); }   // the host has asked for what is missing
         else if (cursor < end) a = cursor;
         else if (roll(200) == 0) { a = roll(2) ? end : end - size_t(roll(int(std::min<size_t>(end, 80)))); repeats++; beats += a == end; }      // heartbeat or repeat
         else return;
-        std::vector<Bytes> ms; size_t room = 1465, most = size_t(roll(3) ? 1 + roll(4) : 200);
+        std::vector<Bytes> ms; size_t room = 1465, most = size_t(roll(3) && !b.d.ox_gap ? 1 + roll(4) : 200);
         for (size_t i = a; i < end && ms.size() < most && b.hist[i].size() + 2 <= room; i++) { room -= b.hist[i].size() + 2; ms.push_back(b.hist[i]); }
         cursor = std::max(cursor, a + ms.size());
         const int x = roll(100), space = roll(2) ? 0 : roll(30);
@@ -319,19 +325,20 @@ int do_random(u64 seed, int packets) {
             if (k == 0) f.resize(size_t(1 + roll(int(f.size()))));
             else if (k < 3) for (int n = 1 + roll(3); n--;) f[size_t(roll(k == 1 ? 60 : int(f.size())))] ^= uint8_t(1 << roll(8));
         }
+        intact += !bad;
         b.back.push_back({f, bad, space});
     };
 
     // ---- the wire to the exchange
     bool hist[3] = {false, false, false};
-    Bytes cur; bool open = false; int cur_s = 0; unsigned cur_ep = 0;
+    Bytes cur; bool open = false, cur_met = false; int cur_s = 0; unsigned cur_ep = 0;
     auto net = [&] {
         if (hist[1] && !wait.empty()) { dead += wait.size(); purged = wait.back().at; wait.clear(); }          // what has not begun by now must never begin: see ../send/send.cpp
         const bool v = b.d.m_tvalid, r = b.d.m_tready;
         if (v && !open) {
             open = true; cur.clear();
             if (wait.empty()) die("cycle %llu: a frame begins and no order waits", (ull)b.cycle);
-            cur_s = wait.front().s; cur_ep = wait.front().epoch; wait.pop_front();
+            cur_s = wait.front().s; cur_ep = wait.front().epoch; cur_met = wait.front().met; wait.pop_front();
         }
         if (open) busy = b.cycle;
         if (v && r) {
@@ -342,15 +349,25 @@ int do_random(u64 seed, int packets) {
                 if (cur.size() != 91 || std::string(cur.begin() + 43, cur.begin() + 49) != b.tok || n <= token_now || long(get(cur, 58, 4)) != QTY || std::string(cur.begin() + 62, cur.begin() + 70) != name(cur_s))
                     die("cycle %llu: an order that nobody has decided leaves", (ull)b.cycle);
                 skipped += n - token_now - 1; token_now = n;
-                Order o; o.s = cur_s; o.epoch = cur_ep; ord[n] = o; open_list.push_back(n);
+                Order o; o.met = cur_met; o.s = cur_s; o.epoch = cur_ep; ord[n] = o; open_list.push_back(n);
                 plan(n, true, u64(roll(3) ? roll(60) : roll(900)));
             }
         }
         hist[1] = hist[0]; hist[0] = b.d.risk_kill;
+        for (Due& x : dues) { if (x.nr >= b.d.ox_next) break; if (!x.at) x.at = b.cycle; }
+        while (!dues.empty() && dues.front().at && b.cycle > dues.front().at + 300) {          // 64 answers wait at most, 3 cycles each, and one more for an order that leaves
+            const Due x = dues.front(); dues.pop_front();
+            if (x.epoch == epoch[x.s] && !zero[x.s]) due[x.s] -= x.n;
+        }
         exchange(); line();
     };
 
     // ---- MAC, kill switch, clears
+    auto age = [&] {                                                             // how far back is the oldest order whose answers have not all arrived?
+        std::erase_if(open_list, [&](unsigned n) { const Order& o = ord.at(n); return !o.live && o.last < b.d.ox_next; });
+        return open_list.empty() ? 0 : token_now - open_list.front();
+    };
+    int aim = -1, aim_s = 0;                                                     // cycles until a clear of the stock that the last message of a packet was about
     int pace = 100, kill_left = 0, kill_rate = 0, clear_rate = 5, high = 0, rest = 0; u64 clears = 0, kills = 0, held = 0;
     auto drive = [&] {
         b.hole = holes && roll(100) < holes;
@@ -360,22 +377,27 @@ int do_random(u64 seed, int packets) {
         b.d.m_tready = roll(100) < pace;
         if (kill_left) kill_left--; else if (roll(1000) < kill_rate) { kill_left = 20 + roll(60); kills++; }
         b.d.risk_kill = kill_left > 0;
-        if (high) { if (!--high) { b.d.risk_exp_clr = 0; rest = 4 + roll(20); } }
-        else if (rest) rest--;
-        else if (roll(1000) < clear_rate) {
-            unsigned mask = roll(3) ? 1u << roll(N) : unsigned(roll(256));
-            std::erase_if(open_list, [&](unsigned n) { const Order& o = ord.at(n); return !o.live && o.last < b.d.ox_next; });
+        if (high) { if (!--high) { b.d.risk_exp_clr = 0; rest = seed % 2 || roll(6) ? 4 + roll(20) : roll(8000); } }     // in every other run, now and then a long time without a clear, so that what is wrong has time to show
+        else if (rest && aim) rest--;
+        else if (!aim || roll(1000) < clear_rate) {
+            unsigned mask = !aim ? 1u << aim_s : roll(3) ? 1u << roll(N) : unsigned(roll(256));
+            age();
             for (unsigned n : open_list) { const Order& o = ord.at(n); if (epoch[o.s] - o.epoch >= 240 && mask >> o.s & 1) { mask &= ~(1u << o.s); held++; } }      // 256 clears while an order is open is a case of its own: wrap
             for (int s = 0; s < N; s++) if (mask >> s & 1) { rises[s]++; clears++; }
             b.d.risk_exp_clr = uint8_t(mask); high = 2 + roll(6);
         }
+        if (aim >= 0) aim--;
+        const size_t left = b.q.size();
         b.step(core, net);
+        if (left && b.q.empty() && !high && rest < 20 && roll(4) == 0) aim = roll(12);
     };
     u64 ref[N] = {}; bool dense = false; u64 msgs = 0;
+    u64 paused = 0;
     for (int p = 0; p < packets; p++) {
+        for (u64 n = 0; !old && age() > 700; n++, paused++) { if (n > 2'000'000) die("the answers do not get through any more: number %u is next", b.d.ox_next); drive(); }                       // the design remembers 1,024 orders: only the runs with `old` go beyond that
         if (roll(100) == 0) dense = !dense;
         std::vector<Bytes> ms;
-        for (int n = dense ? 60 : 1 + roll(roll(3) ? 6 : 40); n--;) { const int s = roll(N); if (ref[s]) { ms.push_back(gone(ref[s])); ref[s] = 0; } else { ref[s] = b.ref++; ms.push_back(add(ref[s], s)); } }
+        for (int n = dense ? 60 : 1 + roll(roll(3) ? 6 : 40); n--;) { const int s = roll(N); if (ref[s]) { ms.push_back(gone(ref[s])); ref[s] = 0; } else { ref[s] = b.ref++; ms.push_back(add(ref[s], s)); } aim_s = s; }
         msgs += ms.size();
         b.q.push_back({packet(b.number, ms), false, 1}); b.number += ms.size();
         while (!b.q.empty()) drive();
@@ -385,13 +407,14 @@ int do_random(u64 seed, int packets) {
     auto calm = [&](int n) { for (int i = 0; i < n; i++) { b.hole = false; b.d.m_tready = 1; b.d.risk_kill = 0; b.d.risk_exp_clr = 0; b.step(core, net); } };
     calm(4000); ending = true; calm(4000); loss = 0;
     for (int i = 0; i < 400 && (b.d.ox_next != b.hist.size() || !b.back.empty()); i++) calm(1000);
-    calm(500); b.back.clear(); b.bpos = 0;
+    quiet = true; calm(800);
 
     // ---- everything has arrived
     if (!wait.empty() || open || !todo.empty()) die("at the end %zu orders wait and %zu answers are due", wait.size(), todo.size());
     if (b.d.ox_next != b.hist.size() || b.d.ox_gap) die("at the end number %u of %zu is next, gap %u", b.d.ox_next, b.hist.size(), unsigned(b.d.ox_gap));
     if (b.d.cnt_ord != orders || b.d.cnt_rej != refused || b.d.cnt_ovf != lost || b.d.cnt_kill != dead || orders != frames + dead + lost || b.d.cnt_drop) die("counters of the orders");
-    if (b.d.cnt_ox_msg != b.hist.size() - 1 || b.d.cnt_ox_bad > damaged) die("counters of the answers: %u messages of %zu, %u bad packets, %llu damaged", b.d.cnt_ox_msg, b.hist.size() - 1, b.d.cnt_ox_bad, (ull)damaged);
+    if (b.d.cnt_ox_msg != b.hist.size() - 1 || b.d.cnt_ox_bad > damaged || b.d.cnt_ox_pkt + b.d.cnt_ox_ahead != intact)
+        die("counters of the answers: %u messages of %zu, %u bad packets, %llu damaged, %u used and %u too early of %llu intact", b.d.cnt_ox_msg, b.hist.size() - 1, b.d.cnt_ox_bad, (ull)damaged, b.d.cnt_ox_pkt, b.d.cnt_ox_ahead, (ull)intact);
     const bool forgot = b.d.cnt_ox_unk != said_unk;                              // answers to orders that the design does not remember any more
     if (forgot && !old) die("%u answers about unknown orders, not %llu", b.d.cnt_ox_unk, (ull)said_unk);
     if (!forgot && (b.d.cnt_ox_rej != said_rej || b.d.cnt_ox_brk != said_brk)) die("counters of refusals and broken trades");
@@ -409,8 +432,8 @@ int do_random(u64 seed, int packets) {
     // Nothing is open at the exchange.  What pos_open still holds are orders whose number was used and that never left (docs/AUDIT.md, 23).  The numbers behind the last frame are not known here
     if (!forgot && (surplus < long(skipped) * QTY || surplus > long(skipped + 6) * QTY || (!dead && surplus))) die("nothing is open, pos_open says %ld, and %llu numbers never left", surplus, (ull)skipped);
     std::printf("RESULT messages=%llu orders=%llu frames=%llu discarded=%llu lost=%llu refused=%llu full=%llu answers=%zu fills=%llu freed=%llu late=%llu broken=%llu clears=%llu most_clears=%u kills=%llu gone=%llu damaged=%llu asked=%llu repeats=%llu "
-                "ahead=%u forgot=%d aged=%llu flagged=%d surplus=%ld stray=%ld loose=%llu\n", (ull)msgs, (ull)orders, (ull)frames, (ull)dead, (ull)lost, (ull)refused, (ull)full_exp, b.hist.size() - 1, (ull)fill_n, (ull)freed, (ull)late,
-                (ull)said_brk, (ull)clears, *std::max_element(epoch, epoch + N), (ull)kills, (ull)gone_, (ull)damaged, (ull)asked, (ull)repeats, b.d.cnt_ox_ahead, int(forgot), (ull)aged, flagged, surplus, stray, (ull)loose);
+                "ahead=%u forgot=%d aged=%llu flagged=%d surplus=%ld stray=%ld loose=%llu paused=%llu met=%llu strict=%llu\n", (ull)msgs, (ull)orders, (ull)frames, (ull)dead, (ull)lost, (ull)refused, (ull)full_exp, b.hist.size() - 1, (ull)fill_n, (ull)freed, (ull)late,
+                (ull)said_brk, (ull)clears, *std::max_element(epoch, epoch + N), (ull)kills, (ull)gone_, (ull)damaged, (ull)asked, (ull)repeats, b.d.cnt_ox_ahead, int(forgot), (ull)aged, flagged, surplus, stray, (ull)loose, (ull)paused, (ull)met, (ull)strict);
     return 0;
 }
 }  // namespace

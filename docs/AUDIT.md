@@ -26,6 +26,10 @@ fixed, so that the marker gets removed.
 | 19 | Two receive lines: a packet that the MAC of a line never ends is glued to the next one of that line, and the two pass as one good packet | needs a MAC that stops in the middle of a packet and says nothing, which the documents do not forbid. Up to 2 messages missing, others repeated or altered, and `cnt_gap` and `cnt_ab_lost` stay 0 | `make -C tests/lines check` (xfail) |
 | 20 | A reset while an order is on its way cuts its frame, and the first order after the reset is lost or glued to it | the design counts that order as sent. Not if the send side of the MAC is reset as well, which no document asks for | `make -C tests/send check` (xfail) |
 | 21 | Two clocks: a core clock slower than the network clock misses short pulses on `risk_exp_clr` | the exposure is not cleared and the stock stays refused, which is the safe side. One network cycle is too short at 8 or 10 ns, two are enough. Not at 5.0 ns or faster, nor with one clock | `make -C tests/send check` (xfail) |
+| 22 | Answers of the exchange: if an order is still open after 256 clears of its stock, its cancel comes off the new count | one order more than the limit allows; with less in the new count it wraps to 4,294,967,196 shares and the stock is refused until the next clear. The clears are counted in 8 bits | `make -C tests/answers check` (xfail) |
+| 23 | Orders that the kill switch takes out of the TX FIFO stay in `pos_open` until a reset | 4 orders of one kill in the test, and only behind a MAC that is not ready at once. No warning, and clearing the exposure does not help | `make -C tests/answers check` (xfail) |
+| 24 | A fill behind a reset, of an order from before it, is in no position | 100 shares bought, `pos_shares` 0, `pos_err` 0; only `cnt_ox_unk` moves, as for any foreign answer | `make -C tests/answers check` (xfail) |
+| 25 | One packet of the exchange with too high a number, and `ox_gap` stays 1 although nothing is missing | no answer is lost, but from then on the signal says nothing | `make -C tests/answers check` (xfail) |
 
 **1. Target part.** All post-route results are for `xc7k70tfbg676-2`. In the FBG676 package a -2 Kintex-7 transceiver reaches 6.6 Gb/s; 10GBASE-R needs 10.3125 (AMD DS182 v2.16, table 56, read in a
 [mirror copy](https://yibeiic-shop.oss-cn-hangzhou.aliyuncs.com/media/store/1/file/20250403/1743664873861207.pdf)). The same table allows 10.3125 Gb/s in the FBG484 package, in which the data sheet also
@@ -247,10 +251,70 @@ core clock, and nothing holds it until it has arrived. In the test stock 0 has u
 - Why no test had shown it: `tb_itch/test_pipeline.py` drains the design and holds the clear for more than 1,000 cycles.
 - Ideas, not tried: one sentence that asks for a pulse, and a pause, longer than a core cycle; or a toggle instead of the level, so that every rising edge arrives however short it is.
 
+**22 to 25. The answers of the exchange.** Commit 03d55cf reads them: a cancel or a refusal gives its shares back to the risk gate, a fill moves them to the position. It is in the author's local `main` and was not on GitHub when this was written, so
+`make -C tests/answers` takes its RTL from the local history. All four are the same with one and with two clocks (6.4 and 5.0 ns) [simulation, checks inside the RTL compiled out, as in hardware]. The rules were
+checked against Nasdaq's own [OUCH 4.2](https://www.nasdaqtrader.com/content/technicalsupport/specifications/TradingProducts/OUCH4.2.pdf) and [UFO 1.0](https://www.nasdaqtrader.com/content/technicalsupport/specifications/TradingProducts/ufo.pdf).
+
+**22. The number of clears comes round.** An order takes the low 8 bits of its stock's number of clears along, so that a cancel from before a clear does not come off the new count. In the test order 1 rests at the exchange, the host clears the
+exposure, three more orders use up the limit of 300 shares, and then order 1 is cancelled:
+
+| Clears while order 1 is open | Exposure before and after the cancel | One more order leaves | Shares sent since the last clear, limit 300 |
+|---|---|---|---|
+| 1, 255, 257 | 300, 300 | no | 300 |
+| **256, 512** | 300, **200** | **yes** | **400** |
+| **256**, and nothing sent since | 0, **4,294,967,196** | no order at all until the next clear | 0 |
+
+- The head of `mdp_order_track.sv` says "the gate can be too strict but never too loose". A comment in `mdp_itch_book.sv` knows of the 256 and calls it "an order would have to be open for 256 clears"; no document for the host does.
+- How likely? Not with immediate-or-cancel orders (`cfg_tif` = 0). With an order that rests all day (99999) one clear every 90 seconds is enough within 6.5 hours. A host has a reason to clear: fills never leave the exposure, so a stock that has bought up to its limit sends nothing more.
+- The check in the RTL (`$fatal`, simulation only) sees only the last line of the table, not the loose one.
+- Ideas, not tried: more bits; or a stock whose number comes round takes no more releases from orders that were sent before.
+
+**23. Orders that never left count as open.** `pos_open` is described as "shares of orders on their way or at the exchange". An order is entered when its frame starts, and that frame can still wait in the TX FIFO when the kill switch throws it away. In the test
+the MAC stands still while orders are decided, the kill comes, and the exchange cancels everything it gets. `pos_open` should be 0:
+
+| Orders decided | Left | Discarded (`cnt_kill`) | `pos_open` in the end | The same without a kill |
+|---|---|---|---|---|
+| 1 | 1 | 0 | 0 | 0 |
+| 3 | 1 | 2 | **200** | 0 |
+| 5 | 1 | 4 | **400** | 0 |
+| 8 | 1 | 7 | **400** | 0 |
+
+- The other three of the 8 were still in the order queue, whose orders are not entered. So `cnt_kill` does not tell how much of `pos_open` is wrong, nor for which stock. `pos_err` stays 0, and every further kill can add to it.
+- A comment in `mdp_itch_top.sv` says such orders stay "in pos_open if their frame had been started, until the host clears it (or a reset)". `risk_exp_clr` clears the exposure and not `pos_open`; only a reset does.
+- The risk gate does not read `pos_open`, so no order leaves because of it. Whoever adds the two, since `mdp_itch_top.sv` says of the exposure "it is position + open shares", gets too much.
+- Why no test had shown it: `test_killed_orders_stay_counted` checks the exposure and not `pos_open`; `test_random_exchange` has no kill.
+
+**24. A fill behind a reset.** `pos_shares` is described as "shares bought since the reset". In the test order 1 is accepted, the design is reset with a new prefix, as [ITCH50.md](ITCH50.md) asks, and the right `cfg_ox_first`, and then the exchange fills order 1.
+The position stays 0 and `pos_err` stays 0. A fill of one of our orders that is not known any more is meant to set `pos_err` for all stocks, but with the old prefix the token counts as somebody else's.
+
+- `cnt_ox_unk` goes to 1, as it does for an answer to another desk's order on the same account. The gate knows nothing of these shares either: the exposure starts at 0 while the order is still open at the exchange.
+- That positions start at 0 with a reset is said. That a warning is missing when one of the old orders is filled afterwards is not.
+- Ideas, not tried: the old prefix as a second one that only gives the warning; or a rule for the host to cancel everything and wait for the answers before a reset.
+
+**25. A gap that never closes.** The case of findings 8 and 18, one packet with a right checksum and a wrong number, here a heartbeat 1,000 or 2^30 too high. Unlike in finding 8 nothing is lost: `ox_next` does not move, and all 21 messages
+behind it are used. But the highest number ever seen is kept, so `ox_gap` stays 1 until the exchange gets there or a reset. The next right heartbeat, which says that nothing is missing, changes nothing. The port says "While ox_gap is 1 the host has to ask for a
+retransmission from here on". A host that does so asks for ever, for messages that do not exist, and a real loss no longer shows in the signal.
+
 *Smaller points*, all in [CLAIMS.md](CLAIMS.md): the limit of 213 orders (finding 10) still stands in the README; "no order leaves until it trades again" leaves out orders that are already in the queue; the sentence on the
 229 orders due leaves out 7 that nobody asked for.
 
 ## Checked without a finding
+
+- **The answers of the exchange, apart from findings 22 to 25**: the exposure is never below the shares at risk and never above the limit, and position, open shares and warnings are right once every answer has arrived. `make -C tests/answers check`
+  [simulation, RTL of 03d55cf, one receive line]:
+  - 48 random runs, half of them with two clocks (6.4 and 5.0 ns): 5.0 million messages, 896,144 orders decided, 1,913,469 messages of the exchange, 618,621 clears, 11,417 uses of the kill switch, 73,080 packets lost on the way back and 72,890 damaged. Up to 4,684 clears of one
+    stock in a run, but never 256 while one of its orders is open, which is finding 22. In 11 of the 12 runs that go beyond the 1,024 orders the design has forgotten some; there every position that is wrong has its warning.
+  - The exchange and its books are written for this test from Nasdaq's two documents. New against `tb_itch/test_exec.py`: a MAC that is not always ready, the kill switch, full order queues, broken trades, orders that live longer than the 1,024 that are remembered
+    (every fourth run), holes inside a packet. In every cycle of the book the exposure may be too high only by shares whose cancel has not arrived, or not longer than 300 cycles ago.
+  - Offsets, lengths and meaning of the seven message types that are used, of the sequence number, the heartbeat and the end of the session agree with the documents. An [older copy of OUCH 4.2](https://m.nasdaqtrader.com/content/technicalsupport/specifications/Tradingproducts/OUCHSpecs.pdf) has a
+    Trade Correction (`F`, with a number of shares) that the current one no longer describes. The design would count it by its number and ignore it, without `pos_err` (from reading, not simulated).
+  - Would it notice a wrong design? 25 of 25 faults planted in the receiver, the order ring, the crossing and the clear are noticed (`make -C tests/answers faults`). A fault in the cycle in which an order and a clear meet shows in only 2 of 12 runs.
+  - The criteria were written down before the first run (aedd230). Corrected after it, all in the bench: packets that lost their first beat, a host so slow that answers came more than 1,024 orders late in every run, and four planted faults that changed nothing.
+    Two real ones passed at first; for them came the comparison with answers on their way, clears aimed at the cycle of a decision, and a count of every intact packet.
+  - Once in 1.5 million refusals for the exposure an order was refused although it would have fitted: another order of the stock and a release had met in one cycle, and the gate knows the release one cycle later. A comment in `mdp_itch_book.sv` says so
+    ("never too early"). It is the safe side, but a refused trigger is used up.
+  - Not covered: metastability, two receive lines, other core clocks than 5.0 ns, `cfg_pos_en` = 0, order sizes other than 100 shares, malformed packets with a right checksum (`tb_itch/test_ouch_rx.py` has them), a reset in the random traffic.
+    A second opinion from `agy` was not to be had (quota).
 
 - **The limit on the exposure and the kill switch while orders are on their way, apart from finding 21**: no order above the limit, none refused that fits, and no clear that acts on another stock. `make -C tests/send check`
   [simulation, RTL of de150da, one receive line]:

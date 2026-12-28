@@ -5,6 +5,10 @@ Fixed before the first run:
     1,024 the design remembers, holes inside a packet.  In every cycle of the book the exposure is at least the shares decided since the last clear minus those the exchange has cancelled or refused, and
     at most the limit; no order is refused for its exposure while that has room.  Once every answer has arrived: exposure, position and warnings are exactly those of the exchange, or, if the design has
     forgotten an order, every position without a warning is right.  An intact packet never counts as a bad one.  Any difference is a finding
+    Added after the first runs, because planted faults passed: in every cycle the exposure is above that only by shares whose answer has not arrived, or not longer than 300 cycles ago; clears aimed at the
+    cycle of a decision, and in every other run long times without one; every intact packet is counted as used or as too early.  Corrected after them: packets on the way back that lost their first beat in
+    the bench, a host so slow that answers came more than 1,024 orders late in every run (now every fourth), and a refusal in the one cycle in which the gate knows a new order and not yet the release that came
+    with it, which a comment in mdp_itch_book.sv describes (counted as `strict`)
   * the traffic counts only if every situation comes up, 256 clears of one stock among them (but never while one of its orders is open)
   * suspicion 22: an order carries 8 bits of the number of clears.  If it is open for 256 clears, its cancel comes off the new count, and more shares than the limit are out.  The head of
     mdp_order_track.sv says "never too loose", a comment in mdp_itch_book.sv names the 256.  Refuted if no order above the limit leaves after 256 and 512 clears.  Controls: 0, 1, 255 and 257
@@ -57,7 +61,7 @@ def test_random(build):
     total["most_clears"] = max(r["most_clears"] for r in rs)
     print(build, total)
     few = ("forgot", "flagged")                                                  # these count runs and stocks
-    assert all(total[k] >= (3 if k in few else 100) for k in total if k != "stray") and total["most_clears"] > 256, total
+    assert all(total[k] >= (3 if k in few else 100) for k in total if k not in ("stray", "strict")) and total["most_clears"] > 256, total
 
 
 @BUILDS
