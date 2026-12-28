@@ -1,5 +1,5 @@
 """Faults planted in the path of the two lines, one at a time: do the cases or the random traffic of lines.cpp notice them?   python3 faults.py   (after `make build`)
-In the build that never doubts a number (FAR_W = 16), so that finding 16 does not hide anything.  The assertions of the RTL are compiled out: the comparison has to notice by itself."""
+The first group in the build that never doubts a number (FAR_W = 16), so that finding 16 does not hide anything.  The assertions of the RTL are compiled out: the comparison has to notice by itself."""
 import os
 import re
 import shutil
@@ -9,6 +9,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RTL = os.environ["RTL_DIR"]
+LOSSES = 16, [["outage", "10", "13", "1"], ["random", "1", "1500"], ["random", "2", "1500"], ["random", "3", "1500"]]
+BROKEN = 7, [["number", "128", "1000", "0"], ["number", "60", "1000", "1"], *(["clock", str(b), "0"] for b in (0, 1, 9, 20, 31)), ["endless", "40"], ["endless", "3000"],
+             *(["fast", str(p)] for p in range(2130, 6400, 40))]      # test_broken.py: line A is broken, line B perfect
 FAULTS = [
     ("none", "mdp_ab_arb.sv", "", ""),
     ("does not wait for the other line", "mdp_ab_arb.sv", "wire         done   = (wait_q >= cfg_hold);", "wire         done   = 1'b1;"),
@@ -19,10 +22,20 @@ FAULTS = [
     ("the verdict on line B is ignored", "mdp_itch_top.sv", ".m_tvalid(b_tvalid), .m_tlast(b_tlast), .m_tuser(b_tuser)", ".m_tvalid(b_tvalid), .m_tlast(b_tlast), .m_tuser()"),
     ("the number of a message is one too high behind a gap", "mdp_itch_frame.sv", "num_q <= gap_q ? seq_q : exp_q;", "num_q <= gap_q ? seq_q + 64'd1 : exp_q;"),
 ]
+N = len(FAULTS)
+FAULTS += [
+    ("none", "mdp_ab_arb.sv", "", ""),
+    ("a packet that was cut in the crossing passes for a good one", "mdp_rx_cdc.sv", "END_BAD = {1'b1, 1'b1,", "END_BAD = {1'b0, 1'b1,"),
+    ("a packet with a hole from the crossing goes on as if nothing were missing", "mdp_rx_cdc.sv", "wire         lose  = s_tvalid &&", "wire         lose  = 1'b0 && s_tvalid &&"),
+    ("messages are used before the MAC's verdict", "mdp_pkt_fifo.sv", "assign rd_valid = vis_q ||", "assign rd_valid = any_q ||"),
+    ("line B's message is taken but not handed on while line A's queue is full", "mdp_ab_arb.sv", "assign o_valid = a_hit || b_hit;", "assign o_valid = a_hit || (b_hit && !a_press);"),
+    ("a number is doubted from 512 on, not from 128", "mdp_itch_frame.sv", "(ahead[63:FAR_W] != '0)", "(ahead[63:FAR_W+2] != '0)"),
+]
 
 
 def one(k):
     name, file, old, new = FAULTS[k]
+    far, cases = LOSSES if k < N else BROKEN
     d = os.path.join(HERE, "build", "faults", str(k))
     shutil.rmtree(d, ignore_errors=True)
     shutil.copytree(RTL, os.path.join(d, "rtl"))
@@ -32,15 +45,15 @@ def one(k):
         assert text.count(old) == 1, (name, text.count(old))
         open(p, "w", encoding="utf-8").write(text.replace(old, new))
     src = [os.path.join(d, "rtl", os.path.basename(x)) for x in os.environ["RTL_FILES"].split()]
-    b = subprocess.run(["verilator", "--cc", "--exe", "--build", "-j", "3", "-O3", "+define+SYNTHESIS", "--x-initial", "unique", "-Wno-fatal", "--top-module", "mdp_itch_top", "-GAB=1", "-GFAR_W=16",
+    b = subprocess.run(["verilator", "--cc", "--exe", "--build", "-j", "3", "-O3", "+define+SYNTHESIS", "--x-initial", "unique", "-Wno-fatal", "--top-module", "mdp_itch_top", "-GAB=1", f"-GFAR_W={far}",
                         "-CFLAGS", "-O1 -std=c++20 -DLINES=2", "--Mdir", d, "-o", "lines", os.path.join(HERE, "lines.vlt"), *src, os.path.join(HERE, "lines.cpp")], capture_output=True, text=True)
     if b.returncode:
         return name, None, b.stderr[-600:]
     seen = []
-    for args in (["outage", "10", "13", "1"], ["random", "1", "1500"], ["random", "2", "1500"], ["random", "3", "1500"]):
+    for args in cases:
         r = subprocess.run([os.path.join(d, "lines"), *args], capture_output=True, text=True, timeout=900).stdout
-        m = re.search(r"missing=(\d+) wrong=(\d+)", r)
-        if not m or m.groups() != ("0", "0"):
+        m = re.search(r"missing=(\d+) wrong=(\d+)(?: altered=(\d+))?", r)
+        if not m or m.groups("0") != ("0", "0", "0"):
             seen.append(" ".join(args[:2]) + ": " + (m.group(0) if m else "no result"))
     return name, seen, ""
 
@@ -48,7 +61,7 @@ def one(k):
 with ThreadPoolExecutor(int(os.environ.get("J", "4"))) as pool:
     bad = 0
     for k, (name, seen, err) in enumerate(pool.map(one, range(len(FAULTS)))):
-        ok = seen is not None and bool(seen) == (k > 0)
+        ok = seen is not None and bool(seen) == bool(FAULTS[k][2])
         bad += not ok
         print(f"{'ok  ' if ok else 'FAIL'} {name}: {err if seen is None else '; '.join(seen) or 'nothing noticed'}", flush=True)
 sys.exit(bad > 0)

@@ -22,6 +22,14 @@ fixed, so that the marker gets removed.
 | 15 | "The true best bid and ask" counts prices only | with their sizes, which the microprice uses, 57.6 % instead of 96.1 % on the eight other windows | `make -C tests/l2 real` |
 | 16 | Two receive lines (`AB` = 1): after an outage of 128 messages or more on one line, its first intact packet is not used, even if the other line has lost that one | the message is missing although it arrived; the design can then buy an offer that is gone. `cnt_ab_lost` counts it | `make -C tests/lines check` (xfail) |
 | 17 | Two receive lines: a loss on both is not reported before the next message | with one line the next heartbeat raises `cnt_gap`; with two, `cnt_gap` and `cnt_ab_lost` stay 0 | `make -C tests/lines check` (xfail) |
+| 18 | Two receive lines: one intact packet of line A whose number is 1 to 127 too high takes away what line B brought intact | up to 127 messages missing and the wrong packet used in their place; the design can buy an offer that both lines have said is gone. Line B alone would have lost nothing. With short pauses `cnt_gap` and `cnt_ab_lost` stay 0 | `make -C tests/lines check` (xfail) |
+| 19 | Two receive lines: a packet that the MAC of a line never ends is glued to the next one of that line, and the two pass as one good packet | needs a MAC that stops in the middle of a packet and says nothing, which the documents do not forbid. Up to 2 messages missing, others repeated or altered, and `cnt_gap` and `cnt_ab_lost` stay 0 | `make -C tests/lines check` (xfail) |
+| 20 | A reset while an order is on its way cuts its frame, and the first order after the reset is lost or glued to it | the design counts that order as sent. Not if the send side of the MAC is reset as well, which no document asks for | `make -C tests/send check` (xfail) |
+| 21 | Two clocks: a core clock slower than the network clock misses short pulses on `risk_exp_clr` | the exposure is not cleared and the stock stays refused, which is the safe side. One network cycle is too short at 8 or 10 ns, two are enough. Not at 5.0 ns or faster, nor with one clock | `make -C tests/send check` (xfail) |
+| 22 | Answers of the exchange: if an order is still open after 256 clears of its stock, its cancel comes off the new count | one order more than the limit allows; with less in the new count it wraps to 4,294,967,196 shares and the stock is refused until the next clear. The clears are counted in 8 bits | `make -C tests/answers check` (xfail) |
+| 23 | Orders that the kill switch takes out of the TX FIFO stay in `pos_open` until a reset | 4 orders of one kill in the test, and only behind a MAC that is not ready at once. No warning, and clearing the exposure does not help | `make -C tests/answers check` (xfail) |
+| 24 | A fill behind a reset, of an order from before it, is in no position | 100 shares bought, `pos_shares` 0, `pos_err` 0; only `cnt_ox_unk` moves, as for any foreign answer | `make -C tests/answers check` (xfail) |
+| 25 | One packet of the exchange with too high a number, and `ox_gap` stays 1 although nothing is missing | no answer is lost, but from then on the signal says nothing | `make -C tests/answers check` (xfail) |
 
 **1. Target part.** All post-route results are for `xc7k70tfbg676-2`. In the FBG676 package a -2 Kintex-7 transceiver reaches 6.6 Gb/s; 10GBASE-R needs 10.3125 (AMD DS182 v2.16, table 56, read in a
 [mirror copy](https://yibeiic-shop.oss-cn-hangzhou.aliyuncs.com/media/store/1/file/20250403/1743664873861207.pdf)). The same table allows 10.3125 Gb/s in the FBG484 package, in which the data sheet also
@@ -123,6 +131,9 @@ In the test the design has sent three orders and is idle. Then `rst` is high for
 - The assertion "frame started without an order" in `mdp_itch_top` sees it. No test had tried a reset shorter than a cycle on the two-clock build.
 - A model of both reset synchronisers with the FIFO says the same without fixed clocks: a pulse that covers one edge of each clock can still bring out a word that was never written; with two edges none came out in
   40 steps of the model, at clock ratios of up to 5 to 1. That is a bounded search, not a proof.
+- **Two receive lines** (`AB` = 1, RTL of de150da) have a second way to it: a reset of 16 cycles while the clock of line A stands still. After 19 of 32 numbers of packets sent before, one message from before the reset goes to the
+  book once more, although nothing comes in [simulation]. It is only believed if its number is below 128, so at the start of the day. The head of `mdp_itch_top.sv` forbids such a reset ("All clocks have to run while `rst` is high"),
+  so this is the weight of that sentence and no further bug. A line whose cable is out may well have no clock; whether it has depends on the transceiver.
 
 **13. Results of an older RTL.** The README's tables come from `docs/regression.txt` (tree 38b264a) and Vivado run 33 (commit 1157ae5), both of 2026-12-25. Commit 22e1cf1 then changed how the framer treats sequence
 numbers (76 lines in `rtl/mdp_itch_frame.sv`, 11 in `rtl/mdp_itch_top.sv`). The README still says "today's RTL [...] meets 156.25 MHz with +0.212 ns". Today's RTL has not been built.
@@ -180,18 +191,161 @@ back after such an outage, its first packet only serves as a proof of the number
 `cnt_ab_lost` are fed by the arbiter, which sees messages only. After 10 heartbeats on each line both are still 0; the next message brings them to 1 and 5 [simulation]. With one line the first heartbeat raises `cnt_gap`. By finding 11 that count is
 the only sign of a wrong book, so in the pause a host that watches it believes in a book that is not right. `cnt_ab_miss_a` and `cnt_ab_miss_b` are no substitute: each also counts the gaps that the other line has filled.
 
+**18. One wrong number on one line.** Below 128 a framer believes a number that is too high; [FIXES.md](FIXES.md), 5, says so for one line. With two lines the arbiter believes it as well, against line B, which is perfect in
+this test: every message intact, once and in order. One packet of 5 messages on line A, with a good verdict of the MAC, says a number that is k too high [simulation, RTL of de150da, `cfg_ab_hold` = 600 cycles, 200 messages]:
+
+| Pause between two packets | Wrong numbers that do harm | Messages of line B that the book never gets | `cnt_gap`, `cnt_ab_lost` |
+|---|---|---|---|
+| 40 cycles | 127 of 127 | k, at most 5 | 0, 0 for every k |
+| 1,000 cycles | 127 of 127 | k, so up to 127 | 0, 0 up to k = 5; then 1, k - 5 |
+| either, k = 0, 128 and more, or a wrong heartbeat | none | 0 | 0, 0 |
+
+- In both cases the 5 messages of the wrong packet go to the book a second time, in the place of the right ones. After a pause longer than `cfg_ab_hold` the arbiter also jumps to the wrong number, and all that line B brings up to
+  there is "old". Such a pause follows 11.8 to 57.6 % of the packets in the eight windows of the README [model; packets rebuilt; `make -C tests/lines pauses`].
+- What it can do: both lines say, intact, that the best offer at level 20 is deleted. The design buys at level 20; the exchange's best offer is at level 40. This happens for k = 1, 60 and 127 after a pause of 1,000 cycles and for k = 1 also
+  after 40. It needs the microprice condition.
+- `cnt_ab_miss_a` goes up by one. It does the same for k = 128, where nothing is lost, and for every loss that the other line repairs.
+- How likely it is: not known. The checksum has to be right, so the error must come from in front of it, for instance from a device on the way that writes a new one. The same holds for what is left of finding 8.
+- An idea, not tried: a gap that only one line shows could wait for a second witness, the other line or the next packet of the same line, as the framer asks for beyond 128. That would delay the first packet behind a real loss.
+
+**19. A packet without an end.** Line A's clock stops inside a packet, and when it runs again the MAC begins with a new one. Neither the crossing nor the framer notices that the old packet had no last beat: they go on counting bytes, and the
+verdict of the second packet passes for both. Line B is perfect again, 100 cycles behind. The clock stopped at each of the 32 beats of a packet and stayed away for 1, 50, 100, 200, 400 or 1,000 cycles [simulation, RTL of de150da]:
+
+- 46 of 192 cases do harm, 23 of 32 beats each after 1 and after 50 cycles. In the worst ones 2 messages are missing or 1 has other bytes than line B's copy. `cnt_gap` and `cnt_ab_lost` stay 0 in all 46.
+- From 100 cycles on nothing happens, because line B's copies have come first by then. So line A has to be back before the other line has caught up. If the clock stays away for good, nothing is lost either.
+- It is a requirement on the MAC that is not written down rather than a fault of the logic: [ITCH50.md](ITCH50.md) asks it to flag damaged frames with `s_tlast`, not to end every frame it has begun. Whether a real MAC leaves one open
+  has not been looked into. One sentence there would settle it, or a check that ends a packet as damaged when no beat has come for some cycles (not tried).
+
+**20. A reset in the middle of an order.** `rst` takes `m_tvalid` away at once, and no beat with `m_tlast` ever follows. A MAC that is not reset together with the design still waits for that end. In the test an order is on its way, the reset comes
+after 1 to 11 of its 12 beats, then two more orders are due under a new token prefix [simulation, RTL of de150da, the same as in the author's local `main` at 07cd7d4; one and two clocks give the same]:
+
+| What stands behind `m_axis` | The order that was cut | First order after the reset | Second one |
+|---|---|---|---|
+| The open-source 10GBASE-R MAC of `tests/moonshot` | ends as a broken frame on the wire | **never leaves**, 11 of 11 | leaves |
+| A sink that takes every beat and ends a frame at `m_tlast`, as a buffer in front of a MAC does | **glued to the next one**: one frame of 99 to 179 bytes | is the second half of that frame, 11 of 11 | leaves |
+| Either one, reset together with the design | cut | leaves | leaves |
+| Either one, reset before the first beat or behind the last | none, or whole | leaves | leaves |
+
+- `cnt_ord` and `lat_cnt` say 2 orders since the reset, while 1 has left whole.
+- The MAC does what it is meant to: it reports the hole (`error_underflow`) and drops everything up to the next end of a frame. The design leaves that signal to whoever wires the MAC; its ports have no input for it.
+- With the plain sink and a cut after 10 or 11 beats, a receiver that goes by the length in the IP header reads the *old* order, with its old token, stock, size and price, behind the reset. Only its last fields are wrong: after 11 beats the
+  minimum quantity, cross type and customer type. Whether an exchange would take it is not known here; the cross type is 0, which is no letter.
+- A reset is no rare event by the documents: it is the only cure for a book that has gone wrong (finding 11), and a new base price needs one. How often it meets an order is not known. An order is on its way for 12 cycles, or longer behind a MAC that
+  makes it wait, and in a burst one follows the other.
+- The TX FIFO has not brought this: in this branch, which does not have it, `mdp_ouch_tx` drives `m_axis` itself and its reset clears `m_tvalid` in the same way (read, not simulated). Neither [ITCH50.md](ITCH50.md) nor
+  [PTP_CDC.md](PTP_CDC.md) says anything about it. ITCH50.md says that nothing is ever aborted.
+- Ideas, not tried: one sentence that the send side of the MAC has to be reset together with the design, which is enough in this test; or an output stage that ends an open frame as damaged before the reset takes effect.
+
+**21. A clear that is never seen.** [ITCH50.md](ITCH50.md) says that the exposure of a stock is "cleared by a rising edge on `risk_exp_clr[symbol]`". With two clocks the bit goes through one register of the network clock and two flops of the
+core clock, and nothing holds it until it has arrived. In the test stock 0 has used up its limit, the clear is high for one or two network cycles of 6.4 ns, and then an order is due, 300 times each [simulation, RTL of de150da, one receive line]:
+
+| Core clock | Refused although cleared, pulse of 1 cycle | Pulse of 2 cycles | 1 - 6.4 ns / period |
+|---|---|---|---|
+| 2.999 and 5.000 ns, and one clock | 0 | 0 | |
+| 7.997 ns | **63** of 300 | 0 | 20 % |
+| 9.973 ns | **106** of 300 | 0 | 36 % |
+
+- Nothing repeats the clear, so the stock stays refused until the next pulse that arrives. `cnt_rej` goes up with every order refused, but no output shows the exposure or that a clear has arrived.
+- It errs on the safe side: no order above the limit left in any run. A core clock of 4.0 ns, the one that was built ([PTP_CDC.md](PTP_CDC.md)), lies between two that miss none. ITCH50.md allows a slower core clock and names no shortest pulse; for `risk_kill` it does, about 20 cycles.
+- The same must hold for two clears of a stock with only one low cycle between them (from reading, not simulated).
+- Why no test had shown it: `tb_itch/test_pipeline.py` drains the design and holds the clear for more than 1,000 cycles.
+- Ideas, not tried: one sentence that asks for a pulse, and a pause, longer than a core cycle; or a toggle instead of the level, so that every rising edge arrives however short it is.
+
+**22 to 25. The answers of the exchange.** Commit 03d55cf reads them: a cancel or a refusal gives its shares back to the risk gate, a fill moves them to the position. It is in the author's local `main` and was not on GitHub when this was written, so
+`make -C tests/answers` takes its RTL from the local history. All four are the same with one and with two clocks (6.4 and 5.0 ns) [simulation, checks inside the RTL compiled out, as in hardware]. The rules were
+checked against Nasdaq's own [OUCH 4.2](https://www.nasdaqtrader.com/content/technicalsupport/specifications/TradingProducts/OUCH4.2.pdf) and [UFO 1.0](https://www.nasdaqtrader.com/content/technicalsupport/specifications/TradingProducts/ufo.pdf).
+
+**22. The number of clears comes round.** An order takes the low 8 bits of its stock's number of clears along, so that a cancel from before a clear does not come off the new count. In the test order 1 rests at the exchange, the host clears the
+exposure, three more orders use up the limit of 300 shares, and then order 1 is cancelled:
+
+| Clears while order 1 is open | Exposure before and after the cancel | One more order leaves | Shares sent since the last clear, limit 300 |
+|---|---|---|---|
+| 1, 255, 257 | 300, 300 | no | 300 |
+| **256, 512** | 300, **200** | **yes** | **400** |
+| **256**, and nothing sent since | 0, **4,294,967,196** | no order at all until the next clear | 0 |
+
+- The head of `mdp_order_track.sv` says "the gate can be too strict but never too loose". A comment in `mdp_itch_book.sv` knows of the 256 and calls it "an order would have to be open for 256 clears"; no document for the host does.
+- How likely? Not with immediate-or-cancel orders (`cfg_tif` = 0). With an order that rests all day (99999) one clear every 90 seconds is enough within 6.5 hours. A host has a reason to clear: fills never leave the exposure, so a stock that has bought up to its limit sends nothing more.
+- The check in the RTL (`$fatal`, simulation only) sees only the last line of the table, not the loose one.
+- Ideas, not tried: more bits; or a stock whose number comes round takes no more releases from orders that were sent before.
+
+**23. Orders that never left count as open.** `pos_open` is described as "shares of orders on their way or at the exchange". An order is entered when its frame starts, and that frame can still wait in the TX FIFO when the kill switch throws it away. In the test
+the MAC stands still while orders are decided, the kill comes, and the exchange cancels everything it gets. `pos_open` should be 0:
+
+| Orders decided | Left | Discarded (`cnt_kill`) | `pos_open` in the end | The same without a kill |
+|---|---|---|---|---|
+| 1 | 1 | 0 | 0 | 0 |
+| 3 | 1 | 2 | **200** | 0 |
+| 5 | 1 | 4 | **400** | 0 |
+| 8 | 1 | 7 | **400** | 0 |
+
+- The other three of the 8 were still in the order queue, whose orders are not entered. So `cnt_kill` does not tell how much of `pos_open` is wrong, nor for which stock. `pos_err` stays 0, and every further kill can add to it.
+- A comment in `mdp_itch_top.sv` says such orders stay "in pos_open if their frame had been started, until the host clears it (or a reset)". `risk_exp_clr` clears the exposure and not `pos_open`; only a reset does.
+- The risk gate does not read `pos_open`, so no order leaves because of it. Whoever adds the two, since `mdp_itch_top.sv` says of the exposure "it is position + open shares", gets too much.
+- Why no test had shown it: `test_killed_orders_stay_counted` checks the exposure and not `pos_open`; `test_random_exchange` has no kill.
+
+**24. A fill behind a reset.** `pos_shares` is described as "shares bought since the reset". In the test order 1 is accepted, the design is reset with a new prefix, as [ITCH50.md](ITCH50.md) asks, and the right `cfg_ox_first`, and then the exchange fills order 1.
+The position stays 0 and `pos_err` stays 0. A fill of one of our orders that is not known any more is meant to set `pos_err` for all stocks, but with the old prefix the token counts as somebody else's.
+
+- `cnt_ox_unk` goes to 1, as it does for an answer to another desk's order on the same account. The gate knows nothing of these shares either: the exposure starts at 0 while the order is still open at the exchange.
+- That positions start at 0 with a reset is said. That a warning is missing when one of the old orders is filled afterwards is not.
+- Ideas, not tried: the old prefix as a second one that only gives the warning; or a rule for the host to cancel everything and wait for the answers before a reset.
+
+**25. A gap that never closes.** The case of findings 8 and 18, one packet with a right checksum and a wrong number, here a heartbeat 1,000 or 2^30 too high. Unlike in finding 8 nothing is lost: `ox_next` does not move, and all 21 messages
+behind it are used. But the highest number ever seen is kept, so `ox_gap` stays 1 until the exchange gets there or a reset. The next right heartbeat, which says that nothing is missing, changes nothing. The port says "While ox_gap is 1 the host has to ask for a
+retransmission from here on". A host that does so asks for ever, for messages that do not exist, and a real loss no longer shows in the signal.
+
 *Smaller points*, all in [CLAIMS.md](CLAIMS.md): the limit of 213 orders (finding 10) still stands in the README; "no order leaves until it trades again" leaves out orders that are already in the queue; the sentence on the
 229 orders due leaves out 7 that nobody asked for.
 
 ## Checked without a finding
 
-- **Two receive lines, apart from findings 16 and 17**: nothing lost, repeated or out of order. `make -C tests/lines check` compares what the book is handed with a plain set: every message that came intact on at least one
+- **The answers of the exchange, apart from findings 22 to 25**: the exposure is never below the shares at risk and never above the limit, and position, open shares and warnings are right once every answer has arrived. `make -C tests/answers check`
+  [simulation, RTL of 03d55cf, one receive line]:
+  - 48 random runs, half of them with two clocks (6.4 and 5.0 ns): 5.0 million messages, 896,144 orders decided, 1,913,469 messages of the exchange, 618,621 clears, 11,417 uses of the kill switch, 73,080 packets lost on the way back and 72,890 damaged. Up to 4,684 clears of one
+    stock in a run, but never 256 while one of its orders is open, which is finding 22. In 11 of the 12 runs that go beyond the 1,024 orders the design has forgotten some; there every position that is wrong has its warning.
+  - The exchange and its books are written for this test from Nasdaq's two documents. New against `tb_itch/test_exec.py`: a MAC that is not always ready, the kill switch, full order queues, broken trades, orders that live longer than the 1,024 that are remembered
+    (every fourth run), holes inside a packet. In every cycle of the book the exposure may be too high only by shares whose cancel has not arrived, or not longer than 300 cycles ago.
+  - Offsets, lengths and meaning of the seven message types that are used, of the sequence number, the heartbeat and the end of the session agree with the documents. An [older copy of OUCH 4.2](https://m.nasdaqtrader.com/content/technicalsupport/specifications/Tradingproducts/OUCHSpecs.pdf) has a
+    Trade Correction (`F`, with a number of shares) that the current one no longer describes. The design would count it by its number and ignore it, without `pos_err` (from reading, not simulated).
+  - Would it notice a wrong design? 25 of 25 faults planted in the receiver, the order ring, the crossing and the clear are noticed (`make -C tests/answers faults`). A fault in the cycle in which an order and a clear meet shows in only 2 of 12 runs.
+  - The criteria were written down before the first run (aedd230). Corrected after it, all in the bench: packets that lost their first beat, a host so slow that answers came more than 1,024 orders late in every run, and four planted faults that changed nothing.
+    Two real ones passed at first; for them came the comparison with answers on their way, clears aimed at the cycle of a decision, and a count of every intact packet.
+  - Once in 1.5 million refusals for the exposure an order was refused although it would have fitted: another order of the stock and a release had met in one cycle, and the gate knows the release one cycle later. A comment in `mdp_itch_book.sv` says so
+    ("never too early"). It is the safe side, but a refused trigger is used up.
+  - Not covered: metastability, two receive lines, other core clocks than 5.0 ns, `cfg_pos_en` = 0, order sizes other than 100 shares, malformed packets with a right checksum (`tb_itch/test_ouch_rx.py` has them), a reset in the random traffic.
+    A second opinion from `agy` was not to be had (quota).
+
+- **The limit on the exposure and the kill switch while orders are on their way, apart from finding 21**: no order above the limit, none refused that fits, and no clear that acts on another stock. `make -C tests/send check`
+  [simulation, RTL of de150da, one receive line]:
+  - 60 random runs, with one clock and with core clocks of 2.999, 5.000, 7.997 and 9.973 ns: 2.3 million messages, 147,283 orders decided, 277,786 refused with the exposure among the reasons, 226,259 clears. The limit is 1 to 6 orders, a clear comes at any moment, also for several
+    stocks at once. The reference counts by ITCH50.md: every order decided, also one that is lost or discarded later. The rules for the queue, the TX FIFO and the kill switch hold at all these clocks as well.
+  - With two clocks no document says when a clear takes effect, so for up to 8 core cycles behind it both answers pass. That was so for less than 1 % of the decisions. The clears there last at least 2 cycles.
+  - The kill switch: with the 20 cycles that ITCH50.md asks for, no order decided before its end began behind its start, 900 tries at each clock. For a single order that waits for nothing 8 cycles are enough at all four core clocks and 6 are not at
+    8 and 10 ns (`build/two/send kill <ps> <cycles> 900`), so the 20 have a reserve.
+  - Would it notice a wrong design? 12 of 12 faults planted in the exposure, its clear and its limit are noticed (`make -C tests/send faults`, one clock), and the 19 from before still are.
+  - The criteria were written down before the first run (a7f1d20). Corrected after it: a control that expected discarded orders where, with one clock, none ever waits.
+  - Not covered: metastability (the flops of this simulation are ideal), two receive lines, the size of the order other than 100 shares, limits that change during the traffic, the values of the latencies. A second opinion from `agy` was not to be had (quota).
+
+- **The way of an order to the MAC, apart from finding 20**: every order that is decided leaves whole, in order and once, or is counted. `make -C tests/send check` [simulation, RTL of de150da, one receive line]:
+  - 48 random runs, half of them with two clocks (6.4 and 5.0 ns): 1.8 million messages, 306,259 orders. 227,385 left, 41,463 were discarded by the kill switch and 37,411 lost, one clock: only with a full queue; two clocks: with 120 or more of its 128 places taken as the reading side sees it.
+    `cnt_ord`, `cnt_rej`, `cnt_ovf`, `cnt_kill` and `lat_cnt` agree with that. No order from before a kill began later than one cycle behind the edge that registers it, and no offered beat was taken back or changed.
+  - Whether an order is due comes from a reference written for this test: a window, a threshold and a collar per stock, halts, and in half of the runs the guard against a crossed book. It knows one sell and one buy order per stock, so this is no test of the book.
+  - Would it notice a wrong design? 19 of 19 faults planted in the TX FIFO, its wiring, the transmitter, the limits per stock and the guard (`make -C tests/send faults`, one clock). Two more change nothing, because the situation they need cannot come up;
+    a check for it stayed silent in the 8 runs, and a looser one did not.
+  - The criteria were written down before the first run (df223b9). Corrected after it: the traffic, which at first never filled the queue, limits that were the same for all stocks, and an order that with two clocks the test itself counted as discarded
+    although it had been lost.
+  - Not covered: the microprice condition, limits that change during the traffic, a kill of less than 20 cycles with two clocks (ITCH50.md asks for 20), the values of the latencies, a reset in the random traffic. A second opinion from `agy` was not to be had
+    (quota).
+
+- **Two receive lines, apart from findings 16 to 19**: nothing lost, repeated or out of order. `make -C tests/lines check` compares what the book is handed with a plain set: every message that came intact on at least one
   line [simulation, RTL of de150da, one core clock, three clocks 6.399 to 6.401 ns].
   - 40 random runs with bursts of losses, damaged packets, heartbeats, up to 200 cycles between the lines and a book that makes the arbiter wait, in the build that does not doubt numbers: 597,834 messages due, none missing.
-  - Would it notice a wrong design? 7 of 7 faults planted in arbiter, framer and top level (`make -C tests/lines faults`). At first one of them passed, because the traffic had only Adds and the book never made the arbiter wait. Since
-    then every third message is a Replace.
-  - Read, but not tested here: the crossing with clocks further apart, the transmit FIFO, the windows per stock and the guard against a crossed book.
-  - Not covered: two lines together with a separate core clock, waits longer than `cfg_ab_hold`, more than 144 waiting messages. A second opinion from `agy` was not to be had (quota).
+  - A broken line A next to a perfect line B. The book gets exactly what line B brings if line A's clock dies at any beat of a packet and stays away, if a packet does not end for 40, 200 or 3,000 beats, and if line A's clock is too fast,
+    107 periods from 2.13 to 6.37 ns, so that the crossing cuts packets. After a reset with all clocks running nothing old comes back. The criteria were written down before the first run (c40b382); most of the clock periods, the contents of the packet without an end and the trade of finding 18 came later.
+  - Would it notice a wrong design? 12 of 12 faults planted in arbiter, crossing, framer, hold FIFO and top level (`make -C tests/lines faults`). At first one of them passed, because the traffic had only Adds and the book never made the
+    arbiter wait. Since then every third message is a Replace.
+  - Not covered: two lines together with a separate core clock, lines further apart than `cfg_ab_hold`, more than 144 waiting messages, a broken line B next to a perfect line A. A second opinion from `agy` was not to be had (quota).
 
 - **What would a sceptical reviewer reject?** (backlog R4) [GAPS.md](research/GAPS.md): 13 objections, each with the experiment that answers it and the result that would end the claim. Today the work would be rejected.
   - Tried for it: what forwarding costs. Against books that wait, the order table costs 22 to 83 LUTs (below 1 % of the book) and the top of book 952 to 1,059 (6 to 7 %) [estimate: Yosys, four flows, no clock speed; `make -C tests/gaps area`].
