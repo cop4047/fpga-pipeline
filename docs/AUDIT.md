@@ -300,6 +300,24 @@ retransmission from here on". A host that does so asks for ever, for messages th
 
 ## Checked without a finding
 
+- **The order tracker that looks and writes in separate cycles, and the register behind the order queue**: every answer counts once and exactly as the table in the head of `mdp_order_track.sv` says, for every timing of orders, answers and
+  resets. `make -C tests/track check` [formal, RTL of 0d8b971 and of 5846ea0, both only in the author's local `main` when this was written; the files here fit the newer one]:
+  - Proved at the size that is built (8 stocks, 1,024 orders) and at two small ones, for any length of time: an order that leaves is entered after two cycles at most. A record is taken every third cycle, and position, open shares, `pos_err`, release and events are those of a
+    ledger that does one thing at a time. An order that has lost its place in the ring is unknown from that very cycle on. New in 5846ea0: an order that never left takes its open shares along and nothing else, waits two cycles at most, and keeps no record from coming in. A fill or
+    a broken trade with a token from before a reset sets `pos_err` and changes nothing else.
+  - Proved as well: the transmitter takes orders at least 12 cycles apart and numbers them 1, 2, 3 ... from the reset on, which the tracker relies on. The order queue with its output register (120 bits x 128, and 4 x 4) loses, repeats and changes no word, for any two clocks.
+  - What the tracker's proof takes for granted: no answer names an order in the very cycle in which that order is entered. Without this the tracker gives back the shares of the order that had the place before (`make -C tests/track early`). At that moment the
+    order has 12 beats still to go, so no real answer can do it. And, for 5846ea0, that the number of an order that never left is the right one. It comes from a counter in `mdp_itch_top.sv`, which is in no proof; what is known of it is simulation, below.
+  - Would it notice a wrong design? 39 of 39 faults planted in the tracker, the transmitter and the queue break a promise at the ports (`make -C tests/track faults`). Three more edits are proved to change nothing.
+  - The promises on 5846ea0 were written down before the first run on it (b053881) and have not changed since. Corrected in the checker: a bound that was missing for one of its own counters, without which the proof for the transmitter did not close; and
+    faults in the queue, which at first counted as noticed by a statement about a register.
+  - Findings 22 to 25 with 5846ea0, where the author has marked them as fixed: all 12 strict xfails of `tests/answers` in the version of this branch turn red, so in those cases the bugs are gone. The random runs of that version fail there too. Of 24 runs looked at one by one 18 do, all with the same message: `pos_open` is
+    0 although orders never left. That is what the fix for finding 23 is for, and the bench still expected the old value. The version of the author's commit passes:
+    32 tests, 4.9 million random messages, 6,238 orders that had a number and never left, and `pos_open` 0 at the end of every run in which no order had been forgotten [simulation].
+  - With 0d8b971, before those fixes, `tests/answers` passes unchanged: 4.9 million random messages without a difference, 22 to 25 still open. The same seeds gave 5.0 million with 03d55cf, and still do.
+  - Not covered: the receiver of the answers, the wiring in `mdp_itch_top.sv`, the epochs in the book, metastability beyond the model in [formal/README.md](../formal/README.md), more than 2^32 - 3 orders without a reset, Vivado's netlist.
+    A second opinion from `agy` was not to be had (quota).
+
 - **The answers of the exchange, apart from findings 22 to 25**: the exposure is never below the shares at risk and never above the limit, and position, open shares and warnings are right once every answer has arrived. `make -C tests/answers check`
   [simulation, RTL of 03d55cf, one receive line]:
   - 48 random runs, half of them with two clocks (6.4 and 5.0 ns): 5.0 million messages, 896,144 orders decided, 1,913,469 messages of the exchange, 618,621 clears, 11,417 uses of the kill switch, 73,080 packets lost on the way back and 72,890 damaged. Up to 4,684 clears of one

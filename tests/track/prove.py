@@ -90,6 +90,11 @@ def build(name, proof, file=None):
     os.makedirs(out, exist_ok=True)
     two = top == "async_fifo_props"
     checker = os.path.join(SRC, "formal/async_fifo.sv") if two else top + ".sv"
+    if two and "-DPORTS" in opt:                                                  # that checker has no such switch: a copy without its statements about registers
+        text, n = re.subn(r"(?m)^ *i_\w+: +assert .*\n", "", open(checker, encoding="utf-8").read())
+        assert n == 11, f"{n} statements about registers in {checker}"
+        checker = os.path.join(out, "ports.sv")
+        open(checker, "w", encoding="utf-8").write(text)
     script = f"read_slang -DSYNTHESIS {opt} {' '.join(f'-G {k}={v}' for k, v in par.items())} --top {top} {file or os.path.join(SRC, design)} {checker}; "
     if two:                                                                      # two clocks: every flip-flop looks at its clock in each global step, as in formal/prove.py
         script += f"read_verilog -formal -sv {SRC}/formal/gstep.v; hierarchy -check -top {top}; proc; flatten; opt -full; memory -nordff -nomap; clk2fflogic; opt -full; dffunmap"
@@ -159,7 +164,7 @@ def main():
         ok = True
         with ThreadPoolExecutor(a.j) as pool:
             for what, v, text in pool.map(fault, range(len(F))):
-                good = v is (True if what.startswith("SAME") else False)
+                good = v is True if what.startswith("SAME") else v is False and all(p.startswith("a_") for p in text.split())
                 ok &= good
                 print(f"{'ok  ' if good else 'FAIL'} {what}: { {True: 'proved the same', False: 'noticed,', None: 'no answer,'}[v]} {text}", flush=True)
     return 0 if ok else 1
