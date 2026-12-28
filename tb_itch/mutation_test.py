@@ -931,7 +931,8 @@ EXEC_MUTANTS = [
     (OXR, "if (right_q || (some_q && fits_q == '1)) agree_q <= 1'b1;", "if (right_q || some_q) agree_q <= 1'b1;", "rx: one message that was used counts against a gap (finding 26)"),
     (OXR, "if (right_q || (some_q && fits_q == '1)) agree_q <= 1'b1;", "if (some_q && fits_q == '1) agree_q <= 1'b1;", "rx: a second heartbeat does not count"),
     (OXR, "if (some_q && fits_q != '1)              fits_q", "if (fits_q != '1)                        fits_q", "rx: repeats and old heartbeats counted as used packets"),
-    (OXR, "if (some_q && fits_q != '1)              fits_q", "if (some_q)                              fits_q", "rx: the count of used packets comes round"),
+    # equivalent: the packet that takes the count round sets agree_q, and only what clears the count takes that back
+    (OXR, "if (some_q && fits_q != '1)              fits_q", "if (some_q)                              fits_q", "rx: the count of used packets comes round (equivalent)"),
     (OXR, "                    fits_q  <= '0;\n", "", "rx: used packets from before a new gap counted against it"),
     (OXR, "parameter int FITS = 16", "parameter int FITS = 8", "rx: eight used packets are enough"),
     (OXR, "                    agree_q <= 1'b0;\n                    fits_q", "                    fits_q", "rx: what fitted before a new gap counts against it"),

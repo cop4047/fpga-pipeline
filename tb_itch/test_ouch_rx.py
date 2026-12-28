@@ -277,6 +277,9 @@ async def test_late_heartbeat(dut):
         for n, gap in ((X.FITS - 1, 1), (X.FITS, 0)):
             await e.start()
             await steps((hb(50), 1, 1), (S(1, 4), 4, 1), *((S(4 + i, 5 + i), 5 + i, 1) for i in range(n - 1)), (S(1, 4), 3 + n, 1), (hb(3), 3 + n, 1), (hb(3 + n), 3 + n, gap))
+        # nor do any number of them bring the count to the point where one used packet is enough
+        await e.start()
+        await steps((hb(50), 1, 1), (S(1, 4), 4, 1), *(((S(1, 4), S(3, 4), hb(3))[i % 3], 4, 1) for i in range(X.FITS + 2)), (S(4, 5), 5, 1), (hb(5), 5, 1), (hb(5), 5, 0))
         # a higher number starts the count again
         await e.start()
         await steps((hb(50), 1, 1), *((S(1 + i, 2 + i), 2 + i, 1) for i in range(X.FITS - 1)), (hb(51), X.FITS, 1), (S(X.FITS, X.FITS + 1), X.FITS + 1, 1), (hb(X.FITS + 1), X.FITS + 1, 1),

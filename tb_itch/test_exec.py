@@ -36,6 +36,7 @@ class Desk(Env):
             self.dut.rst.value = 1
             for _ in range(4):
                 await RisingEdge(self.dut.clk)
+            assert int(self.dut.ox_next.value) == first          # a host that resets twice in a row reads it here
             self.dut.rst.value = 0
             while not int(self.dut.o_ready.value) or int(self.dut.rst.value):
                 await RisingEdge(self.dut.clk)
