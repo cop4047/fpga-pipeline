@@ -1,0 +1,152 @@
+// mdp_order_track -- what has become of every order: net position and open shares per stock, and the shares that the risk gate may count as free again.
+//
+// The last 2^AW orders are in a ring, addressed by the low bits of the order counter in the token.  The counter has no holes, so an order is in the ring if and only if its
+// number is one of the last 2^AW that were sent: no valid bits, no tags, nothing to clear after a reset.  An entry holds the stock, the epoch of the exposure
+// counter (see mdp_itch_book) and the shares that may still be executed (`live`).
+//
+//   sent          live = shares                                     open += shares
+//   accepted      live > accepted: the difference is released       open -= difference
+//   executed      live -= shares                                    open -= shares, position += shares          nothing is released
+//   cancelled     live -= shares, which are released                open -= shares
+//   rejected, or accepted and dead: all of live is released
+//   trade broken  the message names no number of shares.  Nothing changes, and pos_err of the stock is set: the position is too high, the exposure as well
+//
+// So the exposure of the risk gate, shares sent minus shares released, is position + open shares + what has not left yet.  It only goes down for a message that
+// says so, by no more than the order still had: whatever is lost, late or sent twice, the gate can be too strict but never too loose.
+//
+// pos_err stays set until a reset: the position of the stock is not to be trusted.  Set by a broken trade, by more shares executed or cancelled than were open, and for all stocks by an
+// execution, a broken trade or a malformed message for one of our tokens that is not in the ring.
+//
+// The strategy only buys, so the position never goes below 0.
+//
+// One record takes three cycles (read, look, write), and one more if an order is sent in the last of them.
+module mdp_order_track #(
+    parameter int SYM_W = 3,
+    parameter int EP_W  = 8,
+    parameter int AW    = 10
+) (
+    input  logic             clk,
+    input  logic             rst,
+    // an order leaves: numbers 1, 2, 3 ... without a hole
+    input  logic             tx_v,
+    input  logic [31:0]      tx_id,
+    input  logic [SYM_W-1:0] tx_sym,
+    input  logic [EP_W-1:0]  tx_ep,
+    input  logic [19:0]      tx_qty,
+    // records of mdp_ouch_rx
+    input  logic             i_valid,
+    input  logic [2:0]       i_kind,
+    input  logic             i_ours,
+    input  logic [31:0]      i_id,
+    input  logic [31:0]      i_shares,
+    output logic             i_rd,
+    // shares that are free again: pulse
+    output logic             rel_v,
+    output logic [SYM_W-1:0] rel_sym,
+    output logic [EP_W-1:0]  rel_ep,
+    output logic [19:0]      rel_sh,
+    // stock i at [32*i +: 32]
+    output logic [(1<<SYM_W)*32-1:0] pos,
+    output logic [(1<<SYM_W)*32-1:0] open,
+    output logic [(1<<SYM_W)-1:0]    pos_err,
+    output logic             ev_unk,           // a message about an order that is not ours or not in the ring any more
+    output logic             ev_rej,
+    output logic             ev_brk
+);
+    localparam logic [2:0] ACC = 3'd0, DEAD = 3'd1, EXE = 3'd2, CXL = 3'd3, REJ = 3'd4, BRK = 3'd5, ERR = 3'd6;
+    localparam int N_SYM = 1 << SYM_W;
+    typedef struct packed {
+        logic [SYM_W-1:0] sym;
+        logic [EP_W-1:0]  ep;
+        logic [19:0]      live;
+    } ent_t;
+    localparam int EW = $bits(ent_t);
+
+    (* ram_style = "block" *) logic [EW-1:0] ring [0:(1<<AW)-1];
+    ent_t        e;                                           // entry of the record in work
+    logic [31:0] sent_q;                                      // number of the last order that was sent
+    logic [1:0]  st;                                          // 0 idle, 1 the RAM reads, 2 the entry is there
+    logic [2:0]  k_q;
+    logic        ours_q;
+    logic [31:0] id_q, sh_q;
+
+    // ---- the entry is there: what does the message do?
+    // The ring is asked with the present number of orders: if the place has been given away since the read, the order is not in it any more.
+    wire         known = ours_q && id_q != '0 && id_q <= sent_q && ((sent_q - id_q) >> AW) == '0;
+    wire         over  = (sh_q[31:20] != '0) || (sh_q[19:0] > e.live);
+    logic [19:0] off, rel;                                    // shares taken off the order; released
+    logic [31:0] fill;                                        // executed
+    logic        bad;
+    always_comb begin
+        off = '0; rel = '0; bad = 1'b0;
+        case (k_q)
+            ACC:       if (!over) begin off = e.live - sh_q[19:0]; rel = off; end
+            DEAD, REJ: begin off = e.live; rel = off; end
+            CXL:       begin off = over ? e.live : sh_q[19:0]; rel = off; bad = over; end
+            EXE:       begin off = over ? e.live : sh_q[19:0]; bad = over; end
+            default:   bad = 1'b1;                            // BRK, ERR
+        endcase
+        fill = (k_q == EXE) ? sh_q : '0;                      // what the exchange says, even if it is more than was open
+    end
+    wire         go = (st == 2'd2) && !tx_v;                  // the RAM has one write port, and an order that leaves cannot wait
+    wire         wr = go && known;
+    assign i_rd = (st == 2'd0);
+
+    wire             we    = tx_v || wr;
+    wire  [AW-1:0]   waddr = tx_v ? tx_id[AW-1:0] : id_q[AW-1:0];
+    wire  [EW-1:0]   wdata = tx_v ? {tx_sym, tx_ep, tx_qty} : {e.sym, e.ep, e.live - off};
+    always_ff @(posedge clk) begin
+        if (we) ring[waddr] <= wdata;
+        if (st == 2'd1) e <= ring[id_q[AW-1:0]];
+    end
+
+    always_ff @(posedge clk) begin
+        if (st == 2'd0) begin
+            k_q <= i_kind; ours_q <= i_ours; id_q <= i_id; sh_q <= i_shares;
+        end
+        if (rst) st <= 2'd0;
+        else case (st)
+            2'd0:    if (i_valid) st <= 2'd1;
+            2'd1:    st <= 2'd2;
+            default: if (go) st <= 2'd0;
+        endcase
+        if (rst)       sent_q <= '0;
+        else if (tx_v) sent_q <= tx_id;
+
+        rel_v   <= wr && !rst && rel != '0;
+        rel_sym <= e.sym;
+        rel_ep  <= e.ep;
+        rel_sh  <= rel;
+        ev_unk  <= go && !known && !rst;
+        ev_rej  <= go && known && !rst && k_q == REJ;
+        ev_brk  <= go && known && !rst && k_q == BRK;
+    end
+
+    // ---- per stock: one adder each for open shares, since an order that leaves and a record never write in the same cycle
+    for (genvar i = 0; i < N_SYM; i++) begin : g_sym
+        logic [31:0] pos_q, open_q;
+        logic        err_q;
+        wire         mine = wr && e.sym == SYM_W'(i);
+        wire         out  = tx_v && tx_sym == SYM_W'(i);
+        always_ff @(posedge clk)
+            if (rst) begin
+                pos_q <= '0; open_q <= '0; err_q <= 1'b0;
+            end else begin
+                if (out)       open_q <= open_q + 32'(tx_qty);
+                else if (mine) open_q <= open_q - 32'(off);
+                if (mine)      pos_q  <= pos_q + fill;
+                if ((mine && bad) || (go && !known && ours_q && (k_q == EXE || k_q == BRK || k_q == ERR))) err_q <= 1'b1;
+            end
+        assign pos[32*i +: 32]  = pos_q;
+        assign open[32*i +: 32] = open_q;
+        assign pos_err[i]       = err_q;
+    end
+
+`ifndef SYNTHESIS
+    always_ff @(posedge clk) if (!rst && !$isunknown(tx_v)) begin
+        if (tx_v && tx_id != sent_q + 32'd1)              $fatal(1, "mdp_order_track: a hole in the order numbers");
+        if (wr && open[32*e.sym +: 32] < 32'(off))        $fatal(1, "mdp_order_track: open shares below 0");
+        if (wr && rel != '0 && k_q == EXE)                $fatal(1, "mdp_order_track: an execution releases shares");
+    end
+`endif
+endmodule

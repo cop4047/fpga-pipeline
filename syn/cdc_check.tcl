@@ -2,7 +2,7 @@
 #   source it with a routed design open and `out` set to the report folder (build.tcl does).  Sets cdc_ok to 1 or 0.
 # Passes only if
 #   (1) both directions really have timed crossings, and every one of them is a set_max_delay -datapath_only path with slack >= 0,
-#   (2) every set_bus_skew is met (four pointer buses),
+#   (2) every set_bus_skew is met (six pointer buses),
 #   (3) the order table has a real read enable,
 #   (4) report_cdc has no Critical and no Warning left after the waivers below.  Each waiver is tied to the pins it is about and is
 #       created only if the netlist has the structure that makes the crossing safe, so a new crossing, or an old one that lost its
@@ -30,7 +30,7 @@ if {$en_ok} {
 } else { set cdc_ok 0 }
 
 # CDC-15, FIFO word -> flop: safe because the flop only takes the word when one is accepted, so the clock enable must be real.
-foreach fifo {u_msg_fifo u_ord_fifo} {
+foreach fifo {u_msg_fifo u_ord_fifo u_rel_fifo} {
     set from [get_pins -hierarchical -filter "NAME =~ *$fifo/mem_reg*/CLK"]
     set to {}
     set bare 0
@@ -50,7 +50,7 @@ foreach fifo {u_msg_fifo u_ord_fifo} {
 
 # CDC-6, more than one bit through a synchroniser: safe for a Gray code whose skew is bounded (checked below), and for the
 # exposure clears, which are independent single bits.
-foreach s {u_msg_fifo/u_w2r u_msg_fifo/u_r2w u_ord_fifo/u_w2r u_ord_fifo/u_r2w u_risk} {
+foreach s {u_msg_fifo/u_w2r u_msg_fifo/u_r2w u_ord_fifo/u_w2r u_ord_fifo/u_r2w u_rel_fifo/u_w2r u_rel_fifo/u_r2w u_risk} {
     set to   [get_pins -hierarchical -filter "NAME =~ *$s/s1_reg*/D"]
     set from [all_fanin -flat -startpoints_only $to]
     create_waiver -type CDC -id CDC-6 -from $from -to $to -description [expr {$s eq "u_risk" ? "independent single bits" : "Gray code with set_bus_skew"}]
@@ -91,4 +91,4 @@ set skew_rpt [report_bus_skew -return_string]
 set skew  [regexp -all {Slack \(VIOLATED\)} $skew_rpt]
 set nskew [regexp -all {Slack \(MET\)} $skew_rpt]
 puts "CDC report_cdc: [llength $left] kinds of Critical or Warning crossing without a waiver $left.  Bus skew: $nskew constraints met, $skew violated"
-if {[llength $left] > 0 || $skew > 0 || $nskew < 4} { set cdc_ok 0 }
+if {[llength $left] > 0 || $skew > 0 || $nskew < 6} { set cdc_ok 0 }

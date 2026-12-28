@@ -11,6 +11,9 @@
 #   make TOP=arb               mdp_ab_arb alone, against a Python model in every cycle
 #   make TOP=rxcdc             mdp_rx_cdc alone: two clocks, frames that do not fit
 #   make TOP=ab [ASYNC=1]      the whole pipeline with two receive lines on clocks of their own (AB = 1)
+#   make TOP=ouchrx            mdp_ouch_rx alone: the exchange's answers (UFO packets with OUCH 4.2 messages)
+#   make TOP=track             mdp_order_track alone, with a ring of 8 orders and 4 stocks
+#   make TOP=exec [ASYNC=1]    the whole pipeline with an exchange that answers: position, open shares, exposure
 #   make TOP=hist              mdp_lat_hist unit tests (one event per cycle, against a Python histogram)
 #   make TOP=pipeline SYM_W=2 ORD_AW=10    another size (4 symbols, 4,096 orders in 1,024 sets); also for TOP=book
 #   make TOP=rtc               mdp_ptp_rtc unit tests (cycle-exact against a Python model)
@@ -37,6 +40,15 @@ COCOTB_TEST_MODULES = test_arb
 else ifeq ($(TOP),rxcdc)
 COCOTB_TOPLEVEL     = mdp_rx_cdc
 COCOTB_TEST_MODULES = test_rx_cdc
+else ifeq ($(TOP),ouchrx)
+COCOTB_TOPLEVEL     = mdp_ouch_rx
+COCOTB_TEST_MODULES = test_ouch_rx
+else ifeq ($(TOP),track)
+COCOTB_TOPLEVEL     = mdp_order_track
+COCOTB_TEST_MODULES = test_order_track
+else ifeq ($(TOP),exec)
+COCOTB_TOPLEVEL     = mdp_itch_top
+COCOTB_TEST_MODULES = test_exec
 else ifeq ($(TOP),book)
 COCOTB_TOPLEVEL     = mdp_itch_book
 COCOTB_TEST_MODULES = test_book
@@ -70,11 +82,11 @@ export CORE_PHASE_PS
 
 RTL_DIR = $(abspath $(CURDIR)/../rtl)
 VERILOG_SOURCES = $(RTL_DIR)/mdp_itch_unit.sv $(RTL_DIR)/mdp_itch_frame.sv
-ifneq ($(filter pipeline ab,$(TOP)),)
+ifneq ($(filter pipeline ab exec,$(TOP)),)
 VERILOG_SOURCES += $(RTL_DIR)/mdp_fifo.sv $(RTL_DIR)/mdp_pkt_fifo.sv $(RTL_DIR)/mdp_itch_book.sv $(RTL_DIR)/mdp_ouch_tx.sv $(RTL_DIR)/mdp_tx_fifo.sv \
                    $(RTL_DIR)/mdp_sync2.sv $(RTL_DIR)/mdp_async_fifo.sv $(RTL_DIR)/mdp_rst_sync.sv \
                    $(RTL_DIR)/mdp_ptp_rtc.sv $(RTL_DIR)/mdp_lat_stats.sv $(RTL_DIR)/mdp_lat_hist.sv \
-                   $(RTL_DIR)/mdp_rx_cdc.sv $(RTL_DIR)/mdp_ab_arb.sv $(RTL_DIR)/mdp_itch_top.sv
+                   $(RTL_DIR)/mdp_rx_cdc.sv $(RTL_DIR)/mdp_ab_arb.sv $(RTL_DIR)/mdp_ouch_rx.sv $(RTL_DIR)/mdp_order_track.sv $(RTL_DIR)/mdp_itch_top.sv
 endif
 ifeq ($(TOP),book)
 VERILOG_SOURCES = $(RTL_DIR)/mdp_itch_book.sv
@@ -100,17 +112,26 @@ endif
 ifeq ($(TOP),rxcdc)
 VERILOG_SOURCES = $(RTL_DIR)/mdp_sync2.sv $(RTL_DIR)/mdp_async_fifo.sv $(RTL_DIR)/mdp_rx_cdc.sv
 endif
+ifeq ($(TOP),ouchrx)
+VERILOG_SOURCES = $(RTL_DIR)/mdp_pkt_fifo.sv $(RTL_DIR)/mdp_ouch_rx.sv
+endif
+ifeq ($(TOP),track)
+VERILOG_SOURCES = $(RTL_DIR)/mdp_order_track.sv
+endif
 ifeq ($(TOP),rtc)
 VERILOG_SOURCES = $(RTL_DIR)/mdp_ptp_rtc.sv
 endif
 
 ifeq ($(SIM),icarus)
 COMPILE_ARGS += -g2012
-ifneq ($(filter pipeline ab,$(TOP)),)
+ifneq ($(filter pipeline ab exec,$(TOP)),)
 COMPILE_ARGS += -Pmdp_itch_top.ASYNC_CORE=$(ASYNC) -Pmdp_itch_top.SYM_W=$(SYM_W) -Pmdp_itch_top.ORD_AW=$(ORD_AW)
 endif
 ifeq ($(TOP),ab)
 COMPILE_ARGS += -Pmdp_itch_top.AB=1
+endif
+ifeq ($(TOP),track)
+COMPILE_ARGS += -Pmdp_order_track.SYM_W=2 -Pmdp_order_track.AW=3
 endif
 ifeq ($(TOP),arb)
 COMPILE_ARGS += -Pmdp_ab_arb.W=16

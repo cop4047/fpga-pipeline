@@ -49,6 +49,11 @@ cdc_gray *u_ord_fifo/u_w2r/s1_reg* $cdc_tc $cdc_tn
 cdc_gray *u_ord_fifo/u_r2w/s1_reg* $cdc_tn $cdc_tc
 set_max_delay -datapath_only -from [cdc_cells *u_ord_fifo/mem_reg*] -to [get_clocks clk] [expr {2 * $cdc_tn}]
 
+# shares that come back to the exposure: clk -> clk_core
+cdc_gray *u_rel_fifo/u_w2r/s1_reg* $cdc_tn $cdc_tc
+cdc_gray *u_rel_fifo/u_r2w/s1_reg* $cdc_tc $cdc_tn
+set_max_delay -datapath_only -from [cdc_cells *u_rel_fifo/mem_reg*] -to [get_clocks clk_core] [expr {2 * $cdc_tc}]
+
 # live risk controls: clk -> clk_core
 set_max_delay -datapath_only -from [get_clocks clk] -to [cdc_cells *u_risk/s1_reg*] $cdc_tc
 

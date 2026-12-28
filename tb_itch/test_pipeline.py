@@ -219,6 +219,9 @@ class Env:
         d.s_tlast.value = 0
         d.s_tuser.value = 0
         d.m_tready.value = 1
+        for s in (d.ox_tdata, d.ox_tkeep, d.ox_tvalid, d.ox_tlast, d.ox_tuser, d.cfg_pos_en):     # answers of the exchange: test_exec.py
+            s.value = 0
+        d.cfg_ox_first.value = 1
         self._apply_cfg()
         for _ in range(4):
             await RisingEdge(d.clk)
@@ -1310,9 +1313,12 @@ async def test_order_burst(dut):
     peak = [0]
 
     async def watch():
+        # With two clocks the places that are really taken, seen by the writer's clock.  dbg_ordq_count is what the reader knows: it is late, and shows 127 or 128 for a full
+        # queue, depending on how the synchronisers resolved, so on how many random numbers the tests in front have used.
+        f = dut.g_oq.u_ord_fifo if ASYNC else None
         while True:
-            await RisingEdge(dut.clk)
-            peak[0] = max(peak[0], int(dut.dbg_ordq_count.value))
+            await RisingEdge(dut.clk_core if ASYNC else dut.clk)
+            peak[0] = max(peak[0], (int(f.wbin.value) - int(f.rbin.value)) % 256 if ASYNC else int(dut.dbg_ordq_count.value))
     for n in (64, limit, limit + 1, 300):
         await env.start(cfg)
         prep, burst = fastest_orders(cfg, n)
@@ -1337,7 +1343,7 @@ async def test_order_burst(dut):
             env.check()
             assert n < limit or peak[0] == 128, "the burst does not use the depth it is meant to prove"
         else:
-            assert (ovf == 1 if n == limit + 1 else ovf > 1) and peak[0] >= 127 and int(dut.lat_cnt.value) == sent
+            assert (ovf == 1 if n == limit + 1 else ovf > 1) and peak[0] == 128 and int(dut.lat_cnt.value) == sent
             assert [parse_ouch(o)["token"][6:] for o in env.orders] == [b"%08X" % (i + 1) for i in range(sent)]
 
 

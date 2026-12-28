@@ -20,6 +20,7 @@ mutation -- inspect it).
     python3 tb_itch/mutation_test.py --suite cdc-pipe   clock-crossing wiring of the whole pipeline (ASYNC=1)
     python3 tb_itch/mutation_test.py --suite inv-sfifo | inv-fifo | inv-pfifo | inv-txfifo | inv-book | inv-pipe | inv-cdc    the assertions in the RTL (see INV_*)
     python3 tb_itch/mutation_test.py --suite ab       two receive lines: arbiter, crossing and their wiring   (tb_itch/test_arb.py, test_rx_cdc.py, test_ab.py)
+    python3 tb_itch/mutation_test.py --suite exec     answers of the exchange, position, exposure   (tb_itch/test_ouch_rx.py, test_order_track.py, test_exec.py); inv-exec: their assertions
     python3 tb_itch/mutation_test.py -k label-substring
     -k '=label' selects one mutant by its exact label
     -j N runs N mutants at the same time (each works in its own temporary copy)
@@ -597,7 +598,7 @@ TS_PIPE_MUTANTS = [
     (TOP, ".lat(ts_prev - tx_stamp)", ".lat(tx_stamp - ts_prev)", "latency sign reversed"),
     (TOP, ".valid(tx_first), .lat(", ".valid(tx_req_valid), .lat(", "latency counted every waiting cycle"),
     (TOP, "wire [TS_W-1:0] ts_now = ptp_time[63 -: TS_W];", "wire [TS_W-1:0] ts_now = ptp_time[55 -: TS_W];", "timestamp from the wrong clock bits"),
-    (TOP, "wire [OWD-1:0]  ord_word = {ord_ts, ord_sym, ord_px, ord_qty};", "wire [OWD-1:0]  ord_word = {ts_now, ord_sym, ord_px, ord_qty};", "order stamped at issue time, not ingress time"),
+    (TOP, "ord_word = {ord_ts, ord_ep,", "ord_word = {ts_now, ord_ep,", "order stamped at issue time, not ingress time"),
     (TOP, "assign f_word = {f_ts, f_len, f_data[319:32]};", "assign f_word = {f_ts[TS_W-1:1], 1'b0, f_len, f_data[319:32]};", "message FIFO drops the stamp LSB"),
     (STATS, "if (o_lat < s_min) s_min <= o_lat;", "if (o_lat > s_min) s_min <= o_lat;", "minimum inverted"),
     (STATS, "if (o_lat > s_max) s_max <= o_lat;", "if (o_lat < s_max) s_max <= o_lat;", "maximum inverted"),
@@ -907,6 +908,91 @@ AB_MUTANTS = [
     (FRAME, "if (sync2_q)      num_q <= gap_q ? seq_q : exp_q;", "if (sync2_q)      num_q <= seq_q;", "framer: packet that starts in front of the expected number: numbers too low"),
     (FRAME, "else if (m_valid) num_q <= num_q + 64'd1;", "else if (m_valid) num_q[15:0] <= num_q[15:0] + 16'd1;", "framer: number of a message counts with 16 bits"),
 ]
+# The way back: answers of the exchange, position, and the exposure of the risk gate.
+OXR, TRK = "mdp_ouch_rx.sv", "mdp_order_track.sv"
+EXEC_MUTANTS = [
+    (OXR, "s_tdata[47:32] == 16'h0008 && s_tdata[55:48] == 8'h45", "s_tdata[47:32] == 16'h0008", "rx: header length not looked at"),
+    (OXR, "(s_tdata[47:32] & 16'hFF3F) == '0", "1'b1", "rx: fragments taken"),
+    (OXR, "be32(s_tdata, 2) == cfg_ex_ip", "1'b1", "rx: any sender"),
+    (OXR, "== cfg_my_ip &&", "== cfg_my_ip ||", "rx: address or ports are enough"),
+    (OXR, "be32(s_tdata, 2) == {cfg_ex_port, cfg_my_port}", "be32(s_tdata, 2) == {cfg_my_port, cfg_ex_port}", "rx: ports the wrong way round"),
+    (OXR, "(lane(s_tdata, 3'd2) == 8'h53 || lane(s_tdata, 3'd2) == 8'h45)", "1'b1", "rx: login packets taken for data"),
+    (OXR, "if (s1_q) start_q <= num_q + 32'(eos_q);", "if (s1_q) start_q <= num_q;", "rx: end of the session one message short"),
+    (OXR, "ahead_q <= !away[32] && away != '0;", "ahead_q <= 1'b0;", "rx: a packet behind a gap is used"),
+    (OXR, "ahead_q <= !away[32] && away != '0;", "ahead_q <= away[31:0] != '0;", "rx: overlapping packet refused"),
+    (OXR, "skip_q  <= away[32] ? -away[31:0] : '0;", "skip_q  <= '0;", "rx: repeated messages used again"),
+    (OXR, "nxt     <= nxt + 32'(used);", "nxt     <= start_q + 32'(count_q);", "rx: an old packet turns the number back"),
+    (OXR, "if (seen_v_q && far_q > seen_q) seen_q <= far_q;", "if (seen_v_q) seen_q <= far_q;", "rx: an old packet hides a gap"),
+    (OXR, "gap <= (seen_q > nxt);", "gap <= 1'b0;", "rx: gap not reported"),
+    (OXR, "nxt <= cfg_first; seen_q", "nxt <= 32'd1; seen_q", "rx: start number ignored"),
+    (OXR, "fin_ok_q <= !s_tuser && ", "fin_ok_q <= ", "rx: damaged frame used"),
+    (OXR, "&& left_n == '0 && !infl_n", "&& !infl_n", "rx: blocks missing at the end not seen"),
+    (OXR, "&& left_n == '0 && !infl_n", "&& left_n == '0", "rx: last message cut not seen"),
+    (OXR, "len_n < MIN_LEN || len_n > MAX_LEN", "len_n < MIN_LEN", "rx: length without an upper limit"),
+    (OXR, "len_n < MIN_LEN || len_n > MAX_LEN", "len_n > MAX_LEN", "rx: length without a lower limit"),
+    (OXR, "pend_n = s_tkeep[7];", "pend_n = 1'b0;", "rx: length split over two beats lost"),
+    (OXR, "len_n = {hi_q, lane(s_tdata, 3'd0)};", "len_n = {8'd0, lane(s_tdata, 3'd0)};", "rx: high byte of a split length lost"),
+    (OXR, "(state_q == 8'h44) ? DEAD : ACC", "ACC", "rx: dead order taken for a live one"),
+    (OXR, "if (act_q && here(rel_q, sl_q, 7'd64)) state_q", "if (act_q && here(rel_q, sl_q, 7'd63)) state_q", "rx: order state one byte early"),
+    (OXR, "8'h47:   if (r_len == 16'd45) kind = EXE;", "8'h47:   rec = 1'b0;", "rx: executions with a reference price ignored"),
+    (OXR, "8'h44:   if (r_len == 16'd38) kind = CXL;", "8'h44:   if (r_len == 16'd37) kind = CXL;", "rx: wrong length for AIQ cancels"),
+    (OXR, "(r_type == 8'h41) ? sh_q[3:0] : sh_q[4:1]", "sh_q[4:1]", "rx: shares of an accepted order one byte early"),
+    (OXR, "ours = r_len >= 16'd23 && ", "ours = ", "rx: token of the message before"),
+    (OXR, "(tok_q[13:8] == cfg_tok_prefix)", "(tok_q[13:9] == cfg_tok_prefix[47:8])", "rx: last byte of the prefix not compared"),
+    (OXR, "&& hexbad == '0;", ";", "rx: any eight characters are a number"),
+    (OXR, "c[6] ? c[3:0] + 4'd9 : c[3:0]", "c[3:0]", "rx: letters of the hex number read wrong"),
+    (OXR, "wire          lost   = lost_q || (wr && count[AW]);", "wire          lost   = 1'b0;", "rx: a record without a place is lost silently"),
+    (OXR, ".wr_commit(good), .wr_abort(fin_q && !good)", ".wr_commit(fin_q), .wr_abort(1'b0)", "rx: records of a bad packet come out"),
+    (TRK, "id_q != '0 && ", "", "track: order number 0 is known"),
+    (TRK, "id_q <= sent_q && ", "", "track: an order that has not been sent is known"),
+    (TRK, " && ((sent_q - id_q) >> AW) == '0;", ";", "track: an order that has left the ring is known"),
+    (TRK, "((sent_q - id_q) >> AW) == '0;", "((sent_q - id_q) >> (AW - 1)) == '0;", "track: half of the ring"),
+    (TRK, "wire         known = ours_q && ", "wire         known = ", "track: foreign token taken for ours"),
+    (TRK, "(sh_q[31:20] != '0) || ", "", "track: 20 bits of the shares compared"),
+    (TRK, "off = e.live - sh_q[19:0]; rel = off;", "off = e.live - sh_q[19:0];", "track: shares that were not accepted are not released"),
+    (TRK, "ACC:       if (!over) begin", "ACC:       begin", "track: accepted with more shares than sent"),
+    (TRK, "DEAD, REJ: begin off = e.live; rel = off; end", "REJ:       begin off = e.live; rel = off; end", "track: dead order stays open"),
+    (TRK, "EXE:       begin off = over ? e.live : sh_q[19:0]; bad = over; end", "EXE:       begin off = over ? e.live : sh_q[19:0]; rel = off; bad = over; end", "track: a fill releases exposure"),
+    (TRK, "CXL:       begin off = over ? e.live : sh_q[19:0]; rel = off; bad = over; end", "CXL:       begin off = e.live; rel = off; bad = over; end", "track: a partial cancel takes all"),
+    (TRK, "CXL:       begin off = over ? e.live : sh_q[19:0]; rel = off; bad = over; end", "CXL:       begin off = over ? e.live : sh_q[19:0]; rel = off; end", "track: too many shares cancelled not reported"),
+    (TRK, "default:   bad = 1'b1;", "default:   bad = 1'b0;", "track: broken trade not reported"),
+    (TRK, "fill = (k_q == EXE) ? sh_q : '0;", "fill = (k_q == EXE) ? 32'(off) : '0;", "track: position without the shares that were not open"),
+    (TRK, "(st == 2'd2) && !tx_v;", "(st == 2'd2);", "track: a record and an order write at once"),
+    (TRK, "{e.sym, e.ep, e.live - off}", "{e.sym, e.ep, e.live}", "track: shares of an order never go down"),
+    (TRK, "{tx_sym, tx_ep, tx_qty} :", "{tx_sym, EP_W'(0), tx_qty} :", "track: epoch not kept"),
+    (TRK, "ours_q && (k_q == EXE || k_q == BRK || k_q == ERR)", "1'b0", "track: a fill of an unknown order not reported"),
+    (TRK, "rel_v   <= wr && !rst && rel != '0;", "rel_v   <= go && !rst && rel != '0;", "track: unknown orders release shares"),
+    (BOOK, "exposure[i] <= base + inc - dec;", "exposure[i] <= base + inc;", "book: nothing comes back"),
+    (BOOK, "exposure[i] <= base + inc - dec;", "exposure[i] <= back ? base - dec : base + inc;", "book: an order is not counted while shares come back"),
+    (BOOK, "&& rl_ep == ep_q && !clr;", "&& !clr;", "book: shares from before a clear come off the new count"),
+    (BOOK, "&& rl_ep == ep_q && !clr;", "&& rl_ep == ep_q;", "book: a release in the cycle of a clear"),
+    (BOOK, "assign ep_now[i] = ep_q + 8'(clr);", "assign ep_now[i] = ep_q;", "book: the epoch starts one cycle late (and never counts)"),
+    (BOOK, "assign ord_ep = ep_now[ord_sym[SYM_W-1:0]];", "assign ord_ep = ep_now[0];", "book: epoch of stock 0 for all"),
+    (BOOK, "rl_sym == SYM_W'(i) && rl_ep", "rl_ep", "book: a release counts for every stock"),
+    (TOP, ".cfg_my_ip(cfg_src_ip), .cfg_ex_ip(cfg_dst_ip)", ".cfg_my_ip(cfg_dst_ip), .cfg_ex_ip(cfg_src_ip)", "top: addresses the wrong way round"),
+    (TOP, ".cfg_first(cfg_ox_first)", ".cfg_first(32'd1)", "top: start number not connected"),
+    (TOP, ".s_tuser(ox_tuser)", ".s_tuser(1'b0)", "top: the MAC's verdict on answers not connected"),
+    (TOP, ".tx_ep(tx_req_word[79:72])", ".tx_ep(8'd0)", "top: epoch not connected"),
+    (TOP, ".tx_v(tx_take), .tx_id(tx_id)", ".tx_v(tx_take), .tx_id(tx_id + 32'd1)", "top: order entered under the next number"),
+    (TOP, "assign rel_v = nrel_v && cfg_pos_en;", "assign rel_v = nrel_v;", "top: cannot be switched off"),
+    (TOP, ".wr_en(nrel_v && cfg_pos_en)", ".wr_en(nrel_v)", "top: cannot be switched off with two clocks"),
+    (TOP, ".rd_en(rel_v), .rd_data({rel_sym, rel_ep, rel_sh})", ".rd_en(1'b0), .rd_data({rel_sym, rel_ep, rel_sh})", "top: a release is never taken out of the crossing"),
+    (TOP, "cnt_ox_unk   <= cnt_ox_unk   + 32'(ox_ev_unk);", "cnt_ox_unk   <= cnt_ox_unk;", "top: unknown orders not counted"),
+]
+# its assertions
+INV_EXEC_MUTANTS = [
+    (OXR, "nxt     <= nxt + 32'(used);", "nxt     <= start_q + 32'(count_q);", "an old packet turns the number back", "mdp_ouch_rx: the next number goes back"),
+    (OXR, "wire          fresh  = !ahead_q && skip_q == '0;", "wire          fresh  = skip_q == '0;", "messages behind a gap are used", "mdp_ouch_rx: messages behind a gap are used"),
+    (TRK, "EXE:       begin off = over ? e.live : sh_q[19:0]; bad = over; end", "EXE:       begin off = over ? e.live : sh_q[19:0]; rel = off; bad = over; end", "a fill releases exposure",
+     "mdp_order_track: an execution releases shares"),
+    (TRK, "{e.sym, e.ep, e.live - off}", "{e.sym, e.ep, e.live}", "shares of an order never go down", "mdp_order_track: open shares below 0"),
+    (TOP, ".tx_v(tx_take), .tx_id(tx_id)", ".tx_v(tx_take), .tx_id(tx_id << 1)", "order numbers with holes", "mdp_order_track: a hole in the order numbers"),
+    (BOOK, "&& rl_ep == ep_q && !clr;", "&& !clr;", "shares from before a clear come off the new count", "mdp_itch_book: more shares come back than were sent"),
+    (TOP, ".rd_en(rel_v), .rd_data({rel_sym, rel_ep, rel_sh})", ".rd_en(1'b0), .rd_data({rel_sym, rel_ep, rel_sh})", "releases are lost in the crossing",
+     "mdp_itch_top: a release is lost in the crossing|mdp_itch_book: more shares come back"),
+]
+EXEC_RUNS = [["TOP=ouchrx"], ["TOP=track"], ["TOP=exec", "ORD_AW=10"], ["TOP=exec", "ORD_AW=10", "ASYNC=1"]]
+
 AB_SMALL = ["SYM_W=2", "ORD_AW=10"]                                   # clearing 1,024 sets instead of 4,096 after each reset
 
 # suite -> (mutants, make arguments of each regression to run until one fails, strict: the pattern must occur exactly once)
@@ -927,6 +1013,8 @@ SUITES = {
     "inv-txfifo": (INV_TXFIFO_MUTANTS, [TX_TESTS], True),
     "txfifo": (TXFIFO_MUTANTS, [["TOP=txfifo"], TX_TESTS, ["TOP=pipeline"]], True),
     "ab": (AB_MUTANTS, [["TOP=arb"], ["TOP=rxcdc"], ["TOP=ab"] + AB_SMALL], True),
+    "exec": (EXEC_MUTANTS, EXEC_RUNS, True),
+    "inv-exec": (INV_EXEC_MUTANTS, EXEC_RUNS, True),
     "rtc": (RTC_MUTANTS, [["TOP=rtc"]], True),
     "fifo": (FIFO_MUTANTS, [["TOP=fifo"]], True),
     "pfifo": (PFIFO_MUTANTS, [["TOP=pfifo"]], True),

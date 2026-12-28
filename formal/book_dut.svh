@@ -11,6 +11,10 @@
     input logic [(1<<SYM_W)*32-1:0] cfg_base_px, cfg_buy_px, cfg_col_lo, cfg_col_hi,
     input logic [3:0]   cfg_sig_edge,
     input logic [(1<<SYM_W)-1:0]    cfg_trading, exp_clr,
+    input logic             rel_valid,
+    input logic [SYM_W-1:0] rel_sym,
+    input logic [7:0]       rel_ep,
+    input logic [19:0]      rel_sh,
     input logic [(1<<SYM_W)*64-1:0] cfg_watch,
     input logic [63:0]  any                                    // one arbitrary value that never changes: the checkers cut out of it which set, stock or level they watch
 );
@@ -32,7 +36,7 @@
 
     logic in_ready;
     mdp_itch_book #(.SYM_W(SYM_W), .LVL_W(LVL_W), .ORD_AW(ORD_AW), .WAY_W(WAY_W)) dut (
-        .*, .in_ts('0), .ready(), .busy(), .fire_px(), .fire_sig(), .fire_neg(), .ord_valid(), .ord_sym(), .ord_lvl(), .ord_base(), .ord_qty(), .ord_ts(),
+        .*, .in_ts('0), .ready(), .busy(), .fire_px(), .fire_sig(), .fire_neg(), .ord_valid(), .ord_sym(), .ord_lvl(), .ord_base(), .ord_qty(), .ord_ts(), .ord_ep(),
         .rej_valid(), .rej_sym(), .rej_reason(), .trading(), .drop_valid(), .drop_reason(), .ign_valid(),
         .tob_valid(), .tob_sym(), .tob_bid_vld(), .tob_bid_px(), .tob_ask_vld(), .tob_ask_px());
 

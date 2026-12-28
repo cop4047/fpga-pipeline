@@ -14,6 +14,13 @@
 //   A message is stamped behind that crossing, so the latency the hardware reports leaves the crossing out.
 //   All clocks have to run while `rst` is high, for at least three periods of the slowest one.
 //
+// The way back from the exchange, in both builds:
+//
+//   ox_axis (clk) -> mdp_ouch_rx -> mdp_order_track -> position and open shares per stock
+//                                         \-> shares that were cancelled or refused: back to the risk gate of the book (through a FIFO if that has its own clock)
+//
+//   Without it (cfg_pos_en = 0) the exposure of the risk gate is the number of shares sent.  With it, it is position + open shares.  No path of the tick-to-trade is longer.
+//
 // ASYNC_CORE = 0  everything runs on `clk`; both FIFOs are synchronous and bypassed when
 //                 empty, so an idle pipeline adds no queueing delay (the v3 behaviour;
 //                 `clk_core` is ignored).  An idle transmitter starts the constant header in the cycle
@@ -98,6 +105,19 @@ module mdp_itch_top #(
     input  logic [31:0] cfg_min_qty,
     input  logic [7:0]  cfg_cross,
     input  logic [7:0]  cfg_customer,
+    // answers of the exchange to our orders (AXI-Stream on `clk`): OUCH 4.2 in UFO packets, see mdp_ouch_rx.  Not used: tie ox_tvalid to 0
+    input  logic        cfg_pos_en,     // 1: shares that are cancelled or refused leave the exposure again
+    input  logic [31:0] cfg_ox_first,   // number of the first message to use after a reset: 1 at the start of a session
+    input  logic [63:0] ox_tdata,
+    input  logic [7:0]  ox_tkeep,
+    input  logic        ox_tvalid,
+    input  logic        ox_tlast,
+    input  logic        ox_tuser,
+    output logic [31:0] ox_next,        // number of the next message.  While ox_gap is 1 the host has to ask for a retransmission from here on
+    output logic        ox_gap,
+    output logic [(1<<SYM_W)*32-1:0] pos_shares,    // stock i at [32*i +: 32]: shares bought since the reset ...
+    output logic [(1<<SYM_W)*32-1:0] pos_open,      // ... and shares of orders on their way or at the exchange
+    output logic [(1<<SYM_W)-1:0]    pos_err,       // the position of stock i is not to be trusted: see mdp_order_track
     // hardware clock control (network domain)
     input  logic [39:0] cfg_ptp_inc,    // ns per clock, 8.32 fixed point (156.25 MHz: 0x666666666)
     input  logic signed [31:0] cfg_ptp_trim,   // rate trim, 2^-32 ns per clock
@@ -180,6 +200,13 @@ module mdp_itch_top #(
     output logic [63:0] cnt_ab_lost,     // messages that came on neither line, or too late
     output logic [31:0] cnt_ab_cut_a,    // frames of line A that did not fit through its crossing (clk_a domain): clk_a is too fast
     output logic [31:0] cnt_ab_cut_b,    // (clk_b domain)
+    output logic [31:0] cnt_ox_pkt,      // UFO packets used, heartbeats included
+    output logic [31:0] cnt_ox_ahead,    // not used, because something in front of them is missing
+    output logic [31:0] cnt_ox_bad,      // for us, but damaged or malformed
+    output logic [31:0] cnt_ox_msg,      // messages used, those that say nothing about an order included
+    output logic [31:0] cnt_ox_unk,      // about an order that this design has not sent, or too long ago
+    output logic [31:0] cnt_ox_rej,      // orders refused by the exchange
+    output logic [31:0] cnt_ox_brk,      // broken trades
     output logic        o_ready,         // RAM init sweep done; safe to send traffic
     output logic [MSGQ_AW:0] dbg_msgq_count,        // AB = 1: of the fuller line
     output logic [ORDQ_AW:0] dbg_ordq_count,
@@ -405,10 +432,17 @@ module mdp_itch_top #(
     /* verilator lint_off UNUSEDSIGNAL */
     logic        book_busy;        // for the testbench: a message is in the book's pipeline
     /* verilator lint_on UNUSEDSIGNAL */
-    logic [15:0] ord_sym;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [15:0] ord_sym;          // only SYM_W bits can be set
+    /* verilator lint_on UNUSEDSIGNAL */
     logic [LVL_W-1:0] ord_lvl;
     logic [31:0] ord_qty, ord_base;
     logic [TS_W-1:0] ord_ts;
+    logic [7:0]      ord_ep;
+    logic             rel_v;                                 // shares that come back, in the clock domain of the book
+    logic [SYM_W-1:0] rel_sym;
+    logic [7:0]       rel_ep;
+    logic [19:0]      rel_sh;
 
     mdp_itch_book #(.SYM_W(SYM_W), .LVL_W(LVL_W), .ORD_AW(ORD_AW), .WAY_W(WAY_W), .TICK(TICK), .TS_W(TS_W)) u_book (
         .clk(clk_c), .rst(rst_c),
@@ -419,17 +453,17 @@ module mdp_itch_top #(
         .cfg_qty(cfg_qty), .cfg_en(cfg_en), .cfg_trading(cfg_trading), .cfg_watch(cfg_watch),
         .cfg_sig_en(cfg_sig_en), .cfg_sig_edge(cfg_sig_edge), .cfg_x_guard(cfg_x_guard),
         .cfg_max_qty(max_qty_q), .cfg_max_exp(cfg_max_exp), .cfg_col_lo(cfg_col_lo), .cfg_col_hi(col_hi_q),
-        .kill(kill_c), .exp_clr(clr_c),
+        .kill(kill_c), .exp_clr(clr_c), .rel_valid(rel_v), .rel_sym(rel_sym), .rel_ep(rel_ep), .rel_sh(rel_sh),
         .rej_valid(tap_rej_valid), .rej_sym(tap_rej_sym), .rej_reason(tap_rej_reason), .trading(tap_trading),
         .fire_px(fire_px), .fire_sig(fire_sig), .fire_neg(fire_neg),
-        .ord_valid(ord_valid), .ord_sym(ord_sym), .ord_lvl(ord_lvl), .ord_base(ord_base), .ord_qty(ord_qty), .ord_ts(ord_ts),
+        .ord_valid(ord_valid), .ord_sym(ord_sym), .ord_lvl(ord_lvl), .ord_base(ord_base), .ord_qty(ord_qty), .ord_ts(ord_ts), .ord_ep(ord_ep),
         .drop_valid(tap_drop_valid), .drop_reason(tap_drop_reason), .ign_valid(ign_valid),
         .tob_valid(tap_tob_valid), .tob_sym(tap_tob_sym),
         .tob_bid_vld(tap_tob_bid_vld), .tob_bid_px(tap_tob_bid_px),
         .tob_ask_vld(tap_tob_ask_vld), .tob_ask_px(tap_tob_ask_px)
     );
 
-    // ---- order FIFO: {timestamp, sym, price, qty} ------------------------------------
+    // ---- order FIFO: {timestamp, epoch, sym, price, qty} ------------------------------------
     // A frame takes 12 cycles, and queued frames follow each other without an idle beat.  An order needs a false -> true
     // change of its trigger, so in the long run two messages.  The shortest two are Deletes, 21 bytes each with their length
     // prefix: at most one order per 42 bytes = 5.25 cycles of line rate.  The queue then grows by 1 - 5.25/12 = 0.5625 per
@@ -439,7 +473,10 @@ module mdp_itch_top #(
     // The word holds price and size as the risk gate approved them, not an index that would be looked up again later.
     localparam int OWD = 80 + TS_W;
     wire [31:0]     ord_px   = ord_base + 32'(ord_lvl) * 32'(TICK);
-    wire [OWD-1:0]  ord_word = {ord_ts, ord_sym, ord_px, ord_qty};
+    wire [OWD-1:0]  ord_word = {ord_ts, ord_ep, ord_sym[7:0], ord_px, ord_qty};
+    if (SYM_W > 8) begin : g_chk_sym
+        $error("mdp_itch_top: the order word has 8 bits for the stock");
+    end
 
     logic           oq_empty, oq_rd, oq_ovf;
     logic [OWD-1:0] oq_data;
@@ -489,9 +526,10 @@ module mdp_itch_top #(
     logic [7:0]      tx_tkeep;
     logic            tx_tvalid, tx_tlast, tx_first, tx_dropped;
     logic [TS_W-1:0] tx_stamp;
+    logic [31:0]     tx_id;
     mdp_ouch_tx #(.SYM_W(SYM_W)) u_tx (
         .clk(clk), .rst(rst_n),
-        .fire_px(tx_fire_px), .fire_sig(tx_fire_sig), .fire_neg(fire_neg), .start(tx_req_valid && !kill_n && tx_room), .take(tx_take), .req_data(tx_req_word[79:0]),
+        .fire_px(tx_fire_px), .fire_sig(tx_fire_sig), .fire_neg(fire_neg), .start(tx_req_valid && !kill_n && tx_room), .take(tx_take), .take_id(tx_id), .req_data(tx_req_word[79:0]),
         .cfg_dst_mac(cfg_dst_mac), .cfg_src_mac(cfg_src_mac),
         .cfg_src_ip(cfg_src_ip), .cfg_dst_ip(cfg_dst_ip),
         .cfg_sport(cfg_sport), .cfg_odport(cfg_odport), .cfg_ip_csum(cfg_ip_csum), .cfg_watch(cfg_watch),
@@ -511,6 +549,66 @@ module mdp_itch_top #(
         .m_tdata(m_tdata), .m_tkeep(m_tkeep), .m_tvalid(m_tvalid), .m_tlast(m_tlast), .m_tready(m_tready),
         .m_first(tx_first), .m_stamp(tx_stamp), .dropped(tx_dropped), .count(dbg_txq_count)
     );
+
+    // ---- answers of the exchange: position, open shares, shares that come back (network domain) --------------------
+    // An order is entered when its frame starts, so before any answer to it can come.  Orders that the kill switch or a full queue takes out are never answered:
+    // they stay in the exposure, and in pos_open if their frame had been started, until the host clears it (or a reset).
+    logic             ox_v, ox_ours, ox_rd, nrel_v, ox_ev_pkt, ox_ev_ahead, ox_ev_bad, ox_ev_unk, ox_ev_rej, ox_ev_brk;
+    logic [2:0]       ox_kind;
+    logic [31:0]      ox_id, ox_shares;
+    logic [15:0]      ox_ev_msg;
+    logic [SYM_W-1:0] nrel_sym;
+    logic [7:0]       nrel_ep;
+    logic [19:0]      nrel_sh;
+    mdp_ouch_rx u_ox (
+        .clk(clk), .rst(rst_n), .cfg_my_ip(cfg_src_ip), .cfg_ex_ip(cfg_dst_ip), .cfg_my_port(cfg_sport), .cfg_ex_port(cfg_odport),
+        .cfg_tok_prefix(cfg_tok_prefix), .cfg_first(cfg_ox_first),
+        .s_tdata(ox_tdata), .s_tkeep(ox_tkeep), .s_tvalid(ox_tvalid), .s_tlast(ox_tlast), .s_tuser(ox_tuser),
+        .o_valid(ox_v), .o_kind(ox_kind), .o_ours(ox_ours), .o_id(ox_id), .o_shares(ox_shares), .o_rd(ox_rd),
+        .nxt(ox_next), .gap(ox_gap), .ev_pkt(ox_ev_pkt), .ev_ahead(ox_ev_ahead), .ev_bad(ox_ev_bad), .ev_msg(ox_ev_msg)
+    );
+    mdp_order_track #(.SYM_W(SYM_W)) u_track (
+        .clk(clk), .rst(rst_n),
+        .tx_v(tx_take), .tx_id(tx_id), .tx_sym(tx_req_word[64 +: SYM_W]), .tx_ep(tx_req_word[79:72]), .tx_qty(tx_req_word[19:0]),
+        .i_valid(ox_v), .i_kind(ox_kind), .i_ours(ox_ours), .i_id(ox_id), .i_shares(ox_shares), .i_rd(ox_rd),
+        .rel_v(nrel_v), .rel_sym(nrel_sym), .rel_ep(nrel_ep), .rel_sh(nrel_sh),
+        .pos(pos_shares), .open(pos_open), .pos_err(pos_err), .ev_unk(ox_ev_unk), .ev_rej(ox_ev_rej), .ev_brk(ox_ev_brk)
+    );
+    localparam int RELW = SYM_W + 8 + 20;
+    if (ASYNC_CORE != 0) begin : g_rel
+        // network -> core crossing.  A release comes every third cycle at most and one is taken in every cycle of the core, so 16 places are never full.
+        logic rf_empty, rf_ovf;
+        /* verilator lint_off PINCONNECTEMPTY */
+        mdp_async_fifo #(.W(RELW), .AW(4)) u_rel_fifo (
+            .wclk(clk), .wrst(rst_n), .wr_en(nrel_v && cfg_pos_en), .wr_data({nrel_sym, nrel_ep, nrel_sh}),
+            .wfull(), .wovf(rf_ovf), .wcount(),
+            .rclk(clk_core), .rrst(rst_c), .rd_en(rel_v), .rd_data({rel_sym, rel_ep, rel_sh}),
+            .rempty(rf_empty), .rcount()
+        );
+        /* verilator lint_on PINCONNECTEMPTY */
+        assign rel_v = !rf_empty;
+`ifndef SYNTHESIS
+        always_ff @(posedge clk) if (!rst_n && rf_ovf) $fatal(1, "mdp_itch_top: a release is lost in the crossing");
+`else
+        wire unused_ovf = rf_ovf;
+`endif
+    end else begin : g_rel
+        assign rel_v = nrel_v && cfg_pos_en;
+        assign {rel_sym, rel_ep, rel_sh} = {nrel_sym, nrel_ep, nrel_sh};
+    end
+    always_ff @(posedge clk) begin
+        if (rst_n) begin
+            cnt_ox_pkt <= '0; cnt_ox_ahead <= '0; cnt_ox_bad <= '0; cnt_ox_msg <= '0; cnt_ox_unk <= '0; cnt_ox_rej <= '0; cnt_ox_brk <= '0;
+        end else begin
+            cnt_ox_pkt   <= cnt_ox_pkt   + 32'(ox_ev_pkt);
+            cnt_ox_ahead <= cnt_ox_ahead + 32'(ox_ev_ahead);
+            cnt_ox_bad   <= cnt_ox_bad   + 32'(ox_ev_bad);
+            cnt_ox_msg   <= cnt_ox_msg   + 32'(ox_ev_msg);
+            cnt_ox_unk   <= cnt_ox_unk   + 32'(ox_ev_unk);
+            cnt_ox_rej   <= cnt_ox_rej   + 32'(ox_ev_rej);
+            cnt_ox_brk   <= cnt_ox_brk   + 32'(ox_ev_brk);
+        end
+    end
 
     // ---- hardware latency: egress time - ingress stamp, same clock ---------------------
     // Egress is the clock value in the cycle whose closing edge launches beat 0.  The order and its stamp are only at

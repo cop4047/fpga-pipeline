@@ -26,11 +26,12 @@ OLD_IS = "RTL of 2026-12-23, before the four fixes in docs/FIXES.md; these build
 SUITES = (("pipe1", "pipeline, one clock"), ("pipe2", "pipeline, two clocks"), ("pipe_s", "pipeline, 4 symbols and 4,096 orders"),
           ("book", "book"), ("book_s", "book, 4 symbols and 4,096 orders"), ("framer", "framer"), ("hist", "histogram"), ("units", "RTC"),
           ("fifo", "async FIFO"), ("sfifo", "one-clock FIFO"), ("pfifo", "hold FIFO"), ("txfifo", "TX FIFO"),
-          ("arb", "line arbiter"), ("rx", "crossing of a receive line"), ("ab1", "two receive lines, one core clock"), ("ab2", "two receive lines, two clocks"), ("lite", "ITCH-lite"), ("rtest", "replay tools"))
+          ("arb", "line arbiter"), ("rx", "crossing of a receive line"), ("ab1", "two receive lines, one core clock"), ("ab2", "two receive lines, two clocks"), ("orx", "answers of the exchange"), ("track", "order tracker"),
+          ("exec1", "position and exposure, one clock"), ("exec2", "position and exposure, two clocks"), ("lite", "ITCH-lite"), ("rtest", "replay tools"))
 MUTATION = (("book and risk gate", ("book",)), ("trading halts", ("halt",)), ("forwarding and cached levels", ("hazard",)), ("OUCH transmitter and order queue", ("ouch",)), ("TX FIFO", ("txfifo",)),
-            ("framer", ("framer",)), ("damaged frames and hold FIFO", ("pfifo", "hold")), ("two receive lines", ("ab",)), ("table sizes", ("size",)), ("histogram", ("hist",)),
+            ("framer", ("framer",)), ("damaged frames and hold FIFO", ("pfifo", "hold")), ("two receive lines", ("ab",)), ("answers of the exchange, position", ("exec",)), ("table sizes", ("size",)), ("histogram", ("hist",)),
             ("timestamps, clock, CDC", ("rtc", "fifo", "ts-framer", "ts-pipe", "cdc-pipe")),
-            ("assertions in the RTL", ("inv-sfifo", "inv-fifo", "inv-pfifo", "inv-txfifo", "inv-book", "inv-pipe", "inv-cdc")))
+            ("assertions in the RTL", ("inv-sfifo", "inv-fifo", "inv-pfifo", "inv-txfifo", "inv-book", "inv-pipe", "inv-cdc", "inv-exec")))
 
 
 def read(*p):

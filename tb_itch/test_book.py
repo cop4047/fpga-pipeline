@@ -115,6 +115,8 @@ class Bench:
         d.cfg_x_guard.value = cfg.x_guard
         d.kill.value = 0
         d.exp_clr.value = 0
+        d.rel_valid.value = 0
+        d.rel_sym.value = d.rel_ep.value = d.rel_sh.value = 0
         d.cfg_watch.value = sum(int.from_bytes(w, "big") << (64 * i) for i, w in enumerate(cfg.watch))
         for _ in range(reset):
             await RisingEdge(d.clk)

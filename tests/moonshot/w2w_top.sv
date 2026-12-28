@@ -76,6 +76,9 @@ module w2w_top (
     mdp_itch_top dut (
         .clk, .clk_core(1'b0), .rst, .cfg_md_dport, .cfg_session, .cfg_watch, .cfg_base_px, .cfg_buy_px, .cfg_qty, .cfg_en, .cfg_trading,
         .cfg_sig_en, .cfg_sig_edge, .cfg_x_guard, .cfg_max_qty, .cfg_max_exp, .cfg_col_lo, .cfg_col_hi, .risk_kill, .risk_exp_clr('0),
+        .cfg_pos_en(1'b0), .cfg_ox_first(32'd1), .ox_tdata('0), .ox_tkeep('0), .ox_tvalid(1'b0), .ox_tlast(1'b0), .ox_tuser(1'b0),
+        .ox_next(), .ox_gap(), .pos_shares(), .pos_open(), .pos_err(),
+        .cnt_ox_pkt(), .cnt_ox_ahead(), .cnt_ox_bad(), .cnt_ox_msg(), .cnt_ox_unk(), .cnt_ox_rej(), .cnt_ox_brk(),
         .cfg_dst_mac, .cfg_src_mac, .cfg_src_ip, .cfg_dst_ip, .cfg_sport, .cfg_odport, .cfg_ip_csum, .cfg_tok_prefix, .cfg_tif, .cfg_firm,
         .cfg_display, .cfg_capacity, .cfg_iso, .cfg_min_qty, .cfg_cross, .cfg_customer,
         .cfg_ptp_inc(40'h666666666), .cfg_ptp_trim('0), .ptp_set_en(1'b0), .ptp_set_time('0), .stat_clear(1'b0), .ptp_time(),

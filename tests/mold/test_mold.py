@@ -117,4 +117,4 @@ def test_bug_buys_where_nobody_sells():
 def test_bug_no_flag_for_a_gap():
     ports = re.findall(r"^\s*output logic\s+(?:signed\s+)?(?:\[.*?\]\s+)?(\w+)", open(os.path.join(ROOT, "rtl", "mdp_itch_top.sv"), encoding="utf-8").read(), re.M)
     control("cnt_gap" in ports and len(ports) > 40)
-    assert [p for p in ports if re.search("gap|seq|stale", p) and p != "cnt_gap"]
+    assert [p for p in ports if re.search("gap|seq|stale", p) and p != "cnt_gap" and not p.startswith("ox_")]      # ox_gap is about the answers of the exchange, not the feed
