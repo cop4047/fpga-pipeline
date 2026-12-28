@@ -25,6 +25,7 @@ namespace {
 using Bytes = std::vector<uint8_t>;
 using u64 = uint64_t;
 using ull = unsigned long long;
+constexpr unsigned FITS = N_FITS;                                                 // so many packets that were used speak as loud against a number as a heartbeat
 constexpr size_t PLACES = 64;                                                    // records that wait, 2^AW
 constexpr int SETTLE = 6;                                                        // cycles after the last beat of a frame until everything about it has to be at the ports
 enum { ACC, DEAD, EXE, CXL, REJ, BRK, ERR };
@@ -61,7 +62,8 @@ struct Rec { int kind; bool ours, old; uint32_t id, shares; bool has_id, has_sha
 struct Ref {                                                                     // what the documents say
     std::string prefix = "DAY-1 ";
     u64 next = 1, seen = 1;
-    bool fits = false;                                                           // something else has fitted since the highest number
+    bool heard = false; unsigned fits = 0;                                       // since the highest number: a heartbeat has said `next`; packets with messages that were used
+    u64 by_heart = 0, by_use = 0;                                                // gaps taken back because of the one and of the other
     u64 pkt = 0, ahead = 0, bad = 0, msg = 0;
     u64 top = 1;                                                                 // highest number any intact packet has spoken of, never taken back: only for counting
     std::deque<Rec> out;
@@ -116,9 +118,9 @@ struct Ref {                                                                    
         else { pkt++; used = far > next ? far - next : 0; says = !p.count && p.start == next; }
         next += used; msg += used;
         out.insert(out.end(), rs.begin(), rs.end());
-        if (far > seen) { seen = far; fits = false; return; }
-        if (says && fits) seen = next;
-        if (says || used) fits = true;
+        if (far > seen) { seen = far; heard = false; fits = 0; return; }
+        if (says && seen > next && (heard || fits >= FITS)) { seen = next; (heard ? by_heart : by_use)++; }
+        heard |= says; fits += used != 0;
     }
     bool gap() const { return seen > next; }
 };
@@ -204,7 +206,7 @@ struct Bench {
     void reset(u64 first, const std::string& prefix, int n = 1) {                // what is left of an open frame comes behind it
         d.rst = 1; d.cfg_first = uint32_t(first); quiet(n); d.rst = 0;
         u64 v = 0; for (char c : prefix) v = v << 8 | uint8_t(c); d.cfg_tok_prefix = v;
-        ref = Ref(); ref.prefix = prefix; ref.next = ref.seen = ref.top = was = first; pkt = ahead = bad = msg = 0; open = unsure = false; last_end = cycle;
+        const u64 h = ref.by_heart, u = ref.by_use; ref = Ref(); ref.by_heart = h; ref.by_use = u; ref.prefix = prefix; ref.next = ref.seen = ref.top = was = first; pkt = ahead = bad = msg = 0; open = unsure = false; last_end = cycle;
     }
     void drain() { const int k = pace; pace = 0; quiet(SETTLE + 1 + int(ref.out.size()) + 2); if (!ref.out.empty()) die("%zu records never came", ref.out.size()); pace = k; }
 };
@@ -300,6 +302,7 @@ int do_random(u64 seed, int frames) {
         if (hist.size() > 20000) { const u64 first = b.ref.next; b.drain(); b.reset(first, prefix); start(first); late.clear(); }
     }
     b.drain();
+    n["taken back by heartbeats"] = b.ref.by_heart; n["taken back by used packets"] = b.ref.by_use;
     std::printf("RESULT cycles=%llu checked=%llu records=%llu resets=%llu tight=%llu full=%llu", (ull)b.cycle, (ull)b.checked, (ull)b.popped, (ull)cycles_reset, (ull)b.tight, (ull)b.full);
     for (auto& [k, v] : n) { std::string s = k; std::replace(s.begin(), s.end(), ' ', '_'); std::printf(" %s=%llu", s.c_str(), (ull)v); }
     std::printf("\n");

@@ -24,6 +24,7 @@ using Bytes = std::vector<uint8_t>;
 using u64 = uint64_t;
 using ull = unsigned long long;
 constexpr int N = 8;
+constexpr u64 LATE = 40;                                                         // cycles behind ox_next until a release has to count in the book, also at the slowest core clock
 constexpr long QTY = 100;
 constexpr u64 NET = 6400, NEVER = ~0ull;                                         // ps
 
@@ -192,7 +193,7 @@ int do_random(u64 seed, int packets) {
 
     std::vector<Bytes> hist{Bytes()}; std::vector<Said> said{Said()};            // what the exchange has said, number 1 first
     size_t booked = 1, first = 1; long pos[N] = {}; unsigned err = 0;            // the design's books are those behind message `booked` - 1; first: cfg_ox_first of this run
-    u64 bought = 0, in_books = 0, vanished = 0, vanished_resets = 0, old_flagged = 0, silent = 0, compared = 0, late = 0; long most_vanished = 0;
+    u64 bought = 0, in_books = 0, old_flagged = 0, again = 0, again_resets = 0, compared = 0, late = 0, most_ahead = 0;
 
     auto core = [&] {
         cores++;
@@ -266,7 +267,8 @@ int do_random(u64 seed, int packets) {
         }
     };
 
-    // ---- the design's books against what the exchange has said.  They have to be those behind some message in front of ox_next, and not more than 66 records may still wait
+    // ---- the design's books against what the exchange has said.  All in front of ox_next has to be in them.  They may be ahead of it, by answers of the packets that are being booked, but not
+    // ahead of the exchange
     auto book = [&](size_t i, long* p, unsigned& e) {
         const Said& x = said[i];
         if (x.what == 'E' && x.run == run) p[x.s] += x.n;
@@ -274,22 +276,20 @@ int do_random(u64 seed, int packets) {
         if ((x.what == 'E' || x.what == 'B') && x.run >= 0 && x.run != run) e = 255;
     };
     auto same = [&] { if (b.d.pos_err != err) return false; for (int s = 0; s < N; s++) if (long(b.position(s)) != pos[s]) return false; return true; };
-    auto books = [&](bool all) {
+    auto books = [&] {
         compared++;
         const size_t next = b.d.ox_next;
         if (next > hist.size() || next < first) die("cycle %llu, run %d: %zu is next, the exchange has said %zu", (ull)b.cycle, run, next, hist.size() - 1);
-        while (!same() || (all && booked < next)) {
-            if (booked >= next) { std::string t; for (int s = 0; s < N; s++) t += " " + std::to_string(b.position(s)) + "/" + std::to_string(pos[s]); die("cycle %llu, run %d: position and warnings are those behind no message from %zu to %zu: warnings %02x, at the end %02x, positions%s", (ull)b.cycle, run, first, next, unsigned(b.d.pos_err), err, t.c_str()); }
+        while (booked < next || !same()) {
+            if (booked >= hist.size()) { std::string t; for (int s = 0; s < N; s++) t += " " + std::to_string(b.position(s)) + "/" + std::to_string(pos[s]); die("cycle %llu, run %d: position and warnings are those behind no message from %zu on, %zu is next: warnings %02x, at the end %02x, positions%s", (ull)b.cycle, run, first, next, unsigned(b.d.pos_err), err, t.c_str()); }
             book(booked++, pos, err);
         }
-        size_t i = booked; long p[N]; std::copy(pos, pos + N, p); unsigned e = err;                       // the first message that has to change them and has not
-        for (; i < next; i++) { book(i, p, e); if (e != err || !std::equal(p, p + N, pos)) break; }
-        int waiting = 0; for (; i < next; i++) waiting += said[i].what != 0;
-        if (waiting > 66) die("cycle %llu, run %d: %d answers in front of ox_next are not booked", (ull)b.cycle, run, waiting);
+        u64 ahead = 0; for (size_t i = next; i < booked; i++) ahead += said[i].what != 0;
+        most_ahead = std::max(most_ahead, ahead);
     };
 
     // ---- the way back
-    size_t cursor = 1; u64 asked = 0, damaged = 0, gone_ = 0; int loss = 5, rtt = 0; bool quiet = false;
+    size_t cursor = 1; u64 asked = 0, damaged = 0, gone_ = 0; int loss = 5, rtt = 0; bool quiet = false, whole = false;       // whole: the next packet takes all that fits
     auto line = [&] {
         if (!b.back.q.empty() || quiet) return;
         const size_t end = hist.size(); size_t a;
@@ -299,7 +299,7 @@ int do_random(u64 seed, int packets) {
         else if (cursor < end) a = cursor;
         else if (roll(200) == 0) a = roll(2) ? end : end - size_t(roll(int(std::min<size_t>(end, 80))));   // heartbeat or repeat
         else return;
-        std::vector<Bytes> ms; size_t room = 1465, most = size_t(roll(3) && !b.d.ox_gap ? 1 + roll(4) : 200);
+        std::vector<Bytes> ms; size_t room = 1465, most = size_t(roll(3) && !b.d.ox_gap && !whole ? 1 + roll(4) : 200);
         for (size_t i = a; i < end && ms.size() < most && hist[i].size() + 2 <= room; i++) { room -= hist[i].size() + 2; ms.push_back(hist[i]); }
         cursor = std::max(cursor, a + ms.size());
         const int x = roll(100), space = roll(2) ? 1 : 1 + roll(30);
@@ -343,7 +343,7 @@ int do_random(u64 seed, int packets) {
         }
         kills_[1] = kills_[0]; kills_[0] = b.d.risk_kill;
         for (Due& x : dues) { if (x.nr >= b.d.ox_next) break; if (!x.at) x.at = b.cycle; }
-        while (!dues.empty() && dues.front().at && b.cycle > dues.front().at + 300) {          // 64 answers wait at most, 3 cycles each, and one more for an order that leaves
+        while (!dues.empty() && dues.front().at && b.cycle > dues.front().at + LATE) {         // booked with ox_next; the rest is the way into the book
             const Due x = dues.front(); dues.pop_front();
             if (x.epoch == epoch[x.s] && !zero[x.s]) due[x.s] -= x.n;
         }
@@ -372,7 +372,7 @@ int do_random(u64 seed, int packets) {
         const size_t left = b.in[0].q.size();
         b.step(core, net);
         if (left && b.in[0].q.empty() && !high && rest < 20 && roll(4) == 0) aim = roll(20);
-        if (!b.d.rst && b.cycle % 256 == 0) books(false);
+        if (!b.d.rst && b.cycle % 256 == 0) books();
     };
 
     // ---- the two receive lines.  Every packet comes intact on one of them at least, and none loses 128 messages in a row (findings 16 to 19 are another matter)
@@ -403,7 +403,7 @@ int do_random(u64 seed, int packets) {
         quiet = true; for (int i = 0; i < 800; i++) drive();
         if (!wait.empty() || open || !todo.empty() || !expect.empty() || !b.in[0].q.empty() || !b.in[1].q.empty()) die("run %d, at the end: %zu orders wait, %zu answers are due, %zu offers brought no decision", run, wait.size(), todo.size(), expect.size());
         if (b.d.ox_next != hist.size() || b.d.ox_gap) die("run %d, at the end: number %u of %zu is next, gap %u", run, b.d.ox_next, hist.size(), unsigned(b.d.ox_gap));
-        books(true);
+        books();
         if (b.d.cnt_ord != orders || b.d.cnt_rej != refused || b.d.cnt_ovf != lost || b.d.cnt_kill != dead || orders != frames + dead + lost || b.d.cnt_drop || b.d.cnt_gap || b.d.cnt_ab_lost)
             die("run %d: counters: %u orders of %llu, %u refused of %llu, %u lost of %llu, %u discarded of %llu, %llu frames, drop %u gap %u lines %llu", run, b.d.cnt_ord, (ull)orders, b.d.cnt_rej, (ull)refused, b.d.cnt_ovf, (ull)lost, b.d.cnt_kill, (ull)dead,
                 (ull)frames, b.d.cnt_drop, b.d.cnt_gap, (ull)b.d.cnt_ab_lost);
@@ -420,16 +420,12 @@ int do_random(u64 seed, int packets) {
     };
     u64 resets = 0, settled = 0, busy_resets = 0, tails = 0;
     auto close = [&] {                                                           // the host notes position and warnings: this is what the run leaves behind
-        books(false);
+        books();
         for (int s = 0; s < N; s++) in_books += b.position(s);
-        const unsigned was = err; long gone_here = 0;
-        for (size_t i = first; i < booked; i++) if (said[i].what == 'E' && said[i].run >= 0 && said[i].run != run) old_flagged += u64(said[i].n);
-        for (; booked < b.d.ox_next; booked++) {                                 // in front of ox_next, so nobody will ask for it again, and in no position
-            const Said& x = said[booked];
-            if (x.what == 'E' && x.run == run) gone_here += x.n;
-            else if (x.what == 'E' && x.run >= 0) { if (was == 255) old_flagged += u64(x.n); else silent += u64(x.n); }
-        }
-        vanished += u64(gone_here); vanished_resets += gone_here != 0; most_vanished = std::max(most_vanished, gone_here);
+        u64 twice = 0;
+        for (size_t i = first; i < b.d.ox_next; i++) if (said[i].what == 'E' && said[i].run >= 0 && said[i].run != run) old_flagged += u64(said[i].n);
+        for (size_t i = b.d.ox_next; i < booked; i++) if (said[i].what == 'E' && said[i].run == run) twice += u64(said[i].n);     // booked, and the host will ask for it again: the warning behind the reset says so
+        in_books -= twice; again += twice; again_resets += twice != 0;
         a_orders += orders; a_frames += frames; a_dead += dead; a_lost += lost; a_refused += refused;
     };
     auto restart = [&] {
@@ -450,6 +446,20 @@ int do_random(u64 seed, int packets) {
         for (int i = 0; !b.d.o_ready || i < 8; i++) { if (i > 20000) die("run %d: the design never gets ready", run); drive(); }
     };
 
+    // A reset while the fills of one packet are being booked is rare by chance: hold the answers back for a while, let them come in one packet, and reset within the time that booking them takes
+    auto aimed = [&] {
+        const auto clean = [&] { loss = 0; drive(); };
+        for (int n = 0; n < 5000 && b.d.ox_gap; n++) clean();                    // with a gap open the packet would not be used
+        quiet = true; for (int n = 300 + roll(600); n--;) clean();
+        quiet = false; whole = true;
+        for (int n = 0; n < 3000 && b.back.q.empty(); n++) clean();
+        while (!b.back.q.empty()) clean();
+        whole = false;
+        if (roll(4)) packet_(20 + roll(40));                                     // and the feed goes on, so that this reset also hits packets and frames
+        for (int n = roll(100); n--;) clean();
+        loss = 5;
+    };
+
     bool dense = false; u64 paused = 0;
     for (int p = 0; p < packets; p++) {
         for (u64 n = 0; age() > 700; n++, paused++) { if (n > 2'000'000) die("the answers do not get through any more: number %u is next", b.d.ox_next); drive(); }                    // the design remembers 1,024 orders
@@ -459,14 +469,14 @@ int do_random(u64 seed, int packets) {
         const size_t deep = roll(3) ? 0 : 3;
         while (b.in[0].q.size() > deep || b.in[1].q.size() > deep) drive();
         for (int n = roll(3) ? 0 : roll(roll(8) ? 100 : 2000); n--;) drive();
-        if (roll(per_run) == 0) { if (roll(3) == 0) { settle(); settled++; } else { if (roll(2)) packet_(20 + roll(40)); for (int n = roll(200); n--;) drive(); } restart(); }
+        if (roll(per_run) == 0) { if (roll(3) == 0) { settle(); settled++; } else if (roll(3) == 0) aimed(); else { if (roll(2)) packet_(20 + roll(40)); for (int n = roll(200); n--;) drive(); } restart(); }
     }
     settle(); settled++;
     close();
-    if (bought != in_books + vanished + old_flagged + silent) die("the exchange has sold %llu shares: %llu in a position, %llu reported behind a reset, %llu in neither", (ull)bought, (ull)in_books, (ull)old_flagged, (ull)(vanished + silent));
-    std::printf("RESULT messages=%llu orders=%llu frames=%llu discarded=%llu lost=%llu refused=%llu full=%llu answers=%zu bought=%llu in_books=%llu old_flagged=%llu vanished=%llu vanished_resets=%llu most_vanished=%ld silent=%llu late=%llu "
+    if (bought != in_books + old_flagged) die("the exchange has sold %llu shares: %llu in a position, %llu reported behind a reset", (ull)bought, (ull)in_books, (ull)old_flagged);
+    std::printf("RESULT messages=%llu orders=%llu frames=%llu discarded=%llu lost=%llu refused=%llu full=%llu answers=%zu bought=%llu in_books=%llu old_flagged=%llu again=%llu again_resets=%llu most_ahead=%llu late=%llu "
                 "resets=%llu settled=%llu busy_resets=%llu tails=%llu cut_frames=%llu cut_orders=%llu clears=%llu kills=%llu gone=%llu damaged=%llu asked=%llu only_a=%llu only_b=%llu compared=%llu paused=%llu strict=%llu cycles=%llu\n",
-                (ull)msgs, (ull)a_orders, (ull)a_frames, (ull)a_dead, (ull)a_lost, (ull)a_refused, (ull)a_full, hist.size() - 1, (ull)bought, (ull)in_books, (ull)old_flagged, (ull)vanished, (ull)vanished_resets, most_vanished, (ull)silent, (ull)late,
+                (ull)msgs, (ull)a_orders, (ull)a_frames, (ull)a_dead, (ull)a_lost, (ull)a_refused, (ull)a_full, hist.size() - 1, (ull)bought, (ull)in_books, (ull)old_flagged, (ull)again, (ull)again_resets, (ull)most_ahead, (ull)late,
                 (ull)resets, (ull)settled, (ull)busy_resets, (ull)tails, (ull)cut_frames, (ull)cut_orders, (ull)clears, (ull)kills, (ull)gone_, (ull)damaged, (ull)asked, (ull)once[0], (ull)once[1], (ull)compared, (ull)paused, (ull)strict, (ull)b.cycle);
     return 0;
 }

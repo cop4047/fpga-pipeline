@@ -35,6 +35,9 @@ FAULTS = [                                                                      
     ("a fill of an order from before the reset gives no warning", "10", TR, [("(ours_q || old_q) && (k_q == EXE", "ours_q && (k_q == EXE")]),
     ("a cancel of an order from before the reset gives a warning", "11", TR, [("(k_q == EXE || k_q == BRK || k_q == ERR)", "1'b1")]),
     ("an order from before the reset counts as one of this run", "01", RX, [("ours  = hexok && (tok_q[13:8] == cfg_tok_prefix);", "ours  = hexok && (tok_q[13:10] == cfg_tok_prefix[47:16]);")]),
+    ("ox_next is in front of what is booked", "00", TOP, [("else if (ox_rd && !ox_v)  ox_next", "else ox_next")]),
+    ("ox_next goes up while the last answer is in work", "10", TOP, [("else if (ox_rd && !ox_v)  ox_next", "else if (!ox_v) ox_next")]),
+    ("ox_next goes up while answers wait", "01", TOP, [("else if (ox_rd && !ox_v)  ox_next", "else if (ox_rd) ox_next")]),
     ("none", "11", RX, []),
 ]
 

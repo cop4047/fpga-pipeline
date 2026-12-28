@@ -26,6 +26,7 @@ using Bytes = std::vector<uint8_t>;
 using u64 = uint64_t;
 using ull = unsigned long long;
 constexpr int N = 8;
+constexpr u64 LATE = 40;                                                         // cycles behind ox_next until a release has to count in the book, also at the slowest core clock
 constexpr long QTY = 100;
 constexpr unsigned RING = 1024;                                                  // orders that the design says it remembers
 constexpr unsigned LAST = 8191;                                                  // from a stock's clear with this number on, the design promises to give nothing back until a reset: too strict, never too loose (docs/ITCH50.md)
@@ -356,7 +357,7 @@ int do_random(u64 seed, int packets) {
         }
         hist[1] = hist[0]; hist[0] = b.d.risk_kill;
         for (Due& x : dues) { if (x.nr >= b.d.ox_next) break; if (!x.at) x.at = b.cycle; }
-        while (!dues.empty() && dues.front().at && b.cycle > dues.front().at + 300) {          // 64 answers wait at most, 3 cycles each, and one more for an order that leaves
+        while (!dues.empty() && dues.front().at && b.cycle > dues.front().at + LATE) {         // booked with ox_next; the rest is the way into the book
             const Due x = dues.front(); dues.pop_front();
             if (x.epoch == epoch[x.s] && !zero[x.s]) due[x.s] -= x.n;
         }
