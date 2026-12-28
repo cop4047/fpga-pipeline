@@ -90,10 +90,13 @@ def run(msgs, seen, free, book, sets=SETS):
             a = max(v, t + 1)
             if step:
                 for c, s0, k0 in last:
+                    if at and c == at[-1]:          # its own first half: the table hands that over directly, tests/stall/books.py
+                        a = max(a, c + own)
+                        continue
                     if s0 == step[0]:
                         a = max(a, c + far)
                     if k0 == step[1]:
-                        a = max(a, c + (own if at and c == at[-1] else near))
+                        a = max(a, c + near)
                 last = [x for x in last if x[0] > a - 4] + [(a, *step)]
             t = a
             at.append(a)
@@ -256,7 +259,7 @@ def table(res, scope):
                     h[x] = h.get(x, 0) + k
             n, late, own = sum(h.values()), sum(r["late"][scope, name, book] for r in res), sum(r["own"][scope, name, book] for r in res)
             top = max(r["peak"][scope, name, book] for r in res)
-            print(f"| {name} | {book} | " + " | ".join(str(pct(h, p)) for p in PCTS) + f" | {max(h)} | {late:,} of {n:,} ({100 * late / n:.3f} %) | {late - own:,} | {top}{' **lost**' if top > HOLD else ''} |")
+            print(f"| {name} | {book} | " + " | ".join(str(pct(h, p)) for p in PCTS) + f" | {max(h)} | {late:,} of {n:,} ({100 * late / n:.3f} %) | {late - own:,} | {top}{' **lost**' if top >= HOLD else ''} |")
 
 
 def report(folders, jobs):
@@ -330,19 +333,24 @@ def cancels(n):
     return msgs
 
 
+def first_lost(seen, runs):
+    """Which message is the first to find the hold FIFO full (counted from 1), or 0.  The message that the book is just taking still has its place then."""
+    k = 0
+    for i, (a, _) in enumerate(runs):
+        while k < len(seen) and seen[k] <= a:
+            k += 1
+        if k - i - 1 >= HOLD:
+            return k
+    return 0
+
+
 def burst():
     msgs = cancels(4000)
     seen, free = wire(msgs)
     for book in BOOKS + WHY[1:4]:
         r = run(msgs, seen, free, book)
-        k, lost = 0, None
-        for i, (a, _) in enumerate(r):
-            while k < len(seen) and seen[k] <= a:
-                k += 1
-            if k - i - 1 > HOLD:
-                lost = i, k
-                break
-        print(f"{book}: " + (f"more than {HOLD} messages wait when message {lost[1]} has come, {seen[lost[1] - 1] * NS / 1000:.2f} µs after the first" if lost
+        lost = first_lost(seen, r)
+        print(f"{book}: " + (f"message {lost} finds no place, {seen[lost - 1] * NS / 1000:.2f} µs after the first" if lost
                              else f"never more than {peak(seen, r)} messages wait, all {len(msgs):,} taken"))
 
 

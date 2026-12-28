@@ -5,13 +5,13 @@
 | Path | On real messages | In the worst legal traffic |
 |---|---|---|
 | Top of book: 1 cycle more without it | **all of the gain**: p99 25 instead of 29 cycles, p99.9 147 instead of 156. Nothing at p50, p99.99 and the maximum | not needed: a book that waits here still keeps up with the wire |
-| Order table: up to 3 cycles more without it | **no gain** at any percentile up to p99.99 | **needed**: Cancels on one order at line rate overflow the hold FIFO of a book that waits, when 489 messages have come |
+| Order table: up to 3 cycles more without it | **no gain** at any percentile up to p99.99 | **needed**: Cancels on one order at line rate overflow the hold FIFO of a book that waits, when 485 messages have come |
 
 And the gain is home-made. It exists because messages wait for the checksum at the end of their packet and are then let go back to back. If each message went to the book as soon as it is complete, conflicts between messages would change no
 percentile up to p99.99.
 
 So the question that can be defended is: ***Which forwarding path of an order book earns its area: what does each one gain on recorded traffic, what does it guarantee in the worst case, and what does it cost in LUTs and clock?***
-Two of its three parts have a prediction now (section 4). The third, the cost, is open. No packet capture was used, and nothing here is a hardware measurement.
+Two of its three parts have an answer in simulation: the predictions of section 4 hold in RTL ([BEFORE_AFTER.md](BEFORE_AFTER.md)). The third, the cost, is open. No packet capture was used, and nothing here is a hardware measurement.
 
 Kinds of figures: *model* (`tests/question/conflicts.py`, timing only), *simulation* (RTL), *post-route* (Vivado), *estimate*. One cycle is 6.4 ns. Times run from the last byte of a message to the new best price.
 
@@ -49,7 +49,7 @@ K2 alone kills the word "benefit" for ordinary traffic, not the question about t
 | K1 | no | No comparison was found. Three more searches on 2026-12-27 brought one new source on the subject, a [design document of Columbia University's CSEE 4840](https://www.cs.columbia.edu/~sedwards/classes/2026/4840-spring/designs/HFT.pdf): forwarding registers for some hazards and stalling per stock for others, planned, not compared. The limits of the search are those of [RELATED.md](RELATED.md), section 6 |
 | K2 | no | p99 and p99.9 differ, by 4 and 9 cycles. p50 and p99.99 do not. No book loses a message, not even the one that takes one at a time |
 | K3 | **in part** | Waiting is never better, but where it shows depends on the packets: with a sender that collects for 100 µs it is the median (53 against 60) and no longer p99. **Without a capture of real packets no size of the gain can be claimed** |
-| K4 | no | The burst exists. Real traffic is far from it: the longest run of messages about one order was 10, and 489 are needed |
+| K4 | no | The burst exists. Real traffic is far from it: the longest run of messages about one order was 10, and 485 are needed |
 | K5 | **in part** | Area can be told from noise, clock speed not with single runs (section 3) |
 
 **At 10 Gb/s, packets as rebuilt from the timestamps** [model; cycles]. 203,587 book updates; NVDA and AAPL are in two watch lists, so some count twice.
@@ -75,7 +75,7 @@ K2 alone kills the word "benefit" for ordinary traffic, not the question about t
 | | waits for the top of book only | 4 | 29 | 156 | 177 | 182 |
 | as soon as it is complete (before the fix of finding 3) | forward | 4 | 5 | 5 | 5 | 5 |
 | | only a replace waits, for its own first half | 4 | 6 | 6 | 6 | 6 |
-| | stall, cautious | 4 | 6 | 6 | 6 | 8 |
+| | stall, cautious | 4 | 6 | 6 | 6 | 6 |
 
 Of 4.7 million messages about orders 30.2 % concern the same stock as the message in front, but only 0.38 % the same order, and none of those has a time stamp within 3 cycles of it.
 
@@ -111,8 +111,10 @@ tie the selects of a path to 0 and hold back messages in front of the book.
 | Without forwarding of the top of book p99 is 4 cycles higher and p99.9 9 cycles, on these 16 windows | the RTL gives other numbers |
 | Without forwarding of the order table no percentile up to p99.99 changes on them | one does |
 | A book that waits for the top of book only never falls behind at 10 Gb/s | any legal traffic fills its FIFO beyond the largest packet |
-| One that waits for the order table loses a message in a burst of Cancels on one order, when about 489 have come | it does not |
+| One that waits for the order table loses a message in a burst of Cancels on one order, when about 485 have come | it does not |
 | Real packets do not change the first two | a capture of the feed does. This is the weakest point, and only a capture settles it |
+
+**Since tried (R3):** the first two and the fourth hold in RTL, to the cycle. The third was not refuted. The last is open ([BEFORE_AFTER.md](BEFORE_AFTER.md)).
 
 If forwarding of the order table turns out to be cheap, the result is dull: forward everything. If it is expensive, the honest result is that the most elaborate part of this book serves a case that 101 s of real traffic never came near.
 
@@ -122,7 +124,7 @@ If forwarding of the order table turns out to be cheap, the result is dull: forw
 - **The distances 4 and 2:** the RTL with its forwarding switched off gives every result right at these distances, and wrong ones with 3 instead of 4 or 1 instead of 2 (`make -C tests/question spacing`; without replaces, whose halves cannot be
   moved apart from outside).
 - **Old book:** the model gives the four figures of [LATENCY_REPORT.md](../LATENCY_REPORT.md) for its burst of Add, 3 Executes, Delete.
-- **Waiting books:** checked against a second version of the rule, cycle by cycle, on 300 random sequences. There is no RTL of one. That is R3.
+- **Waiting books:** checked against a second version of the rule, cycle by cycle, on 300 random sequences, and since R3 against RTL that waits: all 203,587 updates in the same cycle, in each of three such books (`make -C tests/stall real model`).
 - **"Never falls behind"** was tried with all 780 mixes of one to four messages out of Delete, Cancel, Execute, Replace and a message without an order, in full packets without a gap. That is a search and an argument (2 cycles against the 2.6 of the
   shortest message that changes a book), not a proof.
 - All traffic is one morning of one exchange, from 09:30 to 09:48. The waiting books are given the latency and the clock of the forwarding one. A simpler book might run faster, and that would count for waiting.

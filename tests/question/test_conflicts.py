@@ -75,11 +75,11 @@ def slow(ms, seen, free, near):
     done, t, out = [], 0, [[] for _ in ms]
     while todo:
         i, k, s, stock = todo[0]
-        if free[i] <= t and (s is None or all(t - c >= (4 if s == s0 else near if stock == k0 else 1) for c, s0, k0 in done)):
+        if free[i] <= t and (s is None or all(t - c >= (near if i == i0 else 4 if s == s0 else near if stock == k0 else 1) for c, s0, k0, i0 in done)):
             todo.pop(0)
             out[i].append(t)
             if s is not None:
-                done.append((t, s, stock))
+                done.append((t, s, stock, i))
         t += 1
     return [(x[0], x[-1]) for x in out]
 
@@ -143,6 +143,15 @@ def test_against_the_rtl_in_the_latency_report(name, raw, before, now, places):
         assert stat("one at a time", seen) == before, name
 
 
+def test_first_lost_message_is_that_of_the_rtl():
+    """485 with the wait for the end of the packet, 734 without: tests/stall, line-one-order, where the RTL waits for the order table or takes one message at a time."""
+    ms = C.cancels(4000)
+    seen, free = C.wire(ms)
+    for book in ("waits for the order table only", "stall, cautious", "one at a time"):
+        assert [C.first_lost(seen, C.run(ms, seen, ready, book)) for ready in (free, seen)] == [485, 734], book
+    assert C.first_lost(seen, C.run(ms, seen, free, "forward")) == 0
+
+
 def test_only_the_order_table_can_make_a_waiting_book_lose_messages():
     """Full packets without a gap, from every mix of the messages that take the book longest for their length, all for one stock.  A book that waits for the top of book only is
     done with a packet before the next one has come: 2 cycles for the 21 bytes of a Delete, 4 for the 37 of a replace.  One that waits for the order table is not."""
@@ -157,7 +166,7 @@ def test_only_the_order_table_can_make_a_waiting_book_lose_messages():
             seen, free = packed(raw)
             largest = max(collections.Counter(free).values())
             assert C.peak(seen, C.run(ms, seen, free, "waits for the top of book only")) <= largest, mix
-            if C.peak(seen, C.run(ms, seen, free, "waits for the order table only")) > C.HOLD:
+            if C.peak(seen, C.run(ms, seen, free, "waits for the order table only")) >= C.HOLD:
                 grew.append("".join(mix))
     assert "D" in grew and "X" in grew and "S" not in grew and "E" not in grew
 

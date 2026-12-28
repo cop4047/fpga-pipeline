@@ -159,6 +159,13 @@ these funds its inputs are wrong after 45 % of the messages. The windows of the 
 
 ## Checked without a finding
 
+- **What did `deea6a5` gain, and what of it is forwarding?** (backlog R3) [BEFORE_AFTER.md](research/BEFORE_AFTER.md), `make -C tests/stall check real model` [simulation]. No bug: in all runs without a loss every price, drop and order is that of the golden model.
+  - On 16 real windows, before and after: p50 4 and 4 cycles, p99 6 and 5, p99.99 7 and 5, maximum 10 and 5, nothing lost in either.
+  - Set against the new pipeline with stalls instead of forwarding, **most of this is pipelining**. No message gained anything from the forwarded result of another one there, only replaces from their own first half. Full packets of Cancels
+    overrun the old book whatever they are about, the stalling one only if all are for one order.
+  - For the documents here: the messages that the old book lost must not be put down to forwarding alone. [LATENCY_REPORT.md](LATENCY_REPORT.md) and [BREAKTHROUGH_LOG.md](BREAKTHROUGH_LOG.md) compare before and after without saying which part did it.
+  - The predictions of R2 hold in today's RTL to the cycle. Its model was off by one place for a full queue and by 3 cycles for 2 of 203,587 updates; both are corrected and held by a test or by `make model`. A second opinion from `agy` was not to be had (quota).
+
 - **Is the cost and the tail latency of stall-free forwarding a research question?** (backlog R2) Yes, but not as it stood: [QUESTION.md](research/QUESTION.md). The criteria were committed before the measurement (dbabe7f).
   - On 16 real windows a book that waits on a conflict has a p99 of 29 instead of 25 cycles, the same median, p99.99 and maximum, and loses nothing [model; packets rebuilt]. All of it comes from the top of book. **Forwarding in the order table changes no
     percentile up to p99.99**; it is what keeps a burst on one order from overflowing the hold FIFO.
