@@ -261,6 +261,14 @@ def test_limit_buys_on_a_crossed_book():
     assert same(frames, I.Cfg(sig_en=1, sig_edge=15)).n["orders"] == 0                              # with the microprice condition nothing leaves
 
 
+def test_guard_against_a_crossed_book():
+    crossed, on = [frame(1, buy(1, 22)), frame(2, sell(2, 20))], I.Cfg(x_guard=1)
+    assert same(crossed, on).orders() == [] and same(crossed, on).best() == (px(22), px(20))
+    assert same(crossed + [frame(3, I.pack_delete(1))], on).orders() == [(AAPL, 100, px(20))]       # the bid goes, and the offer is one that can exist
+    assert same([frame(1, buy(1, 20)), frame(2, sell(2, 20))], on).orders() == []                  # locked
+    assert same([frame(1, buy(1, 19)), frame(2, sell(2, 20))], on).orders() == [(AAPL, 100, px(20))]
+
+
 # ------------------------------------------------------------------ trigger and order
 def test_limit_order_larger_than_the_offer():
     assert same([frame(1, sell(1, 20, shs=1))]).orders() == [(AAPL, 100, px(20))]

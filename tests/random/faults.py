@@ -268,10 +268,10 @@ def port_one(folders, vectors, fault):
         p = call(["g++", "-std=c++20", "-O1", "-w", "-o", "p", "p.cpp"], d)
         if p.returncode:
             return "port", label, "ERROR", p.stdout[-600:]
-        own = call([os.path.join(d, "p"), "--check", vectors])
-        if old and own.returncode == 0:
+        own = next((c for v in vectors if (c := call([os.path.join(d, "p"), "--check", v])).returncode), None)
+        if old and own is None:
             own = "NOT found by the port's own check"
-        elif not old and own.returncode:
+        elif not old and own:
             return "port", label, "ERROR", "the port's own check fails: " + own.stdout[-300:]
         else:
             own = "found by the port's own check as well"
@@ -321,11 +321,14 @@ def main():
             work = lambda f: rtl_one(common, inc, f)
         else:
             folders = traffic(os.path.join(HERE, "out", f"faults-{a.part}"), a.j)
-            vectors = os.path.join(common, "vectors")
+            vectors = []
             if a.part == "port":
-                p = call([sys.executable, "-B", os.path.join(ROOT, "baseline", "gen_itch_vectors.py"), "--out", vectors])
-                if p.returncode:
-                    sys.exit(p.stdout[-600:])
+                sets = re.findall(r"^\tpython3 gen_itch_vectors.py *(.*)$", open(os.path.join(ROOT, "baseline", "Makefile"), encoding="utf-8").read(), re.M)     # those of make itch-check
+                vectors = [os.path.join(common, f"vectors{i}") for i in range(len(sets))]
+                with ThreadPoolExecutor(a.j) as pool:
+                    for p in pool.map(lambda v, s: call([sys.executable, "-B", os.path.join(ROOT, "baseline", "gen_itch_vectors.py"), *re.sub(r"--out \S+", "", s).split(), "--out", v]), vectors, sets):
+                        if p.returncode:
+                            sys.exit(p.stdout[-600:])
             jobs = [("", "", "unchanged")] + [f for f in (PORT_FAULTS if a.part == "port" else MODEL_FAULTS) if re.search(a.k, f[2])]
             work = lambda f: (port_one if a.part == "port" else model_one)(folders, vectors, f)
         found, unseen, errors, late = collections.Counter(), [], 0, 0

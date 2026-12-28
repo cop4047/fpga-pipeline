@@ -55,8 +55,8 @@ length, skipped, and counted as `ignored`. It is not an error. `H` is counted th
 |---|---|---|
 | Symbols | Watchlist of `N_SYM` (8, parameter `SYM_W`) configured 8-byte stock names; an Add whose stock is not on the list is dropped `NOT_WATCHED` (counted, not an error). | Real use needs more symbols; the watchlist compare is a CAM-like block that grows with `N_SYM`. |
 | Order reference | 64 bits, all of them compared. The low `ORD_AW` (12) bits pick one of 4,096 sets with places for four orders (`WAY_W` = 2), 16,384 in all; the next 12 bits, the key, pick the place. A reference that is not stored is `UNK_REF`. A new order is `COLLISION` if its set is full, or if another order of the set has the same key (so the same low 24 bits). | A refused order is missing from the book. In the eight windows of real messages of the report that is 0.4 % of the new orders, in eight others with the busiest funds 11.3 % [model]; until 2026-12-24, with one place per set, it was 35 % and 54 %. |
-| Price window | 64 ticks from `cfg_base_px`, tick size a parameter (default 100 = $0.01). Price not on a tick, or outside the window: `BAD_PRICE`. | Fixed window as before. |
-| Replace (`U`) | Looked up by old ref; side, symbol and remaining level come from the table; new price must be inside the window. If the new order cannot be stored, it is dropped with its reason, and the old one goes all the same: the exchange has cancelled it. | Two book updates per message: two pipeline slots instead of one. |
+| Price window | One for each stock: 64 ticks from its own `cfg_base_px[32*i +: 32]`, tick size a parameter (default 100 = $0.01). Price not on a tick, or outside the window of its stock: `BAD_PRICE`. If a name is in the list twice, the window with the lower index counts. | It does not move: what the stock does outside its 64 prices is not seen. A new base price needs a reset, because the stored levels count from the old one. |
+| Replace (`U`) | Looked up by old ref; side, symbol and remaining level come from the table; new price must be inside the window of that symbol. An unknown old ref is therefore the first reason (`UNK_REF`), before the price and the size; until 2026-12-27 it was the last of the three. If the new order cannot be stored, it is dropped with its reason, and the old one goes all the same: the exchange has cancelled it. | Two book updates per message: two pipeline slots instead of one. |
 | Execute/Cancel above remaining | Clamped to remaining (as today). | Real feeds do not do this; it is a defensive rule and is listed as such. |
 | Timestamps, locate, tracking, match numbers | Parsed, not used. | |
 | Minimum block length | A block shorter than 12 bytes (the shortest real ITCH message) ends the packet and is counted as `trunc`. | Lets the framer assume at most one block starts per beat. A packet with tiny blocks is treated as malformed. |
@@ -186,11 +186,12 @@ Decisions made while building it:
 - Each level also has a count of its orders (`cnt_t`), moved through the caches together with the size. "This removal empties the level" is
   "a whole order goes and it was the only one", one LUT instead of a 46-bit compare. Both are the same because every order holds at
   least one share; a simulation assertion compares them on every update.
-- The trigger threshold in levels, `floor((buy_px - base) / TICK)`, comes from a 6-step binary search on registers
-  instead of a divider. Configuration is static; it settles a few cycles after a change.
-- `TICK` is a synthesis parameter (100 here). The price-to-level step compares the price with a registered table of the
-  64 level prices, so it is exact and needs neither a divider nor a subtract; the cost is 64 small comparators and
-  about 900 flops for the table and 320 for partial matches. The table refills itself within 128 cycles of a change of `cfg_base_px`.
+- Threshold and collar are one row of 2 x 64 bits per stock in distributed RAM: is this level at or below `cfg_buy_px`, is it inside the collar. WR only looks up the bit of the best ask. One walk
+  over all levels of all stocks fills the rows, an addition and three comparisons per cycle, and goes on for ever. So a change is in force after at most two walks, 1,024 cycles plus a few (6.6 us) with 8 stocks;
+  until 2026-12-27, with one setting for all, it was 128. Change them only while the book is idle.
+- `TICK` is a synthesis parameter (100 here). Price to level: while the message is captured, the low 13 bits of each stock's
+  base price are subtracted from the price, one short carry chain per stock. DX compares the difference with the 64 multiples of `TICK`, which are constants, and the upper bits with those of the base, plus one after a borrow.
+  All stocks are worked out side by side and one is selected at the end, because the stock is known no earlier: from the name in DX, for a replace from the old order in RD. It is exact and has no divider. Until 2026-12-27 a table held the 64 prices of the one common window.
 - On one clock the wire cannot outrun the book: the shortest block is 14 bytes (1.75 beats) for one slot, a replace 37 bytes (4.6 beats)
   for two. A `U` with a wrong length is dropped in one slot, otherwise a stream of short ones could. So the book works off a packet faster
   than the wire brings the next one, and a message waits only for the end of its own packet and for the messages in front of it. Until 2026-12-23 the
@@ -241,12 +242,19 @@ least (16 - E)/16 of the shares at the touch. The microprice itself is not compu
 There is **no signal** (no order) if a side is empty, the book is locked or crossed, the spread is over 31 ticks,
 the two best sizes add up to 2^24 shares or more, or E = 0. With `cfg_sig_en = 0` only the price threshold applies.
 
+**Guard against a locked or crossed book** (`cfg_x_guard`, 0 = off). While the stock's own best bid is at its best ask or above it, the condition is false. An exchange that trades has no such book, so what this one offers
+is gone or the book is wrong. After a halt that is the normal case: the auction has sold the offers, and the feed says so only afterwards.
+
+- No order leaves and none is reported as refused. The trigger is not used up: the first message that uncrosses the book decides. A book that crosses and uncrosses again therefore brings a second order for the same offer, as after a halt; `cfg_max_exp` limits how often.
+- A stock without a bid is not held back.
+- It sees only what the design's own book sees. A bid outside the window, or one that is lost, crosses nothing.
+
 **Risk gate.** A trigger is sent only if every check passes; otherwise it is reported on `tap_rej_*` and counted in `cnt_rej`.
 
 | Reason bit | Check | Setting |
 |---|---|---|
 | 0 | order size is not 0 and not above the limit | `cfg_max_qty` |
-| 1 | order price inside the collar (inclusive) | `cfg_col_lo`, `cfg_col_hi` |
+| 1 | order price inside the collar of the stock (inclusive) | `cfg_col_lo[32*i +: 32]`, `cfg_col_hi[32*i +: 32]` |
 | 2 | shares sent for this symbol since the last clear, plus this order, not above the limit | `cfg_max_exp`, cleared by a rising edge on `risk_exp_clr[symbol]` |
 | 3 | kill switch off | `risk_kill` (may change at any time) |
 
@@ -258,7 +266,7 @@ the two best sizes add up to 2^24 shares or more, or E = 0. With `cfg_sig_en = 0
   discards all of them, and the book refuses new triggers (reason bit 3) until then (`test_kill_pulse`).
 - Exposure is **gross shares sent**. There is no inbound path for fills, cancels or rejects, so it only goes down when the
   host clears it, and orders discarded by the kill switch stay counted.
-- The collar is a fixed pair of prices shared by all symbols, not a band around the last trade.
+- The collar is a fixed pair of prices per stock, not a band around the last trade.
 - With a separate core clock, `risk_kill` reaches the book through a two-flop synchroniser; the transmitter sees it one
   network clock after it is raised. Hold it until traffic has drained (at least about 20 network clocks): a pulse shorter
   than that could end before an order that is still inside the clock crossing reaches the transmitter.

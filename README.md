@@ -37,6 +37,8 @@ Otherwise it waits for the end of the packet, because the checksum that proves t
 | Only the end of a packet shows whether it is damaged | its messages wait for the MAC's verdict; a damaged packet changes nothing but a counter ([why, and at what price](docs/FIXES.md)) |
 | Block RAM reads take a cycle, messages depend on the one in front | results forwarded over 1, 2 and 3 messages; nothing stalls, one message per cycle |
 | A microprice needs a division | cross-multiplied and compared exactly, no divider and no DSP |
+| Stocks trade at different prices | a window, a threshold and a collar per stock; the level is worked out for all stocks side by side and selected last, so it costs no cycle |
+| The own book can be crossed, as after a halt | `cfg_x_guard`: no order until it is possible again |
 | A stock can be halted | the feed says so; one bit per stock makes its trigger condition false, so no order leaves until it trades again |
 | Removing the best level needs a search | the four best levels per side are cached; the search runs behind the decision |
 | The order frame needs the order | its first 42 bytes do not: the frame starts on the decision, and nothing is sent on speculation or aborted |
@@ -118,7 +120,7 @@ Method, p99.9 and the synthetic bursts: [docs/OVERNIGHT_SUMMARY.md](docs/OVERNIG
 
 1. **The book is not complete on the real feed.** Its best prices are wrong after 10.9 % of the messages above, almost always because of point 2. And the order table is too small for the busiest funds: in eight
    other windows, with SPY, QQQ and the like, 11.3 % of the new orders found no place [model], and 22 of the 229 orders due left late or never [simulation].
-2. **One price window** of 64 ticks from one base price for all 8 symbols. For the replay each stock's prices were shifted into it.
+2. **A price window of 64 ticks per stock that does not move.** Each stock has its own base price, set before the start; what trades outside is not seen.
 3. **No session.** OUCH goes out as a bare UDP payload: no SoupBinTCP or UFO, no login, and answers from the exchange are not read. So exposure counts shares sent, not positions.
 4. **The MAC must report damaged frames** on `s_tuser` together with the last beat, and `s_tuser` must be connected.
 5. **Overflow is counted, not prevented.** The MAC may hold the design back with `m_tready`, but the feed cannot be stopped: with 133 orders waiting the next one is lost. And queued orders have no age limit.
@@ -182,7 +184,8 @@ formal/     proofs for the FIFOs and for the forwarding in the order book (READM
 
 ## Next steps
 
-1. **The book**: a base price per symbol, and no order while its own best prices are crossed, as after a halt.
+1. **The feed**: Nasdaq sends every packet twice, on lines A and B. Take whichever copy comes first, so that a loss on one line is no loss. Then read the answers of the exchange, so that exposure counts positions and not orders sent.
+   And a price window that follows the market: now the main reason why the book is wrong.
 2. **Hardware**: a 10G MAC and a board with 10G transceivers, then latency measured with the on-chip clock.
 3. **Timing reserve** in the refill of the fourth-best level, which limits the two-clock build; a U50 run.
 

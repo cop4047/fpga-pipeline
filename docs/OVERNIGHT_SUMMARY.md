@@ -161,8 +161,8 @@ The replay keeps a second book without limits and compares the best bid and ask 
 4. **The table is still too small for the busiest funds.** In eight other windows, with SPY, QQQ and the like, the four-way table loses 11.3 % of the new orders; there the best prices are right after 96.1 %
    of the messages, and 207 of the 229 orders due leave on time [sim].
 
-**Prices were shifted.** All 8 symbols share one base price, so each stock was moved by a whole number of ticks to put its mid price at the start of the window into the middle of the 64 levels.
-The shift and the opening book use only messages from before the window. Without the shift, at most one of these stocks fits.
+**Prices were shifted.** All 8 symbols shared one base price until 2026-12-27, so each stock was moved by a whole number of ticks to put its mid price at the start of the window into the middle of the 64 levels.
+The shift and the opening book use only messages from before the window. Without the shift, at most one of these stocks fitted. With a base price per stock (`--own-base`) the real prices go in as they are, and all 16 windows bring the same books and orders ([FIXES.md](FIXES.md), 7).
 
 **What the replay does not test.** With two forwarding paths of the book broken on purpose, the 300,000-message window at the open still passed: messages for watched stocks are too far apart to
 collide in the pipeline. The synthetic bursts caught both. Real data checks the rules, random data checks the hazards; neither replaces the other.
@@ -271,7 +271,7 @@ source build_u50.tcl                  ;# reports in syn/runs/u50-322
 
 ## Open points, most important first
 
-1. One base price per symbol and a window that follows the market: now the main reason why the book is wrong. And more places in the order table for the busiest funds.
+1. A price window that follows the market: now the main reason why the book is wrong. (Since 2026-12-27 each stock has a window of its own, [FIXES.md](FIXES.md), 7, but it stands still.) And more places in the order table for the busiest funds.
 2. Order bursts: up to 213 orders at the densest rate are held without a loss (220 before messages waited for the checksum; 197 if the MAC keeps to the wire and does not buffer), a longer burst still loses some, and queued orders are up to 10 us old. There is no age limit on a queued order.
 3. 250 MHz was met by less than the placement noise: +0.070 ns with one clock, +0.001 ns for the core with two (item 10), both with an older RTL. Those two builds have to be repeated. Run 34 (fixes 5 and 6) with the default flow meets 156.25 MHz with +0.304 ns and 200 MHz with +0.042 ns, and misses 222 and 250 MHz by 0.209 and 0.820 ns.
 4. Sequence gaps are detected but not repaired, and a wrong sequence number less than 128 ahead is still believed; no OUCH session; no hardware.

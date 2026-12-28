@@ -46,6 +46,7 @@ census: build/census
 
 halts: build_asserted/trio
 	TRIO=$(CURDIR)/$< $(PY) halts.py $(wildcard out/halted/*.bin)
+	TRIO=$(CURDIR)/$< $(PY) halts.py --guard $(wildcard out/halted/*.bin)
 	TRIO=$(CURDIR)/$< $(PY) halts.py --day $(wildcard out/halted/*.bin)
 
 windows:

@@ -2,7 +2,7 @@
 // each packet that moves the design's book.  Everything else stays as it was, up to the end of the window.  RTL, port and model do the same with a gap: packets.cpp, line.cpp.
 //
 //   loss go FOLDER PART PARTS         the design as it is: it goes on with the next packet
-//   loss reset FOLDER PART PARTS      a reset at the gap instead: the book starts again, empty.  Here every EACH-th packet, as a gap does not tell what is missing
+//   loss reset FOLDER PART PARTS      a reset at the gap instead: the book starts again, empty, and without the next packet, whose number the framer does not believe yet.  Here every EACH-th packet, as a gap does not tell what is missing
 //
 // One line per lost packet, see COLUMNS in run.py.  "Wrong" compares with the same design without the loss, "gone" with the exchange's own book.
 #include <algorithm>
@@ -164,7 +164,7 @@ int main_(const std::string& how, const std::string& dir, size_t part, size_t pa
                 const Step& t = steps[j];
                 Seen s;
                 own += about[t.sym];
-                b->message(t.m, t.len, s);
+                if (!reset || j >= first[std::min(i + 2, v.fr.size())]) b->message(t.m, t.len, s);      // after a reset the next packet is far ahead and only the one behind it is believed
                 const Top top(b->mask_[t.sym][0], b->mask_[t.sym][1]);
                 if (!(top == t.top)) { wrong++; last = t.at - t0; }
                 gone += (top.bid < 64 && !(t.bids >> top.bid & 1)) || (top.ask < 64 && !(t.asks >> top.ask & 1));

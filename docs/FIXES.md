@@ -290,3 +290,53 @@ order queue. So no frame is cut, and what is lost is lost in the order queue, wh
 
 *Fixes 5 and 6 together:* the pipeline suite (40 tests) passed with one clock, two clocks and in the small size, the framer suite (13) and the TX FIFO suite (3) as well. Of the planted faults, the forwarding suite was interrupted after 5 of its
 186 and was still open when this was committed.
+
+## 7. A price window per stock, and a guard against a crossed book (audit finding 7, the window, and halts; 2026-12-27)
+
+All stocks shared one base price, one threshold and one collar. Of eight real stocks at most one fits into 64 ticks like that; in the replay the others only fitted because their prices were shifted. And after a halt the
+design bought on offers that the reopening auction had already sold: 4 of the 9 orders that were due.
+
+**The rule now.** `cfg_base_px`, `cfg_buy_px`, `cfg_col_lo` and `cfg_col_hi` hold one value per stock. A new order is checked against the window of its stock, a replace against that of its old order. So an unknown old order has no
+window, and `UNK_REF` is now the first reason to refuse a replace. With `cfg_x_guard` = 1 no order leaves while the stock's own best bid is at its best ask or above it. Off (0), the trigger is as before. Details: [ITCH50.md](ITCH50.md).
+
+### Targets, set before the work
+
+| Target | Result |
+|---|---|
+| Tick-to-trade stays at 4 cycles, one message per cycle, the guard on or off | **met** [sim]: `test_own_latency` for every stock; the book bench compares every result with its exact cycle |
+| Real prices, not shifted: the same books and orders as shifted | **met** [sim]: 16 Nasdaq windows of 600,000 messages, bases from $1.66 to $681 side by side: all 237,204 book updates, every refusal and all 500 orders on the same level |
+| The guard costs no order in these windows | **met** [sim]: the same 500 orders |
+| After the 13 real halts no order asks for shares that the auction has sold | **met** [sim]: 4 before, 0 with the guard. 7 orders are due then, and all 7 leave on the right message at the right price (`make -C tests/shared halts`, worked out without the three implementations) |
+| 156.25 MHz with the default flow | **met** [post-route, `syn/runs/35-stock-windows`]: +0.583 ns, 0 of 48,232 endpoints failing |
+
+### Why all stocks side by side
+
+The stock is known last: in DX from the 8-byte name, for a replace only from the order table. Selecting the base price first would put a multiplexer in front of the subtraction and the compare, in the stage that was already tight.
+So the level is worked out for all stocks at once and selected at the end. That costs area for every stock, and it is why a hundred stocks would need another way (the base price in a RAM, and one cycle more).
+Threshold and collar became one row of bits per stock, filled by one slow walk: 1,024 cycles after a change instead of 128.
+
+### What it costs
+
+No cycle. Area [post-route, default flow, run 35 against run 34]: 17,981 LUTs against 16,439 (+9 %), 11,308 flip-flops against 11,322, block RAM and DSP unchanged (44 RAMB36 + 1 RAMB18, 0 DSP).
+Slack +0.583 ns at 156.25 MHz and +0.001 ns at 200 MHz, which is no margin. **222 and 250 MHz are missed** by 0.371 and 0.804 ns. The placement noise is about 0.5 ns, so the differences to run 34 mean nothing. The worst path at 200 MHz and above is
+still the one of fix 3, block RAM of a place to the choice between four entries.
+
+### Attempts to break it
+
+| Doubt | Test | Outcome |
+|---|---|---|
+| RTL, C++ and model share a mistake | the random traffic of `tests/random` has its own order book and rules. It now draws windows that overlap, lie half a tick apart or end at 2^32, prices that are levels of another stock, and the guard | 3.4 million messages, no difference; all 819 situations that can happen came up |
+| Written from the code, not from the rule | `test_own_windows`, `test_guard`, `test_own_limits`: reasons and orders written down by hand | pass |
+| The forwarding of the book broke | the proofs in `formal/` again on the new book | all proved again: `check` in 519 s, `built` (the sizes that are built) in 5,059 s; 47 of 47 faults planted in the proofs found |
+| The tests would not notice planted faults: book, forwarding, framer, FIFOs, clock, histogram, assertions (13 suites of `tb_itch/mutation_test.py`); traffic generator, model and C++ port (`tests/random`, `tests/shared`) | 559 of 561 caught, 2 change nothing; 50 of 50 and 8 of 8. **Open:** the 9 suites `halt`, `ouch`, `hold`, `size`, `ts-pipe`, `cdc-pipe`, `inv-book`, `inv-pipe`, `inv-cdc` had not finished on this version when this was written |
+| Synthetic bursts | 60 sets of 20,000 messages, every second one with the guard | bit-exact in RTL and C++ |
+
+One test had to change: `test_limit_drops_do_not_tell_a_loss_from_a_foreign_message` said that a replace which leaves the window looks like one of a foreign stock. It no longer does (`BAD_PRICE` and `UNK_REF`), and the test now asserts that.
+The independent review by a second tool that this project normally asks for did not take place: its quota was used up.
+
+### Limits
+
+- The windows do not move. What a stock does outside its 64 ticks is still not seen, and that is now the main reason why the book is wrong.
+- A new base price needs a reset. Thresholds and collars may change while the book is idle.
+- The guard sees only the design's own book. A book that crosses and uncrosses brings a second order for the same offer; `cfg_max_exp` limits how often.
+- A gap in the feed can leave the book crossed for good. With the guard that stock then stays silent, which is safer, but nothing reports it.
