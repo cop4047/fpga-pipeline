@@ -1,0 +1,5 @@
+`verilator_config
+// What the book is handed, read without an extra port in the RTL.
+public_flat_rd -module "mdp_itch_top" -var "book_in_valid"
+public_flat_rd -module "mdp_itch_top" -var "book_in_ready"
+public_flat_rd -module "mdp_itch_top" -var "book_word"
