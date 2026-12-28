@@ -8,6 +8,8 @@ module send_top #(parameter int ASYNC_CORE = 0) (
     input  logic         cfg_x_guard,
     input  logic [47:0]  cfg_tok_prefix,
     input  logic         risk_kill,
+    input  logic [7:0]   risk_exp_clr,
+    input  logic [31:0]  cfg_max_exp,
     input  logic [63:0]  s_tdata,
     input  logic [7:0]   s_tkeep,
     input  logic         s_tvalid, s_tlast,
@@ -29,7 +31,7 @@ module send_top #(parameter int ASYNC_CORE = 0) (
     /* verilator lint_off PINMISSING */
     mdp_itch_top #(.ASYNC_CORE(ASYNC_CORE)) dut (
         .clk, .clk_core, .rst, .cfg_md_dport(16'd26477), .cfg_session("MDPIPE0001"), .cfg_watch, .cfg_base_px, .cfg_buy_px, .cfg_qty(32'd100), .cfg_en(1'b1), .cfg_trading('1),
-        .cfg_sig_en(1'b0), .cfg_sig_edge('0), .cfg_x_guard, .cfg_max_qty(32'd1000), .cfg_max_exp('1), .cfg_col_lo('0), .cfg_col_hi, .risk_kill, .risk_exp_clr('0),
+        .cfg_sig_en(1'b0), .cfg_sig_edge('0), .cfg_x_guard, .cfg_max_qty(32'd1000), .cfg_max_exp, .cfg_col_lo('0), .cfg_col_hi, .risk_kill, .risk_exp_clr,
         .cfg_dst_mac(48'h020000000001), .cfg_src_mac(48'h020000000002), .cfg_src_ip(32'h0A000002), .cfg_dst_ip(32'h0A000003), .cfg_sport(16'd4000), .cfg_odport(16'd5000),
         .cfg_ip_csum(16'h1234), .cfg_tok_prefix, .cfg_tif('0), .cfg_firm("    "), .cfg_display("Y"), .cfg_capacity("P"), .cfg_iso("N"), .cfg_min_qty('0), .cfg_cross("N"), .cfg_customer("N"),
         .cfg_ptp_inc(40'h666666666), .cfg_ptp_trim('0), .ptp_set_en(1'b0), .ptp_set_time('0), .stat_clear(1'b0),

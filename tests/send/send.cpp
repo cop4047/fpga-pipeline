@@ -4,6 +4,9 @@
 //                                             counted as lost or as discarded; none that was decided before a kill may begin on m_axis behind it
 //   send reset <taken> <mac> <mac reset>      order 1; the design is reset when the MAC has taken <taken> beats of it; then orders 2 and 3 under a new token prefix.
 //                                             mac 1: the open-source MAC, 0: a sink that takes every beat and ends a frame at tlast.  mac reset 1: the MAC is reset together with the design
+//   send limits <seed> <packets> <core>       the same traffic with a limit on the exposure of every stock and clears of it in the middle.  <core>: period of the core clock in ps (two clocks only)
+//   send clear <core> <width> <n>             n times: stock 0 has used up its limit, risk_exp_clr[0] is high for <width> network cycles, then an order is due.  How often is it refused all the same?
+//   send kill <core> <width> <n>              n times: an order is due, and risk_kill is high for <width> network cycles around its decision.  How many orders decided before the end of the kill begin behind its start?
 // The last line is RESULT with what was counted.  Exit code 1: a difference, printed.
 #include <cstdarg>
 #include <cstdio>
@@ -23,7 +26,8 @@ using u64 = uint64_t;
 constexpr int N = 8;
 int thr(int s) { return 34 + s; }                                              // the trigger buys stock s up to this level
 int collar(int s) { return 33 - s; }                                           // and the collar refuses more than this one
-constexpr u64 NET = 6400, CORE = TWO ? 5000 : 6400;                             // ps
+constexpr u64 NET = 6400;                                                       // ps
+u64 CORE = TWO ? 5000 : 6400;                                                   // set once, in main
 
 [[noreturn]] void die(const char* f, ...) { va_list a; va_start(a, f); std::printf("DIFFERENCE "); std::vprintf(f, a); std::printf("\n"); std::exit(1); }
 void put(Bytes& b, u64 v, int n) { while (n--) b.push_back(uint8_t(v >> 8 * n)); }
@@ -117,14 +121,14 @@ struct Bench {
         if (pos >= q.front().size()) { q.pop_front(); pos = 0; gap = 1; }
     }
     void reset(int n, bool mac) { d.rst = 1; d.mac_rst = mac; idle(n); d.rst = 0; d.mac_rst = 0; }
-    void ready() { for (int i = 0; i < 20000 && !d.o_ready; i++) idle(1); if (!d.o_ready) die("the design never gets ready"); idle(1100); }     // the walk over the limits: 1,024 cycles
+    void ready() { for (int i = 0; i < 20000 && !d.o_ready; i++) idle(1); if (!d.o_ready) die("the design never gets ready"); idle(int(1100 * std::max(CORE, NET) / NET)); }     // the walk over the limits: 1,024 cycles of the core
     Bench() {
         for (int s = 0; s < N; s++) {
             set(&d.cfg_base_px[0], s, base(s)); set(&d.cfg_buy_px[0], s, price(s, thr(s)) + 99); set(&d.cfg_col_hi[0], s, price(s, collar(s)));
             u64 w = 0; for (char c : name(s)) w = w << 8 | uint8_t(c);
             d.cfg_watch[2 * s] = uint32_t(w); d.cfg_watch[2 * s + 1] = uint32_t(w >> 32);
         }
-        d.tb_ready = 1; prefix("DAY-1 ");
+        d.tb_ready = 1; prefix("DAY-1 "); d.cfg_max_exp = ~0u;
         d.rst = 0; d.eval();
         reset(16, true);
     }
@@ -182,11 +186,21 @@ int do_reset(int taken, bool mac, bool mac_too) {
     return 0;
 }
 
-int do_random(u64 seed, int packets) {
+int do_random(u64 seed, int packets, bool limits = false) {
     std::mt19937_64 rng(seed);
     auto roll = [&](int n) { return int(rng() % u64(n)); };
     Bench b;
     b.d.cfg_x_guard = seed & 1;
+    // The limit on the exposure.  Every order decided counts, also one that is lost or discarded later (docs/ITCH50.md).  One clock: exact.  Two clocks: the document does not say when a clear takes
+    // effect, so the reference knows a range, and up to WINDOW core cycles behind the edge both answers are right
+    std::mt19937_64 rng2(seed * 7919);                                           // of its own, so that `random` stays the traffic it was
+    auto roll2 = [&](int n) { return int(rng2() % u64(n)); };
+    const long limit = limits ? 100 * (1 + roll2(6)) + 50 * roll2(2) : 0xFFFFFFFFl;
+    const u64 WINDOW = NET / CORE + 6;
+    struct Exposure { long now = 0, was1 = 0, was2 = 0; u64 at = ~0ull; long lo = 0, hi = 0, in = 0; bool open = false; u64 until = 0; int high = 0, rest = 0; } ex[N];
+    u64 clears = 0, over = 0, either = 0, sure = 0;
+    int clear_rate = 0;
+    b.d.cfg_max_exp = uint32_t(limit);
     b.ready();
     struct Side { u64 ref = 0; int lvl = 0; };                                   // ref 0: no order
     struct Stock { Side ask, bid; bool trades = true, was = false; int next = 0; } st[N];
@@ -222,6 +236,11 @@ int do_random(u64 seed, int packets) {
     Bytes cur, want; bool open = false, waiting = false; u64 beat[2] = {0, 0};
     auto core = [&] {
         cores++;
+        for (Exposure& x : ex) {
+            x.was2 = x.was1; x.was1 = x.now;                                     // one clock: a decision seen now was made one cycle ago, with a limit bit from the exposure one cycle before that
+            if (x.at == cores - 1) x.now = 0;
+            if (x.open && cores - 1 > x.until) { x.open = false; x.lo = 0; x.hi = x.in; }
+        }
         if (b.d.o_lost) {
             if (TWO ? b.d.ordq < 120 : b.d.ordq < 127) die("an order is lost while only %d wait", int(b.d.ordq));
             size_t i = wait.size();                                              // the one that was decided one cycle ago: another one may have come in this cycle, but it is not in the list yet
@@ -235,8 +254,17 @@ int do_random(u64 seed, int packets) {
             if (due.empty()) die("cycle %llu: a decision without a reason", (unsigned long long)b.cycle);
             const Due x = due.front(); due.pop_front();
             const int why = b.d.o_rej ? int(b.d.o_why) : 0;
-            if ((why & 7) != (x.lvl > collar(x.s) ? 2 : 0)) die("stock %d level %d: reasons %d", x.s, x.lvl, why);
+            if ((why & 3) != (x.lvl > collar(x.s) ? 2 : 0)) die("stock %d level %d: reasons %d", x.s, x.lvl, why);
             if (b.d.o_rej && b.d.o_ord) die("sent and refused");
+            Exposure& e = ex[x.s];
+            const bool no = why & 4;
+            const long lo = TWO ? e.lo : e.was2, hi = TWO ? e.hi : e.was2;
+            if (no && hi + 100 <= limit) die("cycle %llu: stock %d is refused for its exposure, but has sent at most %ld of %ld since the last clear", (unsigned long long)b.cycle, x.s, hi, limit);
+            if (!no && lo + 100 > limit) die("cycle %llu: stock %d is not refused, but has sent at least %ld of %ld since the last clear", (unsigned long long)b.cycle, x.s, lo, limit);
+            over += no;
+            (lo + 100 > limit || hi + 100 <= limit ? sure : either)++;
+            if (!e.open) { if (no) e.lo = std::max(e.lo, limit - 99); else e.hi = std::min(e.hi, limit - 100); }
+            if (b.d.o_ord) { e.now += 100; e.hi += 100; if (e.open) e.in += 100; else e.lo += 100; }
             if (b.d.o_rej && !why) die("refused without a reason");
             if (why & 8) { by_kill++; if (b.cycle > last_kill + 400 && b.cycle > busy + 400) die("cycle %llu: the kill is still in force, 400 cycles after the switch and after the last thing in its way", (unsigned long long)b.cycle); }
             if (b.d.o_rej) refused++;
@@ -277,6 +305,21 @@ int do_random(u64 seed, int packets) {
         if (kill_left) kill_left--;
         else if (roll(1000) < kill_rate) { kill_left = TWO ? 20 + roll(60) : roll(3) ? 1 + roll(3) : roll(60); killed = true; }
         b.d.risk_kill = kill_left > 0;
+        if (limits) {
+            if (roll2(3000) == 0) { static constexpr int C[] = {0, 1, 5, 30}; clear_rate = C[roll2(4)]; }
+            const bool some = roll2(1000) < clear_rate;
+            const int which = some ? (roll2(4) ? 1 << roll2(N) : roll2(256)) : 0;
+            for (int s = 0; s < N; s++) {
+                Exposure& x = ex[s];
+                if (x.high) { if (!--x.high) x.rest = TWO ? 20 + roll2(20) : 1 + roll2(20); }        // low for so long: with two clocks until the last clear has arrived for certain
+                else if (x.rest) x.rest--;
+                else if (which >> s & 1) {
+                    x.high = (TWO ? 2 : 1) + roll2(roll2(4) ? 3 : 60); clears++;
+                    x.at = cores + 1; x.lo = 0; x.in = 0; x.open = true; x.until = cores + WINDOW;
+                }
+                b.d.risk_exp_clr = uint8_t((b.d.risk_exp_clr & ~(1 << s)) | (x.high > 0) << s);
+            }
+        }
         b.step(core, net);
     };
     for (int p = 0; p < packets; p++) {
@@ -293,8 +336,63 @@ int do_random(u64 seed, int packets) {
     if (b.d.cnt_ord != orders || b.d.cnt_rej != refused || b.d.cnt_ovf != lost || b.d.cnt_kill != dead || b.d.lat_cnt != frames || orders != frames + dead + lost || b.d.cnt_drop)
         die("counters: ord %u of %llu, rej %u of %llu, ovf %u of %llu, kill %u of %llu, lat %u of %llu, drop %u", b.d.cnt_ord, (unsigned long long)orders, b.d.cnt_rej, (unsigned long long)refused, b.d.cnt_ovf,
             (unsigned long long)lost, b.d.cnt_kill, (unsigned long long)dead, b.d.lat_cnt, (unsigned long long)frames, b.d.cnt_drop);
-    std::printf("RESULT messages=%llu orders=%llu frames=%llu discarded=%llu lost=%llu refused=%llu by_kill=%llu held=%llu halted=%llu full=%llu\n", (unsigned long long)(number - 1), (unsigned long long)orders,
-                (unsigned long long)frames, (unsigned long long)dead, (unsigned long long)lost, (unsigned long long)refused, (unsigned long long)by_kill, (unsigned long long)held, (unsigned long long)halted, (unsigned long long)full);
+    std::printf("RESULT messages=%llu orders=%llu frames=%llu discarded=%llu lost=%llu refused=%llu by_kill=%llu held=%llu halted=%llu full=%llu clears=%llu over=%llu either=%llu sure=%llu\n", (unsigned long long)(number - 1), (unsigned long long)orders,
+                (unsigned long long)frames, (unsigned long long)dead, (unsigned long long)lost, (unsigned long long)refused, (unsigned long long)by_kill, (unsigned long long)held, (unsigned long long)halted, (unsigned long long)full,
+                (unsigned long long)clears, (unsigned long long)over, (unsigned long long)either, (unsigned long long)sure);
+    return 0;
+}
+
+int do_clear(int width, int n) {
+    Bench b;
+    b.d.cfg_max_exp = 100;                                                       // room for one order
+    b.ready();
+    u64 number = 1, ref = 1; int sent = 0, refused = 0, other = 0;
+    auto core = [&] { sent += b.d.o_ord; if (b.d.o_rej) { refused += b.d.o_why == 4; other += b.d.o_why != 4; } };
+    auto run = [&](int k) { while (k--) b.step(core, [] {}); };
+    auto due = [&] {                                                             // the offer goes and a new one comes: the condition changes from false to true
+        std::vector<Bytes> m;
+        if (ref > 1) m.push_back(gone(ref - 1));
+        m.push_back(add(ref++, 'S', 0, 10));
+        b.q.push_back(packet(number, m)); number += m.size();
+        run(120);
+    };
+    due(); const int first = sent;                                               // uses up the limit
+    due(); const int second = refused;                                           // control: without a clear the next one is refused
+    sent = refused = 0;
+    for (int i = 0; i < n; i++) {
+        b.d.risk_exp_clr = 1; run(width); b.d.risk_exp_clr = 0; run(40 + i % 7);
+        due();
+    }
+    std::printf("RESULT width=%d n=%d first=%d second=%d sent=%d missed=%d other=%d cnt_ord=%u cnt_rej=%u\n", width, n, first, second, sent, refused, other, b.d.cnt_ord, b.d.cnt_rej);
+    return 0;
+}
+
+int do_kill(int width, int n) {
+    Bench b;
+    b.ready();
+    u64 number = 1, ref = 1, t = 0, rise = ~0ull, fall = ~0ull;
+    std::deque<u64> decided; int orders = 0, late = 0, before = 0, frames = 0; bool open = false;
+    auto core = [&] { if (b.d.o_ord) { decided.push_back(t); orders++; } };
+    auto net = [&] {
+        if (b.d.m_tvalid && !open) {
+            open = true; frames++;
+            if (decided.empty()) die("a frame without an order");
+            const u64 at = decided.front(); decided.pop_front();
+            if (t > rise + 2 && at <= fall) late++; else if (t <= rise + 2) before++;
+        }
+        if (b.d.m_tvalid && b.d.m_tlast) open = false;
+    };
+    for (int i = 0; i < n; i++) {
+        std::vector<Bytes> m;
+        if (ref > 1) m.push_back(gone(ref - 1));
+        m.push_back(add(ref++, 'S', 0, 10));
+        b.q.push_back(packet(number, m)); number += m.size();
+        const int start = 10 + i % 30;                                           // the packet has 20 beats, and the order is decided a few cycles behind it
+        rise = t + u64(start); fall = rise + u64(width);
+        for (int k = 0; k < 200; k++) { b.d.risk_kill = t >= rise && t < fall; b.step(core, net); t++; }
+        decided.clear();                                                         // discarded
+    }
+    std::printf("RESULT width=%d n=%d orders=%d frames=%d before=%d late=%d cnt_kill=%u cnt_rej=%u\n", width, n, orders, frames, before, late, b.d.cnt_kill, b.d.cnt_rej);
     return 0;
 }
 }  // namespace
@@ -302,6 +400,8 @@ int do_random(u64 seed, int packets) {
 int main(int argc, char** argv) {
     const std::string what = argc > 1 ? argv[1] : "";
     if (what == "random" && argc == 4) return do_random(std::strtoull(argv[2], nullptr, 10), std::atoi(argv[3]));
+    if (what == "limits" && argc == 5) { if (TWO) CORE = std::strtoull(argv[4], nullptr, 10); return do_random(std::strtoull(argv[2], nullptr, 10), std::atoi(argv[3]), true); }
+    if ((what == "clear" || what == "kill") && argc == 5) { if (TWO) CORE = std::strtoull(argv[2], nullptr, 10); return (what == "clear" ? do_clear : do_kill)(std::atoi(argv[3]), std::atoi(argv[4])); }
     if (what == "reset" && argc == 5) return do_reset(std::atoi(argv[2]), argv[3][0] == '1', argv[4][0] == '1');
     std::fprintf(stderr, "see the head of send.cpp\n");
     return 2;
