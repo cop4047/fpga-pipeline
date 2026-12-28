@@ -204,6 +204,52 @@ async def test_clear_and_old_orders(dut):
 
 
 @cocotb.test()
+async def test_order_while_shares_come_back(dut):
+    """An order is decided in every cycle around the one in which shares of the same stock, or of another one, come off the exposure.  Both have to count, also in the same cycle."""
+    e = Desk(dut)
+    cfg = I.Cfg(qty=100, max_exp=1_000_000)
+    await e.begin(cfg)
+    together = {True: 0, False: 0}
+
+    async def watch(s):
+        b = dut.u_book
+        while True:
+            await RisingEdge(dut.clk_core if ASYNC else dut.clk)
+            if int(b.rl_v.value) and int(b.ord_valid.value):
+                assert int(b.ord_sym.value) == s
+                together[int(b.rl_sym.value) == s] += 1
+    n = {}                                                                                  # stock -> number of its last order
+    for s in (2, 5):
+        assert await e.trigger(s) == 0
+        n[s] = len(e.orders)
+    for s, back in ((2, 2), (2, 5)):
+        w = cocotb.start_soon(watch(s))
+        for offset in [*range(-14, 15)] * 6:                                                # two clocks: one sweep can step over the cycle
+            if offset == -14 and together[back == s]:
+                break
+            a = len(e.hist)
+            e.hist.append(X.canceled(e.tok(n[back]), 1))                                    # one share at a time: an order has 100
+            for _ in range(max(0, -offset)):
+                await RisingEdge(dut.clk)
+
+            async def answer(wait):
+                for _ in range(wait):
+                    await RisingEdge(dut.clk)
+                await e.packet(a, a + 1)
+            t = cocotb.start_soon(answer(max(0, offset)))
+            for _ in range(max(0, -offset)):
+                await RisingEdge(dut.clk)
+            assert await e.trigger(s) == 0
+            await t
+            e.model.exposure[back] -= 1
+            e.exposure()
+        w.cancel()
+    dut._log.info(f"shares back in the cycle of an order: {together[True]} times of the same stock, {together[False]} of another one")
+    assert together[True] and together[False]
+    e.check()
+
+
+@cocotb.test()
 async def test_foreign_and_broken(dut):
     e = Desk(dut)
     await e.begin(I.Cfg(qty=100, max_exp=300))
