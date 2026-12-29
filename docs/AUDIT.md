@@ -44,6 +44,9 @@ fixed, so that the marker gets removed.
 | 37 | **Two receive lines, b1c2464: two wrong numbers in a row that have nothing to do with each other count as two witnesses if the second one is larger** | a perfect line B is silenced until a reset, the damage of finding 8. Worse than before the change: of all pairs of one flipped bit each, 1,829 of 4,096 do it, before 493 | `make -C tests/witness check` (xfail) |
 | 38 | Two receive lines, b1c2464: if both have lost the same packet, two copies of the next one do not vouch for each other when its first message is shorter than 36 bytes: the bytes behind its end are compared too | a Delete, Cancel or Execute, and everything behind it, waits for the next packet or heartbeat instead of 8 cycles, and an order due then leaves as late: 20,026 cycles instead of 26 in the test. Needs lines that have lost different packets before, or a MAC that leaves something behind `tlast`. Nothing is lost, and no counter shows it | `make -C tests/twins check` (xfail) |
 | 39 | **Two receive lines, b1c2464: a packet that overtakes another one on its line is taken for one with a wrong number and thrown away, although it arrived intact and before everything behind it** | the message is lost if the other line does not bring it in time, and that can happen without a single lost packet. The RTL before the change used it. In random traffic with one packet in 20 late and no loss, 1,999 messages are missing, before 1,095. A perfect other line covers it | `make -C tests/overtake check` (xfail) |
+| 40 | Two receive lines, 0146eb7 (the fix of finding 37): one wrong number that is too low throws away every packet that was put off, up to 7 of them | messages that arrived intact are missing, if the other line does not bring them. Before the fix the same histories lose nothing. Needs an outage of 128 messages or more behind a packet that is in doubt, and then the wrong number | `make -C tests/putoff check` (xfail) |
+| 41 | **Two receive lines, 0146eb7: a packet that was put off holds up the one behind it, although both lines have brought that one** | an order waits for the next packet, in a quiet market for a heartbeat: 20,027 cycles (128 us) in the test, before the fix 70. Needs no wrong number: a long outage on both lines, and one packet in the middle of it on one of them. Nothing is lost, and no counter shows it | `make -C tests/putoff check` (xfail) |
+| 42 | Two receive lines, 0146eb7: a second copy of a packet that was put off, behind the next packet, throws both away | messages that arrived intact are missing, if the other line is dead. Before the fix none. Needs a line that repeats packets, like finding 34 | `make -C tests/putoff check` (xfail) |
 
 **1. Target part.** All post-route results are for `xc7k70tfbg676-2`. In the FBG676 package a -2 Kintex-7 transceiver reaches 6.6 Gb/s; 10GBASE-R needs 10.3125 (AMD DS182 v2.16, table 56, read in a
 [mirror copy](https://yibeiic-shop.oss-cn-hangzhou.aliyuncs.com/media/store/1/file/20250403/1743664873861207.pdf)). The same table allows 10.3125 Gb/s in the FBG484 package, in which the data sheet also
@@ -540,10 +543,56 @@ small book, one core clock, `cfg_ab_hold` longer than every delay, two heartbeat
 - What the idea leaves: a loss right in front of the pair (rows 3 and 4 of the first table). There 1, 4, 3 looks the same as a packet 2 that says 4, followed by a right packet 3, and only the packet behind them, or line B, can tell. Deciding one packet later would need two open packets per line.
 - The promises and the suspicion were written down before the first run (cde125e) and were not changed. The case without any loss was not foreseen; it turned up in the random histories. No faults were planted for this bench. A second opinion from `agy` was not to be had (quota).
 
+**40 to 42. Packets that are put off.** Commit 0146eb7 (in the author's local `main`, not on GitHub when this was written; its message says that regression, mutation suites, Vivado and documents are still to come) fixes finding 37: a packet in doubt is only confirmed by one that starts less than 128 messages
+behind it. If the next one is further behind, nothing is decided. The packet is put off (`w_keep`), and all that were put off get one verdict later. The fix does what it is for; what holds is under "Checked without a finding". The author's tests have long outages with losses only, and wrong numbers without long
+outages (apart from one far too high). `make -C tests/putoff check` plays both together, and copies, and measures the waiting [simulation, the whole design with a small book, one core clock]. "Before" is b1c2464. Promises and suspicions were written down before the first run (2f62d32).
+
+**40. One verdict for all.** Line B is dead. Line A brings k packets, each behind an outage of 130 messages, then one more, and then a packet whose number is wrong and too low: 9, which lies between what the line has got to and the first packet that waits. With k = 1 that is one flipped bit in 265. The framer takes it for a
+contradiction of everything that waits (`else if (!ppast_q) w_all_no <= prev_vld_q` in `mdp_itch_frame.sv`):
+
+| Packets put off, k | 1 | 2 | 3 | 4 | 5 | 6 |
+|---|---|---|---|---|---|---|
+| Intact packets thrown away, 0146eb7 | 2 | 3 | 4 | 5 | 6 | 7 |
+| Before | 0 | 0 | 0 | 0 | 0 | 0 |
+
+- Before the fix each outage confirmed the packet in front of it, so number 9 was long behind and the packet passed for a repeat. The author's target 3 (FIXES.md, 13) is "One wrong number does no more harm than before the change"; it was measured without long outages.
+- Every history of 5 packets (there, lost, or 130 messages lost) with one wrong number, about 25 for each place, two timings, 17,128 with a dead line B: 28 miss more than before, none fewer. In all 28 the number is too low and hits a packet that waits.
+- With a line B that brings everything none of 17,128 misses more than before, and 96 miss fewer. If line B has the long outages too, 9 miss more and 9 fewer: packets that wait give a wrong number that a loss confirms (finding 33) more time, or less. No finding.
+- The weight is low: it takes two long outages, a wrong number that is too low by the right amount, and a line B that does not help.
+
+**41. The head of the queue.** `mdp_ab_arb` sees only the first word of each line. A packet that was put off stays there until its line has a proof. Behind it stands the packet that ended the outage. Line B has brought that one too, so the two copies would vouch for each other, but the arbiter never sees both:
+
+| Both lines lose packet 2 and an outage of 128 messages; the packet behind that is an offer that the trigger buys, the next one comes 20,000 cycles later | First beat of the order, cycles behind the start of that packet |
+|---|---|
+| both lines have lost the same, 0146eb7 or before | 24 |
+| line A has also brought one packet in the middle of the outage, before | 70 (`cfg_ab_hold` is 40) |
+| the same, 0146eb7 | **20,027** (128 us); 2,027 if the next packet comes after 2,000, 427 after 400 |
+
+- Line A has brought **more** than line B here, and that is what delays the order. The wait ends with the next packet or heartbeat of the line and has no other bound; `cfg_ab_hold` does not end it, because neither line is ahead for certain.
+- 3,600 random histories with losses only: of 12,108 packets that both lines brought 46 are used later than before, 3 of them by more than `cfg_ab_hold` + 20 cycles. 18,000 with other seeds: 230 and 15 of 61,087. None is earlier by that much. In all 46 one line had put a packet off.
+- How often a real outage looks like this was not looked up. That a burst hits both lines, but not in exactly the same places, is the case to think of, as for finding 38.
+- FIXES.md, 13, target 4, promises the old cycle only for a packet that is confirmed "from less than 128 behind". So this breaks no promise of the author, but no document names the price.
+- Idea, not tried: if both lines show words in doubt with different numbers for `cfg_ab_hold` cycles, trust the smaller one, as the arbiter does already if the other line is ahead for certain. The price would be a wrong number that is too low on one line while the other one is in doubt.
+
+**42. The copy.** A packet waits, the next one comes 128 messages or more behind it, and then the first one comes once more. The copy starts in front of everything that waits, so the same rule as in finding 40 throws both away; then the packet behind them contradicts the copy (`putoff play 40 70 20 2,2,130,2,2 .1.r1 dead`).
+Of 388 histories of 5 packets with one such copy and a dead line B 36 lose messages, 144 in all, before the fix none. With a line B that brings everything, or everything but the long outages, none does. It takes a line that repeats packets, as finding 34 does.
+
+- Idea for 40 and 42, tried on a copy (`tests/putoff/idea.py`): a packet that starts in front of those that wait contradicts only the newest one. The others go on waiting, and one flop says that the packet in doubt now stands in front of them: what proves it right proves them wrong.
+  Then one packet is lost in the table of finding 40 for k = 1 to 4, and two for 5 and 6, where the last one finds no tag. The 28 histories become 18, the 144 messages 72, and nowhere is more missing than without it. It is only a part of the answer: the newest packet is still lost.
+  The author's bench of 0146eb7 gives the same counts with and without it: all pairs of flipped bits (70 do harm), all 42,336 pairs of wrong numbers, `wide 5 2 130`, repeats, and one wrong number with and without losses on line B. The author's cocotb tests, the proofs and the timing were not tried with it, and it does nothing for finding 41.
+- Corrected after the first run, in the bench: the directed test for finding 40 expected one lost packet before the fix, as the suspicion said. It is none. No promise was changed. The runs with 6 packets (`LONG=1`) were not made. A second opinion from `agy` was not to be had (quota).
+
 *Smaller points*, all in [CLAIMS.md](CLAIMS.md): the limit of 213 orders (finding 10) still stands in the README; "no order leaves until it trades again" leaves out orders that are already in the queue; the sentence on the
 229 orders due leaves out 7 that nobody asked for.
 
 ## Checked without a finding
+
+- **Packets that are put off, apart from findings 40 to 42**: the fix of finding 37 (0146eb7) loses nothing if packets are only lost, whatever the length of the outages. `make -C tests/putoff check` [simulation, the whole design with a small book]:
+  - 21,600 random histories of 40 packets with short losses and outages of 128 messages and more, on one line or both, line B dead in one of eight: nothing that arrived is missing, repeated, out of order or altered, and used + `cnt_ab_lost` = sent. In 1,628 of them a packet was put off.
+  - One wrong number on line A next to a line B that brings everything: none of 17,128 histories with long outages misses more than before the fix.
+  - Would it notice a wrong design? Three of five planted faults [by hand, not a target of the Makefile; the checks in the RTL were active]: a packet between two outages is thrown away, packets that were put off are never confirmed (messages missing, and in one run a check in the RTL stopped it), and a packet that repeats a part of the one in doubt counts as a witness.
+    Two passed: packets that are never found wrong, and messages under a wrong number that are not counted. Both need two wrong numbers in a row; the author's `tests/witness/faults.py` has them on its list, and was not run here.
+  - Not covered: two wrong numbers together with long outages, more than 7 packets that wait, packets that overtake each other (finding 39) next to long outages, drifting clocks, timing.
 
 - **Losses on two lines, apart from findings 33 to 38**: with the second witness of b1c2464 every message that comes intact on at least one line reaches the book, once, in order and unaltered, if packets are only lost or damaged. `make -C tests/witness check` [simulation, the whole design with a small book]:
   - Every history of 5 packets (each one a heartbeat or 2 messages, each one lost or not on each line, six timings, and line B dead): 202,752. Every one of 6 packets of one message: 1,597,440 (`LONG=1`). 29,400 random ones of 40 packets with bursts, damaged packets and lines up to 200 cycles apart, with other
