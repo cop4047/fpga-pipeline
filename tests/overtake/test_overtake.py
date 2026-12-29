@@ -16,7 +16,8 @@ Also counted, no promise: histories in which the new RTL misses more than the ol
 
 What came out, all of it [simulation, RTL of b1c2464]: P6 and P8 hold.  S39 as suspected, and wider: it needs no lost packet at all, if each line has another pair the wrong way round (NO_LOSS below).  The RTL
 before the change never misses a punctual packet, but it never uses a late one, which the new one sometimes does; so both directions are counted.  Nothing above was changed after the first run.
-test_bug_* are strict xfails, open findings of docs/AUDIT.md: green while the bug is there, red once it is fixed.  "idea" is the RTL of this tree with the change of idea.py.
+test_bug_* are strict xfails, open findings of docs/AUDIT.md: green while the bug is there, red once it is fixed.  "idea" is the RTL of b1c2464 ("was") with the change of idea.py:
+the framer has changed since (docs/FIXES.md, 13 and 14), so the change does not fit it any more, and the idea is compared with the RTL that it was written for.  Finding 39 is still open.
 """
 import os
 import subprocess
@@ -152,11 +153,11 @@ def test_the_idea_does_no_harm(args):
 @pytest.mark.parametrize("args", [("every", 4, 0), *(("random", 150, *m) for m in MIXES)], ids=str)
 def test_the_idea_helps(args):
     n = compare("idea", *args)
-    today = compare("new", *args)
-    if args[0] == "every":                                                     # here the RTL of today makes up for much with late packets that it uses
-        assert clean(n) and n["punctual one missing, new"] < today["punctual one missing, new"] / 2
+    was = compare("was", *args)
+    if args[0] == "every":                                                     # here the RTL without the idea makes up for much with late packets that it uses
+        assert clean(n) and n["punctual one missing, new"] < was["punctual one missing, new"] / 2
     else:
-        assert clean(n) and n["messages missing, new"] < today["messages missing, new"]
+        assert clean(n) and n["messages missing, new"] < was["messages missing, new"]
 
 
 # ------------------------------------------------------------------ 39
