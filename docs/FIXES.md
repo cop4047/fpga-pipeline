@@ -688,8 +688,8 @@ under other numbers (`since_q`, and `wild_n_q` for numbers of 2^63 and more, whi
 |---|---|
 | 1. Two wrong numbers in a row on line A, line B perfect | **met** [sim]: 1,000 and 5,000, or 10^12 and 2 x 10^12 too much: nothing is missing. Of the 4,096 pairs of flipped bits 70 do harm, 69 of them silence the design |
 | 2. An intact packet between two large losses is used, also with line B dead | **met** [sim]: 170,292 histories of 5 packets with outages of 130 messages and 202,752 with small losses only: nothing that came intact is missing |
-| 3. One wrong number does no more harm than before | **met** [sim]: 106 of 35,328, and 4,392 of 141,312 if line B loses a packet too: the same numbers as before |
-| 4. No cycle more | **met** [sim]: 4 cycles for a packet that continues its line, and every latency that the pipeline tests record is the same |
+| 3. One wrong number does no more harm than before | **missed next to long outages** [sim]: a number that is too low throws away up to 7 packets that wait, before none (audit finding 40, see the limits). With short losses only it is the same as before: 106 of 35,328, and 4,392 of 141,312 if line B loses a packet too |
+| 4. No cycle more | **met** [sim]: 4 cycles for a packet that continues its line, and every latency that the pipeline tests record is the same. Behind a packet that waits it can be far more, see finding 41 in the limits |
 | 5. `AB` = 0 as before | **met** [formal]: the framers of 33f5fef and of today with `WITNESS` = 0 are equivalent, 2,310 of 2,310 points; with a planted difference the same check fails |
 | 6. Two lines meet 156.25 MHz in the default flow, no block RAM more | **met** [post-route, `syn/runs/58-two-wrong-two-lines`]: +0.070 ns, 0 of 96,484 endpoints failing; 45 RAMB36 + 1 RAMB18 |
 | 7. Every planted fault caught or shown to change nothing | **met** [sim, formal]: 909 faults in all suites, 903 caught, 6 change nothing; 95 of them are about two lines. `tests/witness` notices 27 of 27. At first four of the new faults survived, see below |
@@ -722,6 +722,12 @@ With two lines the reserve is small: +0.070 ns, within the spread of placements 
 
 ### Limits
 
+- **This fix has brought three new faults.** The audit found them on 0146eb7 the same day (branch `audit/wt2`, 7ee1898, not merged here yet), and `make -C tests/putoff check` of that commit shows all three on the RTL of this tree as well [sim]. They are open, and the next thing to fix:
+  - **41, the one that matters most: an order can wait for the next packet although both lines have brought its message.** The arbiter sees only the first word of each line. If that is a packet that waits, the message behind it is hidden: 20,027 cycles (128 us) in the test, before 70. It needs no wrong number, only a long
+    outage on both lines and one packet from the middle of it on one of them. Nothing is lost, and no counter shows it.
+  - 40: one wrong number that is too low throws away every packet that waits, up to 7. Before none. It takes a line B that does not bring them.
+  - 42: a second copy of a packet that waits, behind the next packet, throws both away if line B is dead. Before none.
+  - Why they were missed: the tests of this section had long outages with losses only and wrong numbers without long outages, never both, and they looked at what is missing, not at how long it waits.
 - **Two wrong numbers in a row still silence a perfect line B if they fit each other**: the second one starts 0 to 127 messages behind the end of the first. Line A alone then looks like a line that has lost something, and the arbiter believes it once line B has been silent for `cfg_ab_hold`. The same, with less harm, if
   the second number says exactly where line A had got to. In both cases only a compare with line B's text could tell, as in finding 33.
 - **A packet between two large losses waits longer than before**: until two packets follow each other, or a heartbeat says the same number twice, or the other line brings its messages. Before, the next packet decided, whatever its number was.
