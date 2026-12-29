@@ -1,0 +1,22 @@
+Paths through the line arbiter, before and after 34f03d9 [post-route], asked of the routed checkpoints (*.dcp, not in git) of the two runs on 2026-12-28 with Vivado 2026.1.
+The reports of the runs only list the worst paths of all.  Slack in ns at 6.4 ns; "levels" are logic levels.
+
+--- run 51-gap-and-reset-two-lines: worst setup path to the head register of each hold FIFO
+through:     get_timing_paths -setup -max_paths 1 -through <RAM cells of mem_reg*> -to <head_reg*>
+not through: the first of get_timing_paths -setup -max_paths 3000 -nworst 4 -to <head_reg*> without a RAM cell
+u_hold rams=2200
+u_hold through the memory: -0.480
+u_hold not through the memory: 0.154 u_frame/num_q_reg[43]/C -> u_hold/head_reg[390]/D cells=u_frame/num_q_reg[43] u_hold/exp_q[43]_i_3 u_hold/wait_q[0]_i_32 u_hold/wait_q_reg[0]_i_19 u_hold/wait_q_reg[0]_i_8 u_hold/wait_q_reg[0]_i_4 u_hold/rp[8]_i_2 u_hold/rp[8]_i_1 u_hold/head[407]_i_11 u_hold/head[407]_i_7 u_hold/head[407]_i_2__0 u_hold/head[390]_i_1 u_hold/head_reg[390]
+g_ab.u_hold_b rams=2200
+g_ab.u_hold_b through the memory: -0.863
+g_ab.u_hold_b not through the memory: -0.704 g_ab.u_frame_b/num_q_reg[49]/C -> g_ab.u_hold_b/head_reg[386]/D cells=g_ab.u_frame_b/num_q_reg[49] g_ab.u_hold_b/exp_q[49]_i_2 g_ab.u_hold_b/g_ab.cnt_ab_use_b[31]_i_23 g_ab.u_hold_b/g_ab.cnt_ab_use_b_reg[31]_i_7 g_ab.u_hold_b/g_ab.cnt_ab_use_b_reg[31]_i_3 g_ab.u_frame_b/u1/rp[8]_i_2__0 g_ab.u_hold_b/rp[8]_i_1__0 g_ab.u_hold_b/head[407]_i_9 g_ab.u_hold_b/head[407]_i_4__0 g_ab.u_hold_b/head[407]_i_2 g_ab.u_hold_b/head[386]_i_1__0 g_ab.u_hold_b/head_reg[386]
+
+--- run 52-second-word-two-lines: worst setup path from the numbers of the messages (num_q of both framers, head of both hold FIFOs, exp_q of the arbiter) to any register of
+the hold FIFOs and of the arbiter.  This includes paths inside a hold FIFO that do not pass the arbiter, so the way through it is at least as good.
+u_hold slack=0.578 from=u_hold/head_reg[359]/C to=u_hold/head_reg[182]/CE levels=11 start registers=917
+g_ab.u_hold_b slack=0.917 from=g_ab.u_frame_b/num_q_reg[11]/C to=g_ab.u_hold_b/wp_reg[5]/D levels=13 start registers=917
+g_ab.u_arb slack=0.590 from=u_hold/head_reg[359]/C to=g_ab.u_arb/wait_q_reg[4]/R levels=13 start registers=917
+
+--- run 52-second-word-two-lines: worst setup path of clock clk that does not start at the reset flop g_rst.u_rn/q_reg[1] (5,780 pins on its net)
+(measured on a trial build of the same RTL and flow before the commit; its timing, area, bus skew and CDC reports are those of run 52)
+not from reset slack=0.274 from=u_hold/wp_reg[2]/C to=u_hold/mem_reg_192_255_3_5/RAMA/WADR2 levels=0

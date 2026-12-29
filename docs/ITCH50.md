@@ -232,7 +232,7 @@ Results (simulation, Icarus + cocotb, bit-exact against `model/itch50.py`):
 | Mutation testing, OUCH transmitter, order queue and early start | 40 injected bugs: 40 killed |
 | Mutation testing, framer | 60 injected bugs: 59 killed, 1 equivalent |
 | Mutation testing, TX FIFO and its wiring | 30 injected bugs, the original one included: 30 killed |
-| Mutation testing, hold FIFO and the way of the verdict to the book | 35 injected bugs, the original one included: 35 killed |
+| Mutation testing, hold FIFO and the way of the verdict to the book | 45 injected bugs, the original one included: 44 killed, 1 changes nothing |
 | Verilator `-Wall` | clean |
 | Yosys xc7 estimate (whole ITCH design, before the 5-cycle book and the signal) | about 4,300 LUT, 3,000 FF, 3 x RAMB36 + 1 x RAMB18, 116 distributed-RAM cells (estimate only) |
 | **Tick-to-trade, idle pipeline (simulated)** | **4 cycles = 25.6 ns at 156.25 MHz** to the first beat of the order frame, for a message alone in its packet; **5 cycles** behind another message, in every byte lane where it can start. An order fired by a replace takes 1 more (it is two steps) |

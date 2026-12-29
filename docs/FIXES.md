@@ -499,3 +499,57 @@ With one clock from 200 MHz on, and with two clocks, the limit is the choice bet
 - Two late heartbeats that both say `ox_next`, or one that is 16 used packets late, still hide a gap until the exchange's next packet that is not late.
 - `ox_next` waits for the queue of answers to run empty. The shortest answer that is booked takes 3.25 cycles on the wire against 3 in the tracker, so the queue does run empty, but in a full stream `ox_next` moves in larger steps than packets.
 - Finding 28 of the audit, which came in with the same merge, is open: with two clocks the second read of a replace opens the port of the order table while the word in front of it may move. No wrong result is shown, but the reason given for a waiver is wrong. It needs a check in the routed netlist and is a step of its own.
+
+## 11. Two receive lines: a read of the hold FIFO no longer addresses its memory (limit of section 8, 2026-12-28)
+
+**The problem.** With `AB` = 1 the design missed 156.25 MHz by 0.863 ns (run 51). In one cycle the number of a message went from its line through the 64-bit compare in the arbiter, came back as "taken", chose the address of the hold FIFO's memory, and the word read there went into the head register.
+Even without the memory the way behind the arbiter was too long: the compare of the write pointer with the chosen address alone missed by 0.704 ns (`syn/runs/52-second-word-two-lines/arbiter_paths.txt`).
+
+**The change.** `rtl/mdp_pkt_fifo.sv` keeps the two oldest words in registers. The third one is read ahead, from an address that is a register. "Taken" only chooses between words that are there already, and every compare of pointers is done without it.
+
+| | Two words in registers (built) | A register in the compare of the numbers | A block RAM for the queue |
+|---|---|---|---|
+| Latency with two lines | none added | one cycle | one cycle, or the same two registers |
+| Risk | forwarding into two registers instead of one | "taken" is a cycle old: a copy that has just become old could be handed over twice | write and read of one place in one cycle |
+| Area | about one word of flops per FIFO | about 130 flops [estimate] | fewer LUTs, 6 RAMB36 per line [estimate] |
+
+### Targets, set before the official builds
+
+| Target | Result |
+|---|---|
+| 1. Two lines meet 156.25 MHz, in the default flow and in three other placements of the same netlist (a fourth was added) | **met** [post-route, `syn/runs/52-second-word-two-lines`]: +0.034 ns, 0 of 87,137 endpoints failing. Other placements: Explore +0.024, ExtraTimingOpt +0.130, ExtraNetDelay_high +0.128, AltSpreadLogic_high +0.011 ns |
+| 2. No cycle more on any path of an order | **met** [sim]: every latency that the pipeline tests record is the same, 4 cycles = 25.6 ns for a message alone in its packet |
+| 3. No block RAM more | **met** [post-route]: 45 RAMB36 + 1 RAMB18 |
+| 4. Every planted fault is caught | **met** [sim, formal]: 850 faults in all suites, 844 caught, 6 change nothing. The proofs find 63 of 63 |
+| 5. One clock still meets 156.25 MHz | **met** [post-route, `syn/runs/53-second-word`]: +0.357 ns |
+
+**What limits now.** In four of the five placements the limit is the reset net: one flop with 5,780 loads, no logic, 97 % wire in the default flow. In the fifth it is the write address of line B's memory, one wire as well. The router stops as soon as a net fits, so slacks just above 0 say little about reserve. Without the paths from the reset flop the default build has +0.274 ns, and the way through the arbiter, which missed by 0.863 ns, now has +0.578 ns at its worst (11 levels, ending in the enable of line A's head register).
+
+### Attempts to break it
+
+| Doubt | Test | Outcome |
+|---|---|---|
+| A word is lost, doubled or stale when words are written and read in the same cycle, or taken back by a damaged packet | proof for any length of time at both sizes that are built, and at 8 places (`make -C formal check`) | holds; the case "the third word comes while the first one goes" is reached |
+| The proof and the RTL share a mistake | every state of the 128 places with every input against a reference written from the rule (`make itch-hold-states`) | 25,758,720 steps right |
+| A register whose word is not stored is relied on | `test_every_step` now puts junk into such registers | right |
+| Something else broke | the 20 cocotb suites, ITCH-lite, replay tools, lint; replays; two lossy lines | all pass; 92 of 92 bit-exact in RTL and C++; 5 of 5 at 1 us, 0 of 2 at 10 us (**still missed**, section 8) |
+| | the audit's 19 benches with this RTL, and that of the receiver again after the merge | no new failure; the strict xfails of the findings that are open fail as before. The proofs of `tests/trigger` were not repeated: `mdp_itch_book.sv` has not changed |
+| Old and new FIFO differ in a way that no rule names | the audit put both side by side (`make -C tests/hold check faults paths`), run again for this record | no port differs in any cycle, at every size that is built |
+
+`agy` read the FIFO for three questions (can a register differ from its place in the memory, also after an abort; can a compare match the wrong word when the FIFO is full or has wrapped; does "taken" reach an address) and found no case.
+
+### What it costs
+
+| Build, default flow [post-route] | Run | Slack, ns | Before (section 10) | LUTs | Flip-flops |
+|---|---|---|---|---|---|
+| Two receive lines, 156.25 MHz | 52 | +0.034 | -0.863 (**missed**) | 27,459, before 26,607 | 16,375, before 15,502 |
+| One clock, 156.25 MHz | 53 | +0.357 | +0.278 | 20,765, before 20,257 | 13,566, before 13,191 |
+| The same netlist at 200 / 222 / 250 MHz | 53 | +0.002 / -0.506 (**missed**) / -0.895 (**missed**) | +0.077 / -0.325 (**missed**) / -0.763 (**missed**) | | |
+| Two clocks, 156.25 / 250 MHz | 54 | +0.112 / -1.026 (**missed**) | +0.243 / -1.056 (**missed**) | 21,725, before 21,292 | 13,724, before 13,348 |
+
+### Limits
+
+- Finding 29 of the audit, which came in with the merge, is open: behind a packet of the exchange with too high a number, one late heartbeat can again take `ox_gap` back although an answer is missing. So two sentences of section 10 promise too much. The change here does not touch it.
+- **156.25 MHz with two lines is met, but with little reserve**: +0.011 to +0.130 ns over five placements, out of context, without the rest of a chip around it. The next step would be a second reset flop for the book, or a reset on a clock buffer [not tried].
+- "Explore" starts with the placement of the default flow, so it is not much of a second opinion. AltSpreadLogic_high was added for that reason, before its result was known.
+- The depth is the same, so two lines 10 us apart still lose messages (section 8). `AB` = 1 together with two clocks passes in simulation and still has no constraints for Vivado.
