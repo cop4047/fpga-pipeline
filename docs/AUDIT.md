@@ -35,6 +35,8 @@ fixed, so that the marker gets removed.
 | 28 | Two clocks: the order table is also read while the message FIFO can be empty, which the documents and the check behind the waiver rule out | no wrong result is shown. In the second step of a replace only the gates in front of the address and of 64 flops hold off a word that moves with the other clock, and no check looks at them. A mistake there corrupts the table, unseen by `cdc_check.tcl` | `make -C tests/epoch open` (xfail) |
 | 29 | Answers of the exchange: after one packet with too high a number, one late heartbeat can again take `ox_gap` back although an answer is missing | the promise of the fix for finding 26 does not hold behind the case of finding 25. Until the exchange's next packet that is not late, the host sees no reason to ask. Without a wrong number the promise holds | `make -C tests/receiver check` (xfail) |
 | 30 | A new name in the watch list without a reset takes over everything of the old one: its offers, its trading state, its used-up trigger and its exposure | an order leaves for a stock at a price at which only the old one was offered, or for one that is halted; or the order that is due does not leave. `mdp_itch_top.sv` allows the change while the pipeline is idle, and no document asks for a reset | `make -C tests/settings check` (xfail) |
+| 31 | A step of the clock (`ptp_set_en`) while an order is on its way goes into the latency that the hardware reports | a step back makes the design look faster than it is, or, if it is larger than the latency, gives 4.29 s. No signal says so, and mean and maximum keep it until `stat_clear`. The orders themselves are not touched, and no document says when a step is allowed | `make -C tests/latency check` (xfail) |
+| 32 | "A latency above 2^32 units (0.5 s) cannot occur": it can, and 2^32 units are 16.8 ms | documents and mutation test only, the RTL is right. A planted fault that the project counts as one that changes nothing makes the sum wrong as soon as the MAC stands still for 17 ms | `make -C tests/latency check` (xfail) |
 
 **1. Target part.** All post-route results are for `xc7k70tfbg676-2`. In the FBG676 package a -2 Kintex-7 transceiver reaches 6.6 Gb/s; 10GBASE-R needs 10.3125 (AMD DS182 v2.16, table 56, read in a
 [mirror copy](https://yibeiic-shop.oss-cn-hangzhou.aliyuncs.com/media/store/1/file/20250403/1743664873861207.pdf)). The same table allows 10.3125 Gb/s in the FBG484 package, in which the data sheet also
@@ -391,10 +393,42 @@ clock, two clocks, and a small size]:
 - The criteria were written down before the first run (849383c). The last two cases were added after it. What the other settings do is under "Settings that change without a reset", below.
 - A second opinion from `agy` came to the same result for `cfg_watch` from reading.
 
+**31. A step of the clock counts as latency.** [PTP_CDC.md](PTP_CDC.md) calls the step (`ptp_set_en`, `ptp_set_time`) one of "the two controls a PTP servo uses" and defines the latency as the time from the "capture edge of the last market-data byte" to the "launch edge of the first order beat". The design subtracts two values of
+the clock. If the clock is stepped in between, the step is in the result. One order, a step 5 cycles behind the one that brings its last byte [simulation, RTL of 34f03d9]:
+
+| Step | One clock: reported (right: 44.8 ns) | Two clocks (right: 83.2 ns) | Stays in |
+|---|---|---|---|
+| +100 ns | 144.8 ns | 183.2 ns | `lat_max`, `lat_sum`, histogram |
+| -12 ns | **32.8 ns**, faster than the design is | 71.2 ns | `lat_min`, `lat_sum`, histogram |
+| -100 ns | 4,294,967,240.8 ns, that is 4.29 s | 4,294,967,279.2 ns | `lat_max`, `lat_sum`, last bin |
+
+- Every cycle in which the order is on its way is hit: 7 cycles with one clock, 13 with two (two receive lines: the same number, 3 cycles later). A step outside of them does nothing, and the next order is right. Orders that wait in a queue or for the MAC are on their way for longer.
+- The trim, the other control, is harmless: it changed while orders were on their way in the random traffic below, and every value was right.
+- What speaks for the design: PTP_CDC.md asks that `cfg_*` is changed while traffic is stopped, and a host may well read that as "steps too". But `ptp_set_en` is no `cfg_*`, and market data does not stop for a servo.
+- The weight is low for trading and higher for the numbers that this project shows: one step at the wrong moment ruins minimum, maximum or mean, and nobody can see from the outputs that it happened. No result in the documents is known to be affected; the benches there step the clock only while nothing is on its way.
+- Ideas, not tried: one sentence, "after a step pulse `stat_clear` once the orders on their way have left". Or one bit that changes with every step and travels with the stamp, so that such an order is left out of the statistics and counted.
+
+**32. A latency of more than 16.8 ms.** [PTP_CDC.md](PTP_CDC.md), section 5, says that "a latency above 2^32 units (0.5 s) cannot occur, so the upper 8 bits of the latency sum are always zero"; `tb_itch/mutation_test.py` and [mutation_report.txt](mutation_report.txt) say the same about 2^32 units. Two things are wrong with it:
+- The unit is 1/256 ns, so 2^32 units are 16.8 ms. The comment in `mutation_test.py` counts with 0.125 ns, which gives the 0.5 s.
+- Since 2026-12-27 an order waits for its MAC, without a limit, and the wait counts. With a MAC that takes nothing for 17 ms the design reports 16.9999 ms, 4,351,977,062 units with one clock, which is right, and `lat_sum`, `lat_max` and the last bin are right too [simulation, all four builds].
+- The planted fault "sum drops the high bits (equivalent)" then gives a sum of 57,021,235 instead of 4,351,988,531. So it is not equivalent; the suite has no case that shows it, and its count of "48 caught, 1 equivalent" should be 48 of 49. `make -C tests/latency faults` finds it.
+- Beyond 2^40 units (4.29 s) the value comes round, as the documents say ("modulo 2^40"): 4.352 s are reported as 0.057 s, and they are in no way marked. To simulate that in minutes each cycle counted as 256 ns.
+
+For both: the criteria were written down before the first run (e718d91), and none was changed. `agy` came to the same result from reading, and corrected that only a step back that is larger than the latency gives 4.29 s.
+
 *Smaller points*, all in [CLAIMS.md](CLAIMS.md): the limit of 213 orders (finding 10) still stands in the README; "no order leaves until it trades again" leaves out orders that are already in the queue; the sentence on the
 229 orders due leaves out 7 that nobody asked for.
 
 ## Checked without a finding
+
+- **The latencies that the hardware reports, apart from findings 31 and 32**: every one is the time that passes on the ports. `make -C tests/latency check` [simulation, RTL of 34f03d9; one clock, two clocks, two receive lines, both]. The entries for `tests/send` below left the values out:
+  - 48 random runs: 942,452 orders, 904,239 values (an order in the very cycle of a clear has none, as documented). With one line each value is exact to 1/256 ns. With two lines the stamp is 3 to 4 cycles behind the edge of the line, as ITCH50.md says; a line that is faster than `clk` adds up to 1 ps for each beat of its frame.
+    4,819,837 more values in 128 longer runs with other seeds: no difference.
+  - Minimum, maximum, sum, count, last value and all 64 bins, read through the port after each burst (24,361 times), are those of the orders since the last `stat_clear`. 90,450 clears, 38,213 of them in the cycle in which the MAC takes an order and 5,311 in the one behind it: an order is in all of the statistics or in none.
+  - Came up at least 1,857 times in each build: an Add, a Replace and the first message behind a halt as the cause, damaged and repeated packets, a MAC that is not ready, a trim that changes and a clock that comes round while the order is on its way, the kill switch. With one line also orders that waited for more than 100 cycles.
+  - Would it notice a wrong design? 31 of 31 planted faults (`make -C tests/latency faults`), two of them in two builds. One shows only when the MAC stands still for 17 ms, and one, a latency for an order that was cut, only in the 3 of 9 runs that use the kill switch.
+  - Corrected after the first run, all in the bench: the order of its causes, a read enable that stayed up, a clear in the middle of the comparison, frames without a gap, and lines that drifted further apart than `cfg_ab_hold`, which lost messages as ITCH50.md says it does. The bench now fails if a message is lost or the lines are too far apart.
+  - Not covered: with two lines, which of two intact copies a stamp belongs to if both would fit (either passes); two reads of the histogram at once; counters that come round; the board, so MAC, PHY and transceiver are in none of these numbers; metastability.
 
 - **Settings that change without a reset, apart from finding 30**: while the design is idle, a new value acts on every message that comes later and on nothing else. `make -C tests/settings check` [simulation; RTL of 1b67452, and again with the hold FIFO of 34f03d9]. The proofs of `tests/trigger` and `tests/epoch`
   take most settings for fixed while running, and the other random benches of the audit set them once for each reset:

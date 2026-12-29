@@ -57,7 +57,7 @@ std::shared_ptr<Packet> packet(u64 number, const std::vector<Msg>& ms) {
 enum Fate { OK, LOST, DAMAGED };
 struct Item { u64 at; std::shared_ptr<Packet> p; Fate fate; };
 
-struct Copy { long cause; u64 ps; u64 t; std::vector<std::pair<u64, u64>> after; bool first_line; };      // one intact copy of a message: its edge, T of that cycle; two lines: T and edge of the next network cycles
+struct Copy { long cause; u64 ps; u64 t; size_t beat; std::vector<std::pair<u64, u64>> after; bool first_line; };      // one intact copy of a message: its edge, T of that cycle; two lines: T and edge of the next network cycles
 struct Bench {
     VerilatedContext ctx;
     Vmdp_itch_top d{&ctx};
@@ -72,7 +72,7 @@ struct Bench {
     bool random_mac = false, holes = false, trims = false, clears = false, kills = false, reads = false;
     int mac = 0; u64 mac_left = 0, stall = 0; int after_last = 0, kill_left = 0, clear_in = -1;
 
-    std::deque<Item> q[2]; size_t pos[2] = {0, 0}; u64 cyc[2] = {0, 0}; std::vector<std::shared_ptr<Copy>> open[2];
+    std::deque<Item> q[2]; size_t pos[2] = {0, 0}; u64 cyc[2] = {0, 0}, idle[2] = {0, 0}; std::vector<std::shared_ptr<Copy>> open[2];
     std::vector<std::shared_ptr<Copy>> filling;                                // copies whose next network cycles are still being noted
     struct Cause { std::vector<std::shared_ptr<Copy>> copies; int kind = 0; bool damaged = false, repeated = false; u64 wraps = 0, trims = 0; };
     std::map<long, Cause> causes; long latest[IDS];
@@ -85,7 +85,7 @@ struct Bench {
     std::vector<u64> kept; std::vector<uint32_t> bins = std::vector<uint32_t>(64), settled = std::vector<uint32_t>(64); std::deque<std::pair<u64, unsigned>> settling;
     long pending = -1;                                                         // order taken in the last cycle whose value is not known yet
     int rd = -1; u64 rd_at = 0, last_clear = 0; uint32_t rd_low = 0;
-    std::map<std::string, u64> seen; u64 lats = 0, frames = 0; double least = 1e9, most = 0;
+    std::map<std::string, u64> seen; u64 lats = 0, frames = 0; double least = 1e9, most = 0, apart = 0;
     std::vector<std::string> bad;
     std::vector<u64> values, truth;                                            // for the directed cases
 
@@ -101,15 +101,15 @@ struct Bench {
     void line(int s) {
         bool v = false, l = false, dmg = false; u64 data = rng(); unsigned keep = unsigned(rng() & 0xFF);
         while (!q[s].empty() && pos[s] == 0 && q[s].front().fate == LOST) q[s].pop_front();
-        if (!q[s].empty() && (pos[s] || cyc[s] >= q[s].front().at) && !(holes && pos[s] && chance(12))) {
+        if (!q[s].empty() && (pos[s] || cyc[s] >= std::max(q[s].front().at, idle[s])) && !(holes && pos[s] && chance(12))) {
             const Item& it = q[s].front(); const Bytes& f = it.p->f;
             const size_t n = std::min<size_t>(8, f.size() - pos[s]);
             std::memcpy(&data, &f[pos[s]], n); keep = (1u << n) - 1; v = true; l = pos[s] + n == f.size(); dmg = l && it.fate == DAMAGED;
             beat[s] = {true, l, it.fate == DAMAGED, pos[s] / 8, it.p};
             pos[s] += n;
-            if (l) { q[s].pop_front(); pos[s] = 0; if (!q[s].empty()) q[s].front().at = std::max(q[s].front().at, cyc[s] + 4); }
+            if (l) { q[s].pop_front(); pos[s] = 0; idle[s] = cyc[s] + 4; }              // frames never touch, also not behind one that is lost
         } else { beat[s] = {}; }
-        cyc[s]++;
+        cyc[s] = ps / 6400 + 1;                                                 // the same time for both lines: their own cycles would drift apart, 1 in 3,200
         const bool u = l ? dmg : (rng() & 1), tl = v ? l : (rng() & 1);
         if (s == 0) { d.s_tdata = data; d.s_tkeep = CData(keep); d.s_tvalid = v; d.s_tlast = tl; d.s_tuser = u; }
         else        { d.sb_tdata = data; d.sb_tkeep = CData(keep); d.sb_tvalid = v; d.sb_tlast = tl; d.sb_tuser = u; }
@@ -118,7 +118,7 @@ struct Bench {
     void captured(int s) {                                                     // the edge that is due captures what is on line s
         Beat& b = beat[s];
         if (!b.v) return;
-        for (auto& [n, cause] : b.p->ends) if (n == b.n) { auto k = std::make_shared<Copy>(); k->cause = cause; k->ps = ps; k->t = T; k->first_line = s == 0; open[s].push_back(k); if (AB) filling.push_back(k); }
+        for (auto& [n, cause] : b.p->ends) if (n == b.n) { auto k = std::make_shared<Copy>(); k->cause = cause; k->ps = ps; k->t = T; k->beat = b.n; k->first_line = s == 0; open[s].push_back(k); if (AB) filling.push_back(k); }
         if (b.last) {
             for (auto& k : open[s]) {
                 Cause& x = causes[k->cause];
@@ -126,6 +126,7 @@ struct Bench {
                 bool mine = false; for (auto& o : x.copies) mine |= o->first_line == (s == 0);
                 if (mine) { x.repeated = true; continue; }                      // only the first intact copy of a line can be used
                 if (x.copies.empty()) { x.wraps = wraps; x.trims = n_trims; latest[k->cause % IDS] = k->cause; }
+                if (!x.copies.empty()) apart = std::max(apart, double(ps - x.copies[0]->ps) / 6400);
                 x.copies.push_back(k);
             }
             open[s].clear();
@@ -143,6 +144,7 @@ struct Bench {
         if (k <= last_cause) fail("order " + std::to_string(k) + " behind order " + std::to_string(last_cause));
         last_cause = k;
         const Cause& x = causes[k];
+        if (x.copies.empty()) { fail("order " + std::to_string(k) + " for a second time, or without its message"); return; }
         if (lat_dropped) { seen["clear_in_the_very_cycle"]++; }
         else if (!have_lat) fail("no latency for an order");
         else if (!AB) {
@@ -153,9 +155,10 @@ struct Bench {
             double got = -1; bool right = false;
             for (auto& o : x.copies) for (auto& [t, e] : o->after)
                 if ((((take_t >> 24) - (t >> 24)) & MASK) == lat) {
-                    const double dist = double(e - o->ps) / 6400;
+                    const double dist = (double(e) - double(o->ps)) / 6400;
                     if (x.copies.size() == 1 || !right) got = dist;
-                    if (dist > 2.99 && dist < 4.01) { right = true; got = dist; seen[o->first_line ? "used_a" : "used_b"]++; break; }
+                    if (dist > 3 && dist <= 4 + double(o->beat) / 6400) {        // a line that is 1 ps a cycle faster than clk gains so much within its frame
+                        right = true; got = dist; seen[o->first_line ? "used_a" : "used_b"]++; break; }
                 }
             if (x.copies.size() == 1 && got >= 0) { least = std::min(least, got); most = std::max(most, got); }
             if (!right) fail("order " + std::to_string(k) + ": the design says " + std::to_string(double(lat) / 256) + " ns, which fits a stamp " + std::to_string(got) + " cycles behind the line");
@@ -171,7 +174,8 @@ struct Bench {
         causes.erase(causes.begin(), causes.lower_bound(k));
     }
 
-    void check_stats() {                                                       // nothing on its way
+    void check_stats() {                                                       // nothing on its way, and no clear between a question and its answer
+        const bool was_clears = clears; clears = false; run(10);
         auto eq = [&](const char* n, u64 got, u64 want) { if (got != want) fail(std::string(n) + " is " + std::to_string(got) + ", not " + std::to_string(want)); };
         u64 sum = 0, lo = MASK, hi = 0; for (u64 v : kept) { sum += v; lo = std::min(lo, v); hi = std::max(hi, v); }
         eq("lat_cnt", d.lat_cnt, kept.size()); eq("lat_sum", d.lat_sum, sum); eq("lat_max", d.lat_max, hi);
@@ -180,12 +184,12 @@ struct Bench {
         for (unsigned b = 0; b < 64; b++) {
             const bool was = reads; reads = false;
             while (rd >= 0) cycle();
-            d.hist_rd_en = 1; d.hist_rd_bin = CData(b); cycle(); d.hist_rd_en = 0;
+            d.hist_rd_en = 1; d.hist_rd_bin = CData(b); cycle();
             unsigned n = 0; while (!d.hist_rd_valid && n++ < 20) cycle();
             if (n >= 20) fail("no answer for a bin"); else if (d.hist_rd_cnt != bins[b]) fail("bin " + std::to_string(b) + " is " + std::to_string(d.hist_rd_cnt) + ", not " + std::to_string(bins[b]));
             reads = was;
         }
-        seen["checked_statistics"]++;
+        clears = was_clears; seen["checked_statistics"]++;
     }
 
     void network_edge() {                                                      // in front of edge c: everything is settled
@@ -210,7 +214,7 @@ struct Bench {
             if (d.m_tready) {
                 if (out.empty()) {
                     if (clears && chance(25)) { d.stat_clear = 1; d.eval(); }
-                    else if (clears && chance(25)) clear_in = 1 + int(below(6));
+                    else if (clears && chance(25)) clear_in = int(below(7));
                     take_t = T_before; take_c = c; take_wraps = wraps - wrapped_now; have_lat = false; offered = false;
                     lat_dropped = d.stat_clear; want_lat = !d.stat_clear; pending = d.stat_clear ? -1 : 1;
                 }
@@ -228,11 +232,11 @@ struct Bench {
         c++;
         if (d.ptp_time != T) fail("the clock itself");
         if (!AB) line(0);
-        d.stat_clear = 0; d.ptp_set_en = 0; d.ptp_set_time = rng();
+        d.stat_clear = 0; d.hist_rd_en = 0; d.ptp_set_en = 0; d.ptp_set_time = rng();
         if (clear_in >= 0 && clear_in-- == 0) d.stat_clear = 1;
         if (clears && chance(4000)) d.stat_clear = 1;
         if (trims && chance(150)) { d.cfg_ptp_trim = IData(rng()); n_trims++; }
-        if (reads) { d.hist_rd_en = 0; d.hist_rd_bin = CData(below(64)); if (rd < 0 && chance(15)) { rd = int(chance(3) ? below(64) : below(20) + 4); d.hist_rd_en = 1; d.hist_rd_bin = CData(rd); rd_at = c; rd_low = settled[unsigned(rd)]; } }
+        if (reads) { d.hist_rd_bin = CData(below(64)); if (rd < 0 && chance(15)) { rd = int(chance(3) ? below(64) : below(20) + 4); d.hist_rd_en = 1; d.hist_rd_bin = CData(rd); rd_at = c; rd_low = settled[unsigned(rd)]; } }
         if (kills) { if (kill_left) { if (!--kill_left) d.risk_kill = 0; } else if (chance(2500)) { d.risk_kill = 1; kill_left = TWO ? 60 : 1 + int(below(40)); seen["kills"]++; } }
         if (random_mac) {
             if (!mac_left--) { mac = int(below(4)); mac_left = 1500 + below(3000); }
@@ -257,7 +261,7 @@ struct Bench {
     void run(u64 n) { while (n--) cycle(); }
     void drain() {
         while (!q[0].empty() || !q[1].empty()) cycle();
-        for (unsigned quiet = 0; quiet < (AB ? 900u : 200u);) { cycle(); quiet = (d.dbg_msgq_count || d.dbg_ordq_count || d.dbg_txq_count || d.m_tvalid || kill_left) ? 0 : quiet + 1; }
+        for (unsigned quiet = 0; quiet < (AB ? HOLD + 300 : 200u);) { cycle(); quiet = (d.dbg_msgq_count || d.dbg_ordq_count || d.dbg_txq_count || d.m_tvalid || kill_left) ? 0 : quiet + 1; }
     }
     void set_clock(u64 t) { d.ptp_set_en = 1; d.ptp_set_time = t; d.eval(); cycle(); }
 
@@ -281,8 +285,8 @@ struct Bench {
         // the release goes through two flops in some builds: take the design's clock once, from here on it has to agree
         for (int i = 0; i < 8; i++) { cycle(); bad.clear(); T = d.ptp_time; inc_q = (u64(d.cfg_ptp_inc)) & MASK; }
         while (!d.o_ready) cycle();
-        run(1200);
-        cyc[0] = cyc[1] = 0; seen.clear();
+        run(HOLD + 300);
+        cyc[0] = cyc[1] = ps / 6400; seen.clear();
     }
 };
 
@@ -314,7 +318,8 @@ struct Feed {
             if (work.empty() || (free && b.chance(2))) script();
             const size_t i = b.below(work.size());
             // causes have to come in the order of their numbers
-            size_t j = i; for (size_t x = 0; x < i; x++) if (work[i].m.front().cause >= 0) for (auto& m : work[x].m) if (m.cause >= 0) { j = x; break; }
+            auto owes = [&](size_t x) { for (auto& m : work[x].m) if (m.cause >= 0) return true; return false; };
+            size_t j = i; if (work[i].m.front().cause >= 0) for (j = 0; j < i && !owes(j);) j++;
             out.push_back(work[j].m.front()); work[j].m.pop_front();
             if (work[j].m.empty()) work.erase(work.begin() + long(j));
         }
@@ -330,7 +335,7 @@ struct Feed {
 int finish(const char* what, Bench& b, long orders) {
     std::printf("RESULT %s orders=%ld frames=%llu lats=%llu", what, orders, (unsigned long long)b.frames, (unsigned long long)b.lats);
     for (auto& [n, v] : b.seen) std::printf(" %s=%llu", n.c_str(), (unsigned long long)v);
-    if (AB) std::printf(" least=%.4f most=%.4f", b.least, b.most);
+    if (AB) std::printf(" least=%.4f most=%.4f apart=%.0f", b.least, b.most, b.apart);
     std::printf(" bad=%zu\n", b.bad.size());
     for (auto& s : b.bad) std::printf("  %s\n", s.c_str());
     return b.bad.empty() ? 0 : 1;
@@ -358,7 +363,7 @@ int random_run(u64 seed, long orders) {
                 if (b.chance(10)) { b.q[0].push_back({t, p, OK}); b.q[1].push_back({t, p, OK}); }
             }
             t += len + (dense ? 0 : b.below(80));
-            while (b.q[0].size() > 4) b.cycle();
+            while (b.q[0].size() > (AB ? 2 : 4) || b.q[1].size() > 2) b.cycle();      // docs/ITCH50.md: the lines have to be closer than cfg_ab_hold, and no more than 144 messages may wait.  Here at most 4 packets of 25
         }
         b.drain();
         b.check_stats();
@@ -366,6 +371,8 @@ int random_run(u64 seed, long orders) {
         b.run(4);
     }
     b.drain();
+    if (b.apart >= HOLD) b.fail("the bench itself: the lines are further apart than cfg_ab_hold");
+    if (b.d.cnt_ab_lost || b.d.cnt_gap) b.fail("messages are missing");
     if (!b.kills && b.bad.empty() && b.frames + b.d.cnt_ovf != u64(feed.k)) {      // scripts that are not over yet have not caused their order
         long open = 0; for (auto& w : feed.work) for (auto& m : w.m) open += m.cause >= 0;
         if (b.frames + b.d.cnt_ovf + u64(open) != u64(feed.k)) b.fail("orders on the wire: " + std::to_string(b.frames) + ", lost: " + std::to_string(b.d.cnt_ovf) + ", caused: " + std::to_string(feed.k - open));
@@ -376,8 +383,9 @@ int random_run(u64 seed, long orders) {
 void one_order(Bench& b, long k) { b.causes[k].kind = 0; b.q[0].push_back({b.cyc[0], packet(u64(2 * k + 1), {{add(u64(k + 1), 'S', unsigned(k % 8), (unsigned(k) / 8 * 29) % LEVELS), k}, {gone(u64(k + 1)), -1}}), OK}); if (AB) b.q[1].push_back(b.q[0].back()); }
 void report(const char* what, Bench& b, long long x, long long y) {
     auto at = [](const std::vector<u64>& v, size_t i) { return i < v.size() ? (long long)v[i] : -1ll; };
-    std::printf("RESULT %s x=%lld y=%lld frames=%llu said0=%lld said1=%lld lat_min=%llu lat_max=%llu lat_sum=%llu lat_cnt=%u last_bin=%u\n", what, x, y, (unsigned long long)b.frames, at(b.values, 0), at(b.values, 1),
-                (unsigned long long)b.d.lat_min, (unsigned long long)b.d.lat_max, (unsigned long long)b.d.lat_sum, b.d.lat_cnt, b.bins[63]);
+    std::printf("RESULT %s x=%lld y=%lld frames=%llu said0=%lld said1=%lld lat_min=%llu lat_max=%llu lat_sum=%llu lat_cnt=%u last_bin=%u bad=%zu\n", what, x, y, (unsigned long long)b.frames, at(b.values, 0), at(b.values, 1),
+                (unsigned long long)b.d.lat_min, (unsigned long long)b.d.lat_max, (unsigned long long)b.d.lat_sum, b.d.lat_cnt, b.bins[63], b.bad.size());
+    for (auto& s : b.bad) std::printf("  %s\n", s.c_str());
 }
 int stepped(unsigned when, long long by) {
     Bench b(1);
