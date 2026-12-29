@@ -19,7 +19,7 @@ mutation -- inspect it).
     python3 tb_itch/mutation_test.py --suite ts-pipe    timestamp path + latency statistics, one clock
     python3 tb_itch/mutation_test.py --suite cdc-pipe   clock-crossing wiring of the whole pipeline (ASYNC=1)
     python3 tb_itch/mutation_test.py --suite inv-sfifo | inv-fifo | inv-pfifo | inv-txfifo | inv-book | inv-pipe | inv-cdc    the assertions in the RTL (see INV_*)
-    python3 tb_itch/mutation_test.py --suite ab       two receive lines: arbiter, crossing and their wiring   (tb_itch/test_arb.py, test_rx_cdc.py, test_ab.py)
+    python3 tb_itch/mutation_test.py --suite ab       two receive lines: arbiter, packets in doubt, crossing and their wiring   (tb_itch/test_arb.py, test_trust.py, test_rx_cdc.py, test_ab.py)
     python3 tb_itch/mutation_test.py --suite exec     answers of the exchange, position, exposure   (tb_itch/test_ouch_rx.py, test_order_track.py, test_exec.py); inv-exec: their assertions
     python3 tb_itch/mutation_test.py -k label-substring
     -k '=label' selects one mutant by its exact label
@@ -880,24 +880,54 @@ INV_TXFIFO_MUTANTS = [
 
 TX_TESTS = ["TOP=pipeline", "COCOTB_TEST_FILTER=test_[mk][ai][cl]"]       # those that look at the TX FIFO, before the complete regression
 
-ARB, RXC = "mdp_ab_arb.sv", "mdp_rx_cdc.sv"
+ARB, RXC, TRU = "mdp_ab_arb.sv", "mdp_rx_cdc.sv", "mdp_ab_trust.sv"
 AB_MUTANTS = [
     (ARB, "assign b_rd    = b_old || (b_hit && o_rd && !a_hit);", "assign b_rd    = b_old || (b_hit && o_rd);", "arb: a message that both lines show counts for both"),
     (ARB, "assign o_data  = a_hit ? a_data : b_data;", "assign o_data  = a_valid ? a_data : b_data;", "arb: number of one line with the words of the other"),
     (ARB, "(a_num < exp_q)", "(a_num[31:0] < exp_q[31:0])", "arb: 32 bits of the number compared"),
     (ARB, "(b_num == exp_q)", "(b_num[47:0] == exp_q[47:0])", "arb: 48 bits of line B's number compared"),
-    (ARB, "wire         jump   = (a_ahead && b_ahead) || ", "wire         jump   = ", "arb: waits although both lines have lost it"),
-    (ARB, "(a_ahead && !b_valid && (done || a_press))", "(a_ahead && (done || a_press))", "arb: gives up while line B works through its old copies"),
-    (ARB, "(b_ahead && !a_valid && (done || b_press))", "(b_ahead && !a_valid && done)", "arb: line B waits until its queue overflows"),
+    (ARB, "wire         jump    = (a_ahead && b_ahead) || ", "wire         jump    = ", "arb: waits although both lines have lost it"),
+    (ARB, "wire         a_tired = a_ahead && ((!b_valid && done) ||", "wire         a_tired = a_ahead && (done ||", "arb: gives up while line B works through its old copies"),
+    (ARB, "(a_open && held_q && done) || ((!a_valid || a_open) && b_press)", "(a_open && held_q && done)", "arb: line B waits until its queue overflows"),
     (ARB, "(a_num < b_num)", "(a_num[15:0] < b_num[15:0])", "arb: the smaller number chosen by 16 bits"),
     (ARB, "exp_q <= to_a ? a_num : b_num;", "exp_q <= exp_q + 1'b1;", "arb: a gap is walked through number by number"),
     (ARB, "(wait_q >= cfg_hold)", "(wait_q[7:0] >= cfg_hold[7:0])", "arb: 8 bits of the wait compared"),
-    (ARB, "else if (alone && wait_q != '1)", "else if ((a_ahead || b_ahead) && wait_q != '1)", "arb: the clock runs on while the other line works through old copies"),
-    (ARB, "else if (!a_ahead && !b_ahead)    wait_q <= '0;", "else                              wait_q <= '0;", "arb: the clock starts again with every old copy"),
+    (ARB, "else if ((alone || held ||", "else if ((a_ahead || b_ahead || alone || held ||", "arb: the clock runs on while the other line works through old copies"),
+    (ARB, "else if (!a_ahead && !b_ahead && !a_open && !b_open)          wait_q <= '0;", "else                                                          wait_q <= '0;", "arb: the clock starts again with every old copy"),
     (ARB, "exp_q  <= N'(1);", "exp_q  <= N'(0);", "arb: the first message of the day has number 0"),
     (ARB, "lost <= lost + (exp_q - from_q);", "lost <= lost + 1'b1;", "arb: gaps counted, not messages"),
-    # Equivalent: the line that brought the last message, or whose head was jumped to, has no old copy at its head.  Proved: a_two in formal/ab_arb.sv
-    (ARB, "2'(a_old) + 2'(b_old)", "2'(a_old || b_old)", "arb: two old copies in one cycle counted once (equivalent)"),
+    (ARB, "2'(a_old) + 2'(b_old)", "2'(a_old || b_old)", "arb: two copies thrown away in one cycle counted once"),
+    (ARB, "wire a_use = a_valid && !a_pend && !a_dead;", "wire a_use = a_valid && !a_dead;", "arb: a word in doubt is used"),
+    (ARB, "wire b_use = b_valid && !b_pend && !b_dead;", "wire b_use = b_valid && !b_pend;", "arb: a wrong word of line B is used"),
+    (ARB, "(a_dead || (a_num < exp_q))", "(a_num < exp_q)", "arb: a wrong word blocks line A"),
+    (ARB, "a_trust   <= use_a ||", "a_trust   <= ", "arb: a word in front of a line that has waited is jumped over for ever"),
+    (ARB, "b_trust   <= use_b || (a_open && b_open && same && (a_data[CMP-1:0] == b_data[CMP-1:0]));", "b_trust   <= use_b || (a_open && b_open && same);", "arb: the same number is enough, whatever the text"),
+    (ARB, "b_trust   <= use_b || (a_open && b_open && same && (a_data[CMP-1:0] == b_data[CMP-1:0]));", "b_trust   <= use_b || (a_open && b_open && (a_data[CMP-1:0] == b_data[CMP-1:0]));", "arb: the same text is enough, whatever the number"),
+    (ARB, "wire         use_b   = a_tired && b_open && !a_first && !same;", "wire         use_b   = a_tired && b_open;", "arb: a word in doubt behind the other line's is vouched for"),
+    (ARB, "(a_open && held_q && done)", "(a_open && done)", "arb: a word in doubt gets no time of its own"),
+    (ARB, "(!solo_q || done)", "1'b1", "arb: one line's heartbeat is believed without a wait"),
+    (ARB, "a_solo <= a_say_rep && !b_seen && !b_live;", "a_solo <= !b_seen && !b_live;", "arb: one heartbeat of one line is enough"),
+    (ARB, "b_solo <= b_say_rep && !a_seen && !a_live;", "b_solo <= b_say_rep;", "arb: line B's heartbeats count alone although line A lives"),
+    (ARB, "if (a_live || b_live) {a_solo, b_solo} <= '0;", "if (a_live) b_solo <= 1'b0; else if (b_live) a_solo <= 1'b0;", "arb: a new number takes over the wait of the old one"),
+    (ARB, "b_say_vld && (a_say_num == b_say_num)", "b_say_vld", "arb: two heartbeats need not say the same"),
+    (TRU, "if (trust && !known[h_tag])", "if (trust)", "trust: a packet gets a second verdict"),
+    (TRU, "&& !known[last]) begin", ") begin", "trust: the line overrules the arbiter"),
+    (TRU, "last = tag - 1'b1,", "last = tag,", "trust: the verdict goes to the next packet"),
+    (TRU, "known[next] <= 1'b0;", "", "trust: a tag keeps the verdict of the packet that had it before"),
+    (TRU, "if (empty)                first <= tag;\n            else if", "if", "trust: tags of packets that nobody reads are not given back"),
+    (TRU, "assign full   = (next == first);", "assign full   = 1'b0;", "trust: a tag is given out twice"),
+    (FRAME, "wire         sure   = (ahead == '0) || (cand_vld_q && seq_q == cand_q);", "wire         sure   = (ahead == '0) || !far;", "framer, two lines: a number that is a little wrong is believed (finding 18)"),
+    (FRAME, "wire         sure   = (ahead == '0) ||", "wire         sure   = (ahead == '0) || ahead[64] ||", "framer, two lines: a number that is too low is believed"),
+    (FRAME, "past_q && !low_cand_q && !old_q", "past_q && !old_q", "framer, two lines: a number that is too low is confirmed by any later packet"),
+    (FRAME, "low_cand_q <= old_q || (cand_vld_q && !past_q);", "low_cand_q <= old_q;", "framer, two lines: a number inside the packet in doubt is confirmed by any later packet"),
+    (FRAME, "wild_q  <= seq_q[63];", "wild_q  <= 1'b0;", "framer, two lines: a number of 2^63 and more counts as a heartbeat"),
+    (FRAME, "far_q   <= !sure && (w_full || seq_q[63]);\n                    if (!sure && (w_full || seq_q[63])) many_q <= 1'b1;\n                    wild_q  <= seq_q[63];",
+     "far_q   <= !sure && w_full;\n                    if (!sure && w_full) many_q <= 1'b1;\n                    wild_q  <= 1'b0;", "framer, two lines: numbers start again at 0 behind 2^64"),
+    (FRAME, "w_no       <= hasm_q && !at_q;", "w_no       <= 1'b0;", "framer, two lines: a wrong number stays undecided"),
+    (FRAME, "w_say      <= !news;", "w_say      <= 1'b0;", "framer, two lines: a heartbeat reports no loss (finding 17)"),
+    (FRAME, "ev_gap    <= gap_q && !wild_q && !(cand_vld_q && !past_q);", "ev_gap    <= gap_q && !wild_q && !at_q;", "framer, two lines: a hole counted again with a repeat"),
+    (TOP, ".CMP(MW - TS_W)", ".CMP(MW)", "top: the time stamps of the two copies have to agree"),
+    (TOP, "+ 32'(wrong_b) + 32'(fb_drop);", ";", "top: wrong numbers of line B not counted"),
     (RXC, "END_BAD = {1'b1, 1'b1,", "END_BAD = {1'b0, 1'b1,", "rx: a cut frame ends as a good one"),
     (RXC, "if (lose)                       skip_q <= !s_tlast;", "if (lose)                       skip_q <= 1'b0;", "rx: a frame goes on behind a hole"),
     (RXC, "end_q <= (lose && open_q) || (end_q && full);", "end_q <= 1'b0;", "rx: a cut frame has no end"),
@@ -908,7 +938,7 @@ AB_MUTANTS = [
     (ASYNC_FIFO, "out_q <= mem[rbin_n[AW-1:0]];", "out_q <= mem[rbin[AW-1:0]];", "rx: output register one word behind"),
     (TOP, ".s_tuser(sb_tuser), .ovf(cut_b)", ".s_tuser(1'b0), .ovf(cut_b)", "top: damaged frames of line B taken for good"),
     (TOP, ".rclk(clk_b), .rrst(rst_b)", ".rclk(clk_a), .rrst(rst_a)", "top: line B read with the clock of line A"),
-    (TOP, ".a_num(ha_word[HW-1:MW])", ".a_num(64'(ha_word[MW+15:MW]))", "top: 16 bits of line A's number arrive"),
+    (TOP, ".a_num(ha_word[MW +: 64])", ".a_num(64'(ha_word[MW +: 16]))", "top: 16 bits of line A's number arrive"),
     (TOP, ".wr_commit(bf_commit), .wr_abort(bf_abort),", ".wr_commit(bf_commit || bf_abort), .wr_abort(1'b0),", "top: messages of a damaged frame of line B used"),
     (TOP, ".cfg_hold(cfg_ab_hold)", ".cfg_hold(16'd0)", "top: no wait: first copy wins and nothing is repaired (finding 11 of docs/AUDIT.md)"),
     (TOP, "pa_q <= ha_count >= (HQ_AW+1)'(PRESS);", "pa_q <= 1'b0;", "top: line A waits until its hold FIFO overflows"),
@@ -1061,7 +1091,7 @@ SUITES = {
     "inv-pipe": (INV_PIPE_MUTANTS, [["TOP=pipeline"]], True),
     "inv-txfifo": (INV_TXFIFO_MUTANTS, [TX_TESTS], True),
     "txfifo": (TXFIFO_MUTANTS, [["TOP=txfifo"], TX_TESTS, ["TOP=pipeline"]], True),
-    "ab": (AB_MUTANTS, [["TOP=arb"], ["TOP=rxcdc"], ["TOP=ab"] + AB_SMALL], True),
+    "ab": (AB_MUTANTS, [["TOP=arb"], ["TOP=trust"], ["TOP=rxcdc"], ["TOP=ab"] + AB_SMALL], True),
     "exec": (EXEC_MUTANTS, EXEC_RUNS, True),
     "inv-exec": (INV_EXEC_MUTANTS, EXEC_RUNS, True),
     "rtc": (RTC_MUTANTS, [["TOP=rtc"]], True),

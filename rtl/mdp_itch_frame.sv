@@ -254,10 +254,12 @@ module mdp_itch_frame #(
     //   ahead of exp_q   what comes next decides.  The numbers of a line go up, so a next packet at cand_q or behind it agrees: w_yes.  One in front of it
     //                    contradicts: w_no.  If only this packet's number is wrong the next one starts where this one should have ended, so in front of cand_q.
     //                    That takes a line that loses nothing right behind the wrong packet, or less than the number is wrong by
-    //   partly repeated  (low_cand_q) only a next packet exactly at cand_q agrees: if the number is too low the next one starts behind cand_q
+    //   partly repeated  (low_cand_q) only a next packet exactly at cand_q agrees: if the number is too low the next one starts behind cand_q.  The same for a packet that starts
+    //                    in front of the end of the one in doubt: it repeats a part of that one, or its number is too low
+    // A number of 2^63 or more is never right.  Such a packet is not used and decides nothing, so no number behind its last message can start again at 0.
     // A repeat without anything new says nothing.  Exactly one packet can be undecided, the last one that brought something: every other one is decided by the one behind it.
     logic        at_q, past_q, big_q, hasm_q, low_cand_q;            // the packet starts at cand_q; behind it; 2^FAR_W ahead or more.  cand_q has messages that are in doubt; they start in front of exp_q
-    logic        doubt_q;
+    logic        doubt_q, wild_q;                                    // wild: 2^63 or more
     wire         sure   = (ahead == '0) || (cand_vld_q && seq_q == cand_q);
     wire         news   = (n_msg_q != 16'd0);
     assign m_doubt = doubt_q;
@@ -279,7 +281,7 @@ module mdp_itch_frame #(
             exp_q <= 64'd1; cand_q <= 64'd0; cand_vld_q <= 1'b0; skip_q <= 17'd0;
             sync2_q <= 1'b0; old_q <= 1'b0; gap_q <= 1'b0; far_q <= 1'b0; conf_q <= 1'b0; many_q <= 1'b0; low_q <= 17'd0;
             fin_q <= 1'b0; fin_ok_q <= 1'b0; n_msg_q <= 16'd0; n_dup_q <= 16'd0;
-            at_q <= 1'b0; past_q <= 1'b0; big_q <= 1'b0; hasm_q <= 1'b0; low_cand_q <= 1'b0; doubt_q <= 1'b0;
+            at_q <= 1'b0; past_q <= 1'b0; big_q <= 1'b0; wild_q <= 1'b0; hasm_q <= 1'b0; low_cand_q <= 1'b0; doubt_q <= 1'b0;
         end else begin
             if (sync1_q) begin                       // stage 1: compare
                 old_q  <= ahead[64];
@@ -290,8 +292,9 @@ module mdp_itch_frame #(
                 low_q  <= ahead[16:0];
                 if (WITNESS != 0) begin
                     doubt_q <= !sure;
-                    far_q   <= !sure && w_full;
-                    if (!sure && w_full) many_q <= 1'b1;
+                    far_q   <= !sure && (w_full || seq_q[63]);
+                    if (!sure && (w_full || seq_q[63])) many_q <= 1'b1;
+                    wild_q  <= seq_q[63];
                     at_q    <= cand_vld_q && (seq_q == cand_q);
                     past_q  <= (seq_q > cand_q);
                     big_q   <= far;
@@ -309,20 +312,20 @@ module mdp_itch_frame #(
                     w_no       <= hasm_q && !at_q;
                 end else if (at_q) begin                                         // the same number again, and still no message
                     w_say <= 1'b1; w_rep <= 1'b1;
-                end else if (gap_q || news) begin                                // in doubt
+                end else if ((gap_q || news) && !wild_q) begin                   // in doubt
                     if (hasm_q && past_q && !low_cand_q && !old_q) begin
                         w_yes <= 1'b1;
                         exp_q <= cand_q;
                     end else
                         w_no  <= hasm_q;
                     cand_q     <= seq_e;
-                    cand_vld_q <= 1'b1; hasm_q <= news; low_cand_q <= old_q;
+                    cand_vld_q <= 1'b1; hasm_q <= news; low_cand_q <= old_q || (cand_vld_q && !past_q);
                     w_new      <= news;
                     w_say      <= !news;
                 end
                 w_drop    <= far_q;
                 ev_far    <= big_q && !at_q;
-                ev_gap    <= gap_q && !at_q;
+                ev_gap    <= gap_q && !wild_q && !(cand_vld_q && !past_q);               // the packet in doubt has shown this hole already: count it once
                 ev_hb     <= hb_q;
                 ev_eos    <= eos_q;
                 ev_msg    <= n_msg_q;

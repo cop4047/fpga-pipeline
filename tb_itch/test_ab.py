@@ -1,7 +1,7 @@
 """cocotb testbench for mdp_itch_top with two receive lines (AB = 1): line A on s_* and clk_a, line B on sb_* and clk_b, everything else as in test_pipeline.py.
 
 What has to come out is worked out without looking at the arbiter: each line has a receiver of its own (the packet part of model/itch50.py), and the book gets every message that
-came on at least one of them, once and in order.  So as long as the wait (cfg_ab_hold) is longer than the lines lie apart, the book, the orders and the counters are those of a
+came on at least one of them, once and in order.  A line whose numbers contradict each other is the only exception, see Receiver.  So as long as the wait (cfg_ab_hold) is longer than the lines lie apart, the book, the orders and the counters are those of a
 feed that has lost only what BOTH lines have lost.  Where the wait is too short on purpose, the test writes down by hand what is left.
 """
 import json
@@ -28,21 +28,47 @@ def save(key, value):
         json.dump(d, f, indent=2, sort_keys=True)
 
 
-class Receiver(I.Model):
-    """The packet rules of one line: which messages it hands on, and with which numbers."""
+class Receiver:
+    """One line: which messages came on it intact, and under which numbers (`got`).  Each of them has to reach the book.  A packet that does not start where the line has got to is
+    in doubt until the next one comes (mdp_itch_frame, WITNESS = 1).  If that one contradicts it, its messages are in `unsure`: the other line may have vouched for them, but nobody
+    promises that they are used."""
     def __init__(self, cfg):
-        super().__init__(cfg)
-        self.got = {}
+        self.cfg, self.got, self.unsure, self.blocks = cfg, {}, {}, 0
+        self.next, self.open_end, self.open, self.low = 1, None, {}, False   # number behind everything certain; behind the packet in doubt, its messages, does it repeat some?
+        self.st = dict(frm_good=0, frm_bad=0, heartbeats=0, eos=0, trunc=0, far=0, gaps=0)
 
-    def _message(self, m):
-        pass
+    def decide(self, right):
+        (self.got if right else self.unsure).update(self.open)
+        self.open = {}
 
     def process_frame(self, f):
-        n = len(self.emitted)
-        super().process_frame(f)
-        new = self.emitted[n:]
-        for i, m in enumerate(new):
-            self.got[self.expected - len(new) + i] = m
+        p = I.Model(self.cfg)                                            # opens the packet: what is in it, counted from its own number
+        p._message = lambda m: None
+        seq = p.expected = I.be(f[52:60]) if len(f) >= I.BLOCKS_OFF else 1
+        p.process_frame(f)
+        for k in ("frm_good", "frm_bad", "heartbeats", "eos", "trunc"):
+            self.st[k] += p.st[k]
+        if not p.st["frm_good"]:
+            return
+        if seq >= 2**63:                                                 # no message will ever have such a number: the packet is not used, and says nothing
+            self.st["far"] += 1
+            return
+        self.blocks += len(p.emitted)
+        new = {seq + i: m for i, m in enumerate(p.emitted) if seq + i >= self.next}
+        end, low = max(seq, self.next) + len(new), seq < max(self.next, self.open_end or 0)     # low: repeats a part of what the line has shown, or the number is too low
+        goes_on = seq == self.open_end
+        self.st["gaps"] += seq > max(self.next, self.open_end or 0)      # behind everything that the line has shown
+        self.st["far"] += seq - self.next >= self.cfg.far and not goes_on
+        if seq == self.next or (goes_on and (new or self.open)):
+            self.decide(goes_on)
+            self.got.update(new)
+            self.next, self.open_end = end, None
+        elif not goes_on and (seq > self.next or new):
+            right = bool(self.open) and seq > self.open_end and not self.low
+            if right:
+                self.next = self.open_end
+            self.decide(right)
+            self.open_end, self.open, self.low = end, new, low
 
 
 class Env(P.Env):
@@ -76,12 +102,21 @@ class Env(P.Env):
         self.last_edge = [{}, {}]                                        # per line: packet -> edge that captured its last beat
         self.bad = 0
         self.peak = [0, 0]
+        self.used, self.jumps, self.by_heartbeat = [], [], 0             # numbers handed to the book; numbers given up, as (first, next one due)
         self._mon.append(cocotb.start_soon(self._depth()))
 
     async def _depth(self):
-        d = self.dut
+        d, arb, jumped = self.dut, self.dut.g_ab.u_arb, None
         while True:
             await RisingEdge(d.clk)
+            if jumped is not None:
+                self.jumps.append((jumped, int(arb.exp_q.value)))
+                jumped = None
+            if int(arb.o_valid.value) and int(arb.o_rd.value):
+                self.used.append(int(arb.exp_q.value))
+            elif int(arb.jump.value) or int(arb.jump_s.value):
+                jumped = int(arb.exp_q.value)
+                self.by_heartbeat += int(arb.jump_s.value)
             self.peak = [max(self.peak[0], int(d.ha_count.value)), max(self.peak[1], int(d.g_ab.hb_count.value))]
 
     async def play(self, line, items, late=0, idle=0.0, seed=0):
@@ -134,18 +169,33 @@ class Env(P.Env):
         d, (a, b) = self.dut, self.rx
         for n in a.got.keys() & b.got.keys():
             assert a.got[n] == b.got[n], "the bench has sent two different messages with the same number"
-        used = {**a.got, **b.got} if used is None else used
+        if used is None:
+            used = {**a.got, **b.got}
+            free = {n: m for n, m in {**a.unsure, **b.unsure}.items() if n not in used}
+            used.update({n: free[n] for n in self.used if n in free})
+            self.not_used = len(free.keys() - used.keys())
+        assert self.used == sorted(used), f"numbers handed over: missing {sorted(used.keys() - set(self.used))[:9]}, too many {sorted(set(self.used) - used.keys())[:9]}"
         m = I.Model(self.cfg)
         due = 1
-        gaps = lost = 0
+        gaps = 0
         for n in sorted(used):
-            gaps, lost, due = gaps + (n > due), lost + n - due, n + 1
+            gaps, due = gaps + (n > due), n + 1
             m.emitted.append(used[n])
             m._message(used[n])
+        given_up = [n for x, y in self.jumps for n in (x, y - 1)]
+        assert not [n for x, y in self.jumps for n in used if x <= n < y], f"given up although it came: {self.jumps}"
+        assert given_up == sorted(given_up)
+        lost = sum(y - x for x, y in self.jumps)
+        ends = [x.next for x in (a, b)] + [x.open_end or 0 for x in (a, b)] * bool(self.by_heartbeat)
+        if not (a.open or b.open) and used:
+            assert self.used[-1] + 1 == due and lost + len(used) in (due - 1, max(ends) - 1), f"{lost} given up, {len(used)} used, the last one is {due - 1}, the lines are at {ends}"
+        if not self.by_heartbeat:
+            assert len(self.jumps) == gaps, f"gaps: rtl={self.jumps} model={gaps}"
+        gaps = len(self.jumps)
         for k in ("frm_good", "frm_bad", "heartbeats", "eos", "trunc", "far"):
             m.st[k] = a.st[k] + b.st[k]
         m.st["msgs"], m.st["gaps"] = len(used), gaps
-        m.st["dups"] = a.st["dups"] + b.st["dups"] + len(a.got) + len(b.got) - len(used)
+        m.st["dups"] = a.blocks + b.blocks - len(used)
         self.model, self.n_bad = m, self.bad
         self.check(allow_ovf=True)
         assert int(d.cnt_ovf.value) == int(d.cnt_ab_cut_a.value) == int(d.cnt_ab_cut_b.value) == 0
@@ -281,14 +331,14 @@ async def test_packets_cut_differently(dut):
     for k in range(12):
         await env.start()
         ms = [m for f in ([[add(100 + i, I.SIDE_S, 100, i % I.N_SYM, 10 + i % 40, env.cfg)], [I.pack_delete(100 + i)]] for i in range(60)) for g in f for m in g]
-        cuts = []
+        cuts, end = [], (3, I.build_frame([], env.cfg, 1 + len(ms)), "ok")    # a heartbeat at the end: it decides about a last packet that came behind a loss
         for _ in range(2):
             c, i = [], 0
             while i < len(ms):
                 n = rng.choice((1, 2, 5, 11))
                 c.append(I.build_frame(ms[i:i + n], env.cfg, 1 + i))
                 i += n
-            cuts.append([(3, f, "lost" if rng.random() < 0.1 else "ok") for f in c])
+            cuts.append([(3, f, "lost" if rng.random() < 0.1 else "ok") for f in c] + [end])
         env_late = rng.choice(((0, 0), (0, 20), (20, 0)))
         await env.both(*cuts, env_late)
         env.check_union()
@@ -321,7 +371,7 @@ async def test_latency(dut):
 
 @cocotb.test()
 async def test_start_in_the_middle(dut):
-    """Switched on during the day: both lines need a second packet before they believe the number (mdp_itch_frame), then the feed goes on.  And a line that joins later.
+    """Switched on during the day: the first packet waits for the second one, and then nothing of either is missing (with one line it is, see mdp_itch_frame).  And a line that joins later.
     The numbers pass a multiple of 2^16 between two messages of one packet, which only line A brings."""
     seq = 78 * 2**16 - 41
     env = Env(dut)
@@ -331,7 +381,7 @@ async def test_start_in_the_middle(dut):
     items = ok(frames_of(ms, cfg, seq=seq), gap=10)
     await env.both(items, fates(items, range(25)), (0, 50))
     m = env.check_union()
-    assert len(m.emitted) == 78 and int(dut.cnt_far.value) == 2 and int(dut.cnt_ab_lost.value) == seq + 1 and int(dut.cnt_gap.value) == 1
+    assert len(m.emitted) == 80 and int(dut.cnt_far.value) == 2 and int(dut.cnt_ab_lost.value) == seq - 1 and int(dut.cnt_gap.value) == 1
 
 
 @cocotb.test()
@@ -372,6 +422,106 @@ async def test_largest_packets(dut):
         assert max(env.peak) <= 256
 
 
+def renumber(f, by):
+    return f[:52] + ((I.be(f[52:60]) + by) % 2**64).to_bytes(8, "big") + f[60:]
+
+
+def pairs(cfg, n=10):
+    """n packets with two messages each, an offer below the threshold and its Delete: one order per packet."""
+    return frames_of([[add(10 + i, I.SIDE_S, 100, i % I.N_SYM, 20, cfg), I.pack_delete(10 + i)] for i in range(n)], cfg)
+
+
+@cocotb.test()
+async def test_one_wrong_number(dut):
+    """Finding 18 of docs/AUDIT.md, and numbers that are too low: one packet of one line, intact, says a wrong number; the other line is perfect.  The book gets what the perfect line brings,
+    whether the feed goes on at once or is silent for longer than the wait."""
+    env = Env(dut)
+    for k in (1, 3, 60, 127, 128, 2**40, -1, -2, -5):
+        for line, pause in ((0, 3), (0, 600), (1, 600)):
+            await env.start()
+            fr = pairs(env.cfg)
+            good = [(pause if i == 5 else 3, f, "ok") for i, f in enumerate(fr)]
+            bad = [(g, renumber(f, k) if i == 4 else f, x) for i, (g, f, x) in enumerate(good)]
+            await env.both(*((good, bad) if line else (bad, good)), (100, 0) if line else (0, 100))
+            m = env.check_union({n: x for n, x in env.rx[1 - line].got.items()})
+            assert len(m.emitted) == 20 and len(env.orders) == 10 and int(dut.cnt_gap.value) == int(dut.cnt_ab_lost.value) == 0, (k, line, pause)
+            wrong = [int(dut.cnt_ab_wrong_a.value), int(dut.cnt_ab_wrong_b.value)]
+            assert wrong == [int(line == i and k >= -1) for i in (0, 1)], (k, line, pause, wrong)       # 2 or more too low: only messages that are old anyway
+
+
+@cocotb.test()
+async def test_wrong_number_in_a_bad_moment(dut):
+    """Two holes of the first draft of the second witness, found with tests/lines (liar) and by a review.  The other line is perfect in both.
+    1. The line has lost a packet, so the next one is in doubt; then comes one with a number one too low, which lies inside the one in doubt.  Any later packet seemed to confirm it.
+    2. The very first packet says 2^64 - 1.  The number behind its last message was a small one again, so the next packet seemed to go on from there; and then a pause longer than the wait."""
+    env = Env(dut)
+    for line in (0, 1):
+        for what in ("inside the one in doubt", "just below 2^64"):
+            await env.start()
+            fr = pairs(env.cfg)
+            low = what != "just below 2^64"
+            good = [(600 if i == 5 and not low else 3, f, "ok") for i, f in enumerate(fr)]
+            bad = [(g, renumber(f, -1 if low else -2) if i == (4 if low else 0) else f, "lost" if low and i == 2 else x) for i, (g, f, x) in enumerate(good)]
+            await env.both(*((good, bad) if line else (bad, good)), (100, 0) if line else (0, 100))
+            m = env.check_union({n: x for n, x in env.rx[1 - line].got.items()})
+            assert len(m.emitted) == 20 and len(env.orders) == 10 and int(dut.cnt_ab_lost.value) == 0, (line, what)
+            wrong = [int(dut.cnt_ab_wrong_a.value), int(dut.cnt_ab_wrong_b.value)]
+            assert wrong[line] >= 1 and wrong[1 - line] == 0, (line, what, wrong)
+
+
+@cocotb.test()
+async def test_long_outage(dut):
+    """Finding 16: a line is out for 128 messages and more, and the other one loses the first packet that it brings again.  Nothing may be missing."""
+    env = Env(dut)
+    for size, out in ((10, 13), (40, 4), (1, 128)):
+        for line in (0, 1):
+            await env.start()
+            ms = [I.pack_other(ord("S"))] * size
+            frames = [I.build_frame(ms, env.cfg, 1 + size * i) for i in range(3 + out + 1 + 4)]
+            one, two = fates(ok(frames, 30), range(3, 3 + out)), fates(ok(frames, 30), [3 + out])
+            await env.both(*((two, one) if line else (one, two)), (0, 100))
+            m = env.check_union()
+            assert len(m.emitted) == size * len(frames) and int(dut.cnt_ab_lost.value) == 0 and int(dut.cnt_far.value) == 1
+
+
+@cocotb.test()
+async def test_heartbeat_reports_a_loss(dut):
+    """Finding 17: what both lines have lost is counted with the next heartbeat, not only with the next message.  If one line is dead the other one has to say it twice."""
+    env = Env(dut)
+    for dead in (None, 0, 1):
+        await env.start()
+        fr = pairs(env.cfg, 4)
+        beat = I.build_frame([], env.cfg, 9)
+        items = fates(ok(fr), [3])
+        lines = [items + [(500, beat, "ok")], items + [(500, beat, "ok")]]
+        if dead is not None:
+            lines[dead] = fates(lines[dead], range(5))
+        await env.both(*lines, (0, 50))
+        counted = (int(dut.cnt_gap.value), int(dut.cnt_ab_lost.value))
+        assert counted == ((1, 2) if dead is None else (0, 0)), (dead, counted)
+        if dead is not None:
+            await env.play(1 - dead, [(500, beat, "ok")])
+            await env.drain(env.hold + 60)
+        env.check_union()
+        assert (int(dut.cnt_gap.value), int(dut.cnt_ab_lost.value)) == (1, 2) and len(env.orders) == 3
+
+
+@cocotb.test()
+async def test_last_packet_behind_a_loss_waits(dut):
+    """The price of the second witness, written down: a packet that comes behind a loss, on one line only, is not used before something comes behind it.  A heartbeat is enough."""
+    env = Env(dut)
+    await env.start()
+    fr = pairs(env.cfg, 5)
+    await env.play(0, fates(ok(fr), [3]))
+    for _ in range(5 * env.hold):
+        await RisingEdge(dut.clk)
+    assert len(env.orders) == 3 and int(dut.ha_count.value) == 2 and int(dut.cnt_ab_lost.value) == 0
+    await env.play(0, [(3, I.build_frame([], env.cfg, 11), "ok")])
+    await env.drain(env.hold + 60)
+    env.check_union()
+    assert len(env.orders) == 4 and int(dut.cnt_ab_lost.value) == 2
+
+
 @cocotb.test()
 async def test_random_two_lines(dut):
     """Random traffic with everything test_pipeline.py has in it, on two lines that lose and damage packets each on its own, up to 250 cycles apart, with clocks that drift."""
@@ -386,11 +536,12 @@ async def test_random_two_lines(dut):
             frames = one_message_per_number((I.gen_quotes if signal else I.gen_traffic)(rng, cfg, FRAMES // 3), cfg)
             loss = rng.choice((0.01, 0.05, 0.2))
             gaps = [3 + rng.choice((0, 0, 0, 2, 30)) for _ in frames]
-            lines = [[(g, f, "lost" if rng.random() < loss else "bad" if rng.random() < loss / 2 else "ok") for g, f in zip(gaps, frames)] for _ in range(2)]
+            last = max(I.be(f[52:60]) + I.be(f[60:62]) for f in frames if len(f) >= I.BLOCKS_OFF and I.be(f[60:62]) != I.EOS_COUNT)
+            lines = [[(g, f, "lost" if rng.random() < loss else "bad" if rng.random() < loss / 2 else "ok") for g, f in zip(gaps, frames)] + [(40, I.build_frame([], cfg, last), "ok")] for _ in range(2)]
             late = rng.randrange(250)
             await env.both(*lines, (late, 0) if rng.random() < 0.5 else (0, late), idle=0.02, seed=seed)
             m = env.check_union()
             one = [len(r.got) for r in env.rx]
             dut._log.info(f"seed {seed}, signal {signal}: {len(frames)} packets, {loss:.0%} lost per line, {late} cycles apart: line A alone {one[0]} messages, B {one[1]}, together {len(m.emitted)}; "
-                          f"{int(dut.cnt_ab_lost.value)} lost on both; {len(env.orders)} orders; most messages waiting {env.peak}")
+                          f"{int(dut.cnt_ab_lost.value)} lost on both, {env.not_used} came intact but their line contradicted them; {len(env.orders)} orders; most messages waiting {env.peak}")
             assert len(m.emitted) > max(one) and len(env.orders) > 5

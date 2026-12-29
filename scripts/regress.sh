@@ -31,6 +31,7 @@ go pipe1  make -C tb_itch TOP=pipeline ASYNC=0
 go pipe2  make -C tb_itch TOP=pipeline ASYNC=1
 go pipe_s make -C tb_itch TOP=pipeline SYM_W=2 ORD_AW=10
 go arb    make -C tb_itch TOP=arb
+go trust  make -C tb_itch TOP=trust
 go rx     make -C tb_itch TOP=rxcdc
 go ab1    make -C tb_itch TOP=ab SYM_W=2 ORD_AW=10
 go ab2    make -C tb_itch TOP=ab ASYNC=1 SYM_W=2 ORD_AW=10

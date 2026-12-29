@@ -7,6 +7,8 @@ Fixed before the first run:
   * suspicion 17: a loss on both lines that only heartbeats report moves neither cnt_gap nor cnt_ab_lost.  Refuted if one of them moves within 70,000 cycles
   * random traffic: anything missing that the build "believe" does not miss belongs to 16; anything that it misses as well is a further bug
 test_bug_* are strict xfails, open findings of docs/AUDIT.md: green while the bug is there, red once it is fixed.
+16 and 17 are fixed since 2026-12-29 (docs/FIXES.md, section 12), so their marks are gone and the tests have to pass.  One is left: the random traffic ends without a heartbeat, and in one of the
+40 runs its very last packet comes behind a loss, on one line only.  Nothing behind it can confirm its number, so it is not used.
 """
 import os
 import subprocess
@@ -52,9 +54,8 @@ def test_a_long_outage_of_one_line_alone_is_repaired(size, packets):
     assert (r["missing"], r["wrong"], r["cnt_ab_lost"], r["cnt_far"]) == (0, 0, 0, 1)
 
 
-@bug(16, "the first intact packet behind an outage of 128 messages is not used, whether or not the other line has it")
 @pytest.mark.parametrize("size, packets", [(1, 128), (10, 13), (100, 2)])
-def test_bug_an_intact_copy_is_not_used(size, packets):
+def test_an_intact_copy_behind_a_long_outage_is_used(size, packets):
     r = run("believe", "outage", size, packets, 1)
     control((r["missing"], r["wrong"], r["cnt_ovf"]) == (0, 0, 0), r)            # the packet is there, and only the doubt keeps it out
     r = run("two", "outage", size, packets, 1)
@@ -62,8 +63,7 @@ def test_bug_an_intact_copy_is_not_used(size, packets):
     assert r["missing"] == 0
 
 
-@bug(16, "the design buys an offer although line A has said, intact, that it is gone")
-def test_bug_buys_what_line_a_says_is_gone():
+def test_does_not_buy_what_line_a_says_is_gone():
     control(run("two", "trade", 0)["orders"] == 0, "no order is due")
     control(run("believe", "trade", 1)["orders"] == 0, "no order is due")
     assert run("two", "trade", 1)["orders"] == 0
@@ -75,9 +75,8 @@ def test_one_line_reports_a_loss_with_the_next_heartbeat():
     assert before["cnt_gap"] == 1 and after["cnt_gap"] == 1
 
 
-@bug(17, "with two lines a loss is not counted before the next message")
 @pytest.mark.parametrize("beats", [1, 10])
-def test_bug_heartbeats_report_no_loss(beats):
+def test_heartbeats_report_a_loss(beats):
     before, after = run("two", "silence", beats)
     control(before["used"] == 15 and before["miss_a"] == before["miss_b"] == 1, before)       # both framers know it
     control(after["cnt_gap"] == 1 and after["cnt_ab_lost"] == 5, after)
@@ -86,20 +85,27 @@ def test_bug_heartbeats_report_no_loss(beats):
 
 # ------------------------------------------------------------------ bursts of losses on both lines
 @lru_cache(None)
-def random_runs(build):
+def random_runs(build, *closing):
     with ThreadPoolExecutor(int(os.environ.get("J", "4"))) as pool:
-        return list(pool.map(lambda s: run(build, "random", s, 3000), SEEDS))
+        return list(pool.map(lambda s: run(build, "random", s, 3000, *closing), SEEDS))
 
 
 @pytest.mark.parametrize("seed", SEEDS)
-def test_random_losses_without_the_doubt(seed):
-    """The rest of the path, crossing, framer, hold FIFO and arbiter: nothing may be missing, twice or out of order."""
-    r = random_runs("believe")[seed - SEEDS[0]]
+def test_random_losses(seed):
+    """Nothing may be missing, twice or out of order.  One heartbeat on each line at the end, as a feed sends after a second of silence."""
+    r = random_runs("two", 1)[seed - SEEDS[0]]
     control(r["cnt_ovf"] == r["cut"] == 0 and r["due"] > 5000, r)
     assert (r["missing"], r["wrong"]) == (0, 0), r
 
 
-@bug(16, "random bursts of losses: intact messages are missing")
+def test_only_the_last_packet_can_be_missing():
+    """The same traffic without that heartbeat: a missing message belongs to the last packet that was sent."""
+    for r in random_runs("two"):
+        control(r["cnt_ovf"] == r["cut"] == 0, r)
+        assert r["wrong"] == 0 and (r["missing"] == 0 or r["first"] + r["missing"] - 1 == r["sent"]), r
+
+
+@bug(16, "what is left of it: a last packet behind a loss waits for something behind it, a heartbeat for example, and here nothing comes")
 def test_bug_random_losses():
     rs = random_runs("two")
     control(all(r["cnt_ovf"] == r["cut"] == r["wrong"] == 0 for r in rs), "overflow, or a message twice")

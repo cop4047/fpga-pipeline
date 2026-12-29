@@ -7,6 +7,9 @@
 //   lines silence <heartbeats>        both lines lose the last packet, then only heartbeats come
 //   lines random <seed> <packets> [1]  1: one heartbeat on each line at the very end, as a real feed sends after a second of silence.  Both lines lose packets in bursts, some arrive damaged, with heartbeats in between and one line up to 200 cycles behind
 //   lines number <k> <gap> <heartbeat>    line B is perfect; one packet of line A, intact, says a number that is k too high.  gap: cycles between two packets.  heartbeat 1: the wrong packet has no message
+//   lines liar <seed> <packets> <free>    line B is perfect; line A loses packets in bursts, some arrive damaged, and one in 25 says a wrong number (too high, too low, heartbeats too).  free 0: the packet
+//       behind a wrong one always arrives, and no wrong number points into what line A has just lost, or exactly to where it once began to lose something.  1: all that can happen,
+//       and from line A alone nobody can tell such a number from a right one
 //   lines clock <beat> <back>         line B is perfect; line A's clock stops while beat number <beat> of a packet is on s_axis, so that this one and the rest never arrive (0: the last beat of the packet in front); back: network cycles until it runs again, with the start of a new packet, 0: never
 //   lines endless <beats>             line B is perfect; line A sends one packet that does not end for so long, full of messages that line B does not have; at its end the MAC finds it damaged
 //   lines fast <ps>                   line B is perfect; line A's clock has this period
@@ -258,6 +261,41 @@ int wrong_number(u64 k, unsigned gap, bool empty) {                            /
     return 0;
 }
 
+int liar(u64 seed, unsigned packets, bool free) {
+    std::mt19937_64 rng(seed ^ 0x11A5);
+    auto below = [&](u64 n) { return rng() % n; };
+    Bench b; Feed feed; std::set<u64> due; std::deque<Bytes> bad; u64 t = 0;
+    const int late = int(below(2)); const u64 lag = below(201);
+    unsigned left = 0, lies = 0; bool lied = false;
+    u64 at = 1; std::set<u64> holes;                                           // end of what line A has shown; the places where it stood when something went missing
+    for (unsigned i = 0; i < packets; i++) {
+        const u64 n = feed.next;
+        const Bytes* f = below(12) == 0 ? feed.heartbeat() : feed.data(1 + unsigned(below(below(4) ? 4 : 30)));
+        due.insert(feed.has.back().begin(), feed.has.back().end());
+        if (!left && below(40) == 0) left = 1 + unsigned(below(below(3) ? 4 : 60));
+        Fate fate = left ? LOST : below(60) == 0 ? DAMAGED : OK;
+        left -= left != 0;
+        if (lied && !free) fate = OK;
+        const Bytes* a = f;
+        if (!lied && fate == OK && below(25) == 0) {
+            const u64 k = below(3) == 0 ? 0 - (1 + below(40)) : below(4) ? 1 + below(below(2) ? 8 : 127) : 1ull << below(64);
+            holes.insert(n);
+            const bool in_hole = at < n && n + k >= at && n + k < n;
+            if (n + k != 0 && (free || (!in_hole && !holes.count(n + k)))) {                                                  // number 0 does not exist
+                bad.push_back(*f);
+                for (int j = 0; j < 8; j++) bad.back()[52 + size_t(j)] = uint8_t((n + k) >> 8 * (7 - j));
+                a = &bad.back(); lies++; lied = true;
+            }
+        } else if (fate == OK && !feed.has.back().empty()) lied = false;       // a true number with a message behind it: from here on the line is honest again
+        if (fate != OK) holes.insert(at); else if (!lied) at = feed.next;
+        b.q[0].push_back({t + (late ? 0 : lag), a, fate}); b.q[1].push_back({t + (late ? lag : 0), f, OK});
+        t += length(f) + (below(50) ? 30 + below(60) : 700 + below(600));      // now and then a pause that is longer than cfg_ab_hold
+    }
+    b.finish();
+    report("liar", b, feed, due, kv("seed", seed) + " " + kv("free", free) + " " + kv("lies", lies) + " " + kv("wrong_a", b.d.cnt_ab_wrong_a) + " " + kv("wrong_b", b.d.cnt_ab_wrong_b));
+    return 0;
+}
+
 int broken_clock(unsigned beat, unsigned back) {                               // 60 packets of 5 messages; line A dies in the sixth one
     Bench b; Feed feed; std::set<u64> due; std::deque<Item> later; u64 t = 0;
     for (int i = 0; i < 60; i++) {
@@ -377,6 +415,7 @@ int main(int argc, char** argv) {
     if (what == "silence" && argc == 3) return silence(unsigned(n(2)));
     if (what == "random" && (argc == 4 || argc == 5)) return random_lines(n(2), unsigned(n(3)), n(4));
     if (what == "number" && argc == 5) return wrong_number(n(2), unsigned(n(3)), n(4));
+    if (what == "liar" && argc == 5) return liar(n(2), unsigned(n(3)), n(4));
     if (what == "clock" && argc == 4) return broken_clock(unsigned(n(2)), unsigned(n(3)));
     if (what == "endless" && argc == 3) return endless(unsigned(n(2)));
     if (what == "fast" && argc == 3) return fast(unsigned(n(2)));

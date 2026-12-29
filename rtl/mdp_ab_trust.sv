@@ -42,7 +42,7 @@ module mdp_ab_trust #(
         if (rst) begin
             known <= '0; good <= '0; tag <= '0; first <= '0;
         end else begin
-            if (trust) begin
+            if (trust && !known[h_tag]) begin                  // the line itself may have decided one cycle earlier: a packet has one verdict, not two
                 known[h_tag] <= 1'b1;
                 good[h_tag]  <= 1'b1;
             end

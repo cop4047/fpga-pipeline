@@ -22,8 +22,8 @@
 //     smaller, it is right (*_trust).  This line has a hole there, and is believed, so the word contradicts nobody.  A line that loses nothing never gets here
 // Then exp_q jumps to the smallest number at hand, and the messages in between are lost: ev_jump, and `lost` counts them.
 // A line can also say that messages are missing without bringing one: a heartbeat with a later number (*_say).  That is only believed if both lines are empty and say
-// the same, or if one line has said it twice, the other one has not sent an intact packet in between, and does not for cfg_hold cycles more: the first two may
-// have come before what the other line brings.  Then exp_q jumps there as well.
+// the same, or if one line has said it twice, the other one has not sent an intact packet in between, and neither line sends one for cfg_hold cycles more: the first
+// two may have come before what the other line brings, and a new number has to be said twice itself.  Then exp_q jumps there as well.
 // Without the wait "first copy wins" repairs next to nothing: the line that lost packet N shows N+1 before the other one shows N.
 //
 // The path from a line's head to the output has no register: with an idle book a message costs no cycle here.  A jump takes one cycle.
@@ -120,8 +120,7 @@ module mdp_ab_arb #(
             b_trust   <= 1'b0;
             held_q    <= 1'b0;
         end else begin
-            if (a_live) b_solo <= 1'b0;
-            if (b_live) a_solo <= 1'b0;
+            if (a_live || b_live) {a_solo, b_solo} <= '0;      // *_say comes two cycles behind the *_live of the same packet, so never are both 1
             if (a_say)  a_solo <= a_say_rep && !b_seen && !b_live;
             if (b_say)  b_solo <= b_say_rep && !a_seen && !a_live;
             a_seen <= a_live || (a_seen && !b_say);
@@ -176,6 +175,8 @@ module mdp_ab_arb #(
             if (take && (a_hit ? a_pend || a_dead : b_pend || b_dead))
                                                          $fatal(1, "mdp_ab_arb: a word in doubt is handed over");
             if ((a_pend && a_dead) || (b_pend && b_dead)) $fatal(1, "mdp_ab_arb: a word is both undecided and wrong");
+            if (a_solo && b_solo)                         $fatal(1, "mdp_ab_arb: each line counts alone");
+            if (jump_s && say_num_q <= exp_q)             $fatal(1, "mdp_ab_arb: a heartbeat takes the number back");
         end
     end
 `endif

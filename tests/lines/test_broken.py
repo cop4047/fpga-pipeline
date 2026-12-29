@@ -11,6 +11,7 @@ Fixed before the first run:
     has written down, rather than a fault of the logic
   * a clock that stops and stays away, a packet that does not end, a clock that is too fast: no harm expected.  Any harm is a finding
   * reset while line A's clock stands still: rtl/mdp_itch_top.sv says that all clocks have to run then.  What happens otherwise is reported as the weight of that sentence, not as a bug
+18 is fixed since 2026-12-29 (docs/FIXES.md, section 12): its marks are gone.  Numbers that are too low, a case that was found with the fix, were added then.
 What came out: 18 as suspected.  19 as suspected.  A reset with a dead clock replays an old packet: added to finding 12.  Nothing else.
 """
 import os
@@ -38,11 +39,17 @@ def test_line_b_alone():
     assert harm(run("one", "number", 0, 1000, 0)) == (0, 0, 0)
 
 
-@bug(18, "one wrong number on line A takes away what line B brought intact")
 @pytest.mark.parametrize("gap", [40, 1000])
-def test_bug_one_wrong_number_on_line_a(gap):
+def test_one_wrong_number_on_line_a(gap):
     bad = [r for r in many("two", [("number", k, gap, 0) for k in KS]) if any(harm(r))]
     assert not bad, f"{len(bad)} of {len(KS)} numbers do harm; the worst: {max(bad, key=lambda r: r['missing'] + r['wrong'])}"
+
+
+@pytest.mark.parametrize("gap", [40, 1000])
+def test_a_number_that_is_too_low(gap):
+    """Looks like a packet of which the first messages are old."""
+    for r in many("two", [("number", 2**64 - j, gap, 0) for j in (*range(1, 8), *range(25, 33), 100)]):                  # from 27 on the number is just below 2^64
+        assert harm(r) == (0, 0, 0), r
 
 
 @pytest.mark.parametrize("gap", [40, 1000])
@@ -51,14 +58,21 @@ def test_controls_of_the_wrong_number(gap):
         assert harm(r) == (0, 0, 0), r
 
 
-@bug(18, "the design buys an offer although both lines have said, intact, that it is gone")
 @pytest.mark.parametrize("k, pause", [(1, 40), (1, 1000), (60, 1000), (127, 1000)])
-def test_bug_buys_what_both_lines_say_is_gone(k, pause):
+def test_does_not_buy_what_both_lines_say_is_gone(k, pause):
     for ok in (0, 128):
         control(run("two", "misled", ok, pause)["orders"] == 0, "no order is due")
     r = run("two", "misled", k, pause)
     control(r["cnt_ovf"] == 0, r)
     assert r["orders"] == 0
+
+
+@pytest.mark.parametrize("seeds", [range(k, k + 10) for k in range(1, 41, 10)], ids=lambda s: f"{s[0]}..{s[-1]}")
+def test_a_line_that_loses_and_lies(seeds):
+    """Line A loses bursts of packets, some arrive damaged, and one packet in 25 has a wrong number.  Two holes of the first draft of the fix were only found by this traffic."""
+    for r in many("two", [("liar", s, 3000, 0) for s in seeds]):
+        control(r["lies"] > 40 and r["wrong_a"] > 20, r)
+        assert harm(r) == (0, 0, 0) and r["wrong_b"] == 0, r
 
 
 def test_line_a_dies():

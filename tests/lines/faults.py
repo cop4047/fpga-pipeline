@@ -1,5 +1,5 @@
 """Faults planted in the path of the two lines, one at a time: do the cases or the random traffic of lines.cpp notice them?   python3 faults.py   (after `make build`)
-The first group in the build that never doubts a number (FAR_W = 16), so that finding 16 does not hide anything.  The assertions of the RTL are compiled out: the comparison has to notice by itself."""
+The first group in the build with FAR_W = 16, the second one with 7; since finding 16 is fixed that only changes a counter.  The assertions of the RTL are compiled out: the comparison has to notice by itself."""
 import os
 import re
 import shutil
@@ -9,18 +9,19 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RTL = os.environ["RTL_DIR"]
-LOSSES = 16, [["outage", "10", "13", "1"], ["random", "1", "1500"], ["random", "2", "1500"], ["random", "3", "1500"]]
-BROKEN = 7, [["number", "128", "1000", "0"], ["number", "60", "1000", "1"], *(["clock", str(b), "0"] for b in (0, 1, 9, 20, 31)), ["endless", "40"], ["endless", "3000"],
+LOSSES = 16, [["outage", "10", "13", "1"], ["random", "1", "1500", "1"], ["random", "2", "1500", "1"], ["random", "3", "1500", "1"]]
+BROKEN = 7, [["number", "128", "1000", "0"], ["number", "60", "1000", "1"], *(["number", k, g, "0"] for k in ("1", "3", "60", str(2**64 - 1), str(2**64 - 3)) for g in ("40", "1000")), *(["liar", str(s), "3000", "0"] for s in (12, 20, 27)), *(["clock", str(b), "0"] for b in (0, 1, 9, 20, 31)), ["endless", "40"], ["endless", "3000"],
              *(["fast", str(p)] for p in range(2130, 6400, 40))]      # test_broken.py: line A is broken, line B perfect
 FAULTS = [
     ("none", "mdp_ab_arb.sv", "", ""),
     ("does not wait for the other line", "mdp_ab_arb.sv", "wire         done   = (wait_q >= cfg_hold);", "wire         done   = 1'b1;"),
-    ("a jump goes to the larger number", "mdp_ab_arb.sv", "(a_num < b_num));", "(a_num > b_num));"),
+    ("a jump goes to the larger number", "mdp_ab_arb.sv", "wire         to_a    = a_ahead && (!b_ahead || a_first);", "wire         to_a    = a_ahead && (!b_ahead || !a_first);"),
     ("line B's copy is thrown away while A is ahead", "mdp_ab_arb.sv", "assign b_rd    = b_old ||", "assign b_rd    = b_old || (a_ahead && b_hit) ||"),
-    ("a copy just behind is handed over again", "mdp_ab_arb.sv", "wire b_hit = b_valid && (b_num == exp_q);", "wire b_hit = b_valid && (b_num == exp_q || (b_num + 64'd1 == exp_q && !a_valid));"),
-    ("numbers compared with 8 bits", "mdp_ab_arb.sv", "wire a_old = a_valid && (a_num < exp_q);", "wire a_old = a_valid && (a_num[7:0] < exp_q[7:0]);"),
+    ("a copy just behind is handed over again", "mdp_ab_arb.sv", "wire b_hit = b_use && (b_num == exp_q);", "wire b_hit = b_use && (b_num == exp_q || (b_num + 64'd1 == exp_q && !a_valid));"),
+    ("numbers compared with 8 bits", "mdp_ab_arb.sv", "wire a_old = a_valid && (a_dead || (a_num < exp_q));", "wire a_old = a_valid && (a_dead || (a_num[7:0] < exp_q[7:0]));"),
     ("the verdict on line B is ignored", "mdp_itch_top.sv", ".m_tvalid(b_tvalid), .m_tlast(b_tlast), .m_tuser(b_tuser)", ".m_tvalid(b_tvalid), .m_tlast(b_tlast), .m_tuser()"),
     ("the number of a message is one too high behind a gap", "mdp_itch_frame.sv", "num_q <= gap_q ? seq_q : exp_q;", "num_q <= gap_q ? seq_q + 64'd1 : exp_q;"),
+    ("the verdict goes to the next packet", "mdp_ab_trust.sv", "last = tag - 1'b1,", "last = tag,"),
 ]
 N = len(FAULTS)
 FAULTS += [
@@ -29,7 +30,12 @@ FAULTS += [
     ("a packet with a hole from the crossing goes on as if nothing were missing", "mdp_rx_cdc.sv", "wire         lose  = s_tvalid &&", "wire         lose  = 1'b0 && s_tvalid &&"),
     ("messages are used before the MAC's verdict", "mdp_pkt_fifo.sv", "assign rd_valid = vis_q ||", "assign rd_valid = any_q ||"),
     ("line B's message is taken but not handed on while line A's queue is full", "mdp_ab_arb.sv", "assign o_valid = a_hit || b_hit;", "assign o_valid = a_hit || (b_hit && !a_press);"),
-    ("a number is doubted from 512 on, not from 128", "mdp_itch_frame.sv", "(ahead[63:FAR_W] != '0)", "(ahead[63:FAR_W+2] != '0)"),
+    ("a word in doubt is used at once", "mdp_ab_arb.sv", "wire a_use = a_valid && !a_pend && !a_dead;", "wire a_use = a_valid && !a_dead;"),
+    ("a wrong number is used all the same", "mdp_ab_trust.sv", "good[last]  <= w_yes;", "good[last]  <= 1'b1;"),
+    ("a number that is too low is not doubted", "mdp_itch_frame.sv", "wire         sure   = (ahead == '0) ||", "wire         sure   = (ahead == '0) || ahead[64] ||"),
+    ("a packet behind one that is too low confirms it", "mdp_itch_frame.sv", "past_q && !low_cand_q && !old_q", "past_q && !old_q"),
+    ("a number inside the packet in doubt is confirmed by any later one", "mdp_itch_frame.sv", "low_cand_q <= old_q || (cand_vld_q && !past_q);", "low_cand_q <= old_q;"),
+    ("a packet in front of the end of the one in doubt confirms it", "mdp_itch_frame.sv", "if (hasm_q && past_q &&", "if (hasm_q &&"),
 ]
 
 

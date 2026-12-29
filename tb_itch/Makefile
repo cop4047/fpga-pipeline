@@ -9,6 +9,7 @@
 #   make TOP=pfifo             mdp_pkt_fifo unit tests (words hidden until their packet is good)
 #   make TOP=txfifo            mdp_tx_fifo unit tests (a MAC that is not always ready, the kill switch)
 #   make TOP=arb               mdp_ab_arb alone, against a Python model in every cycle
+#   make TOP=trust             mdp_ab_trust alone: which packets of one line are in doubt, with 4 tags
 #   make TOP=rxcdc             mdp_rx_cdc alone: two clocks, frames that do not fit
 #   make TOP=ab [ASYNC=1]      the whole pipeline with two receive lines on clocks of their own (AB = 1)
 #   make TOP=ouchrx            mdp_ouch_rx alone: the exchange's answers (UFO packets with OUCH 4.2 messages)
@@ -37,6 +38,9 @@ COCOTB_TEST_MODULES = test_ab
 else ifeq ($(TOP),arb)
 COCOTB_TOPLEVEL     = mdp_ab_arb
 COCOTB_TEST_MODULES = test_arb
+else ifeq ($(TOP),trust)
+COCOTB_TOPLEVEL     = mdp_ab_trust
+COCOTB_TEST_MODULES = test_trust
 else ifeq ($(TOP),rxcdc)
 COCOTB_TOPLEVEL     = mdp_rx_cdc
 COCOTB_TEST_MODULES = test_rx_cdc
@@ -109,6 +113,9 @@ endif
 ifeq ($(TOP),arb)
 VERILOG_SOURCES = $(RTL_DIR)/mdp_ab_arb.sv
 endif
+ifeq ($(TOP),trust)
+VERILOG_SOURCES = $(RTL_DIR)/mdp_ab_trust.sv
+endif
 ifeq ($(TOP),rxcdc)
 VERILOG_SOURCES = $(RTL_DIR)/mdp_sync2.sv $(RTL_DIR)/mdp_async_fifo.sv $(RTL_DIR)/mdp_rx_cdc.sv
 endif
@@ -134,7 +141,10 @@ ifeq ($(TOP),track)
 COMPILE_ARGS += -Pmdp_order_track.SYM_W=2 -Pmdp_order_track.AW=3
 endif
 ifeq ($(TOP),arb)
-COMPILE_ARGS += -Pmdp_ab_arb.W=16
+COMPILE_ARGS += -Pmdp_ab_arb.W=16 -Pmdp_ab_arb.CMP=15
+endif
+ifeq ($(TOP),trust)
+COMPILE_ARGS += -Pmdp_ab_trust.TAG_W=2
 endif
 ifeq ($(TOP),book)
 COMPILE_ARGS += -Pmdp_itch_book.SYM_W=$(SYM_W) -Pmdp_itch_book.ORD_AW=$(ORD_AW)
