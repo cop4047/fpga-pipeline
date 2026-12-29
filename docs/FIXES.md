@@ -635,6 +635,10 @@ The better slack with two lines is no merit of the change: it lies within the sp
 
 ### Limits
 
+- **Two wrong numbers in a row on one line count as two witnesses if the second one is larger, and this is worse than before the change.** A perfect other line is then silenced until a reset, the damage of finding 8. The audit found it while these results were being written (finding 37 on branch `audit/wt2`,
+  commit 8134d21) [sim]: 1,829 of 4,096 pairs of one flipped bit each do it, 493 did before. It has not been run again here, but the framer says the same: any next number behind the one in doubt confirms it. The random traffic above (`liar`) never sends two wrong packets in a row, so no test here could see it.
+  Target 1 asks for one wrong packet and stays met. **Open, and the next thing to fix.** The same commit has four smaller holes (33 to 36).
+- The audit also says (finding 32) that one of the 5 faults counted above as changing nothing, the high bits of the latency sum, does change it if the MAC stands still for 17 ms.
 - **The last packet behind a loss waits.** Until the next packet or heartbeat of its line, or until the other line brings its messages. A feed that goes quiet sends a heartbeat about once a second, so an order can come that much later. Finding 16 is therefore fixed but for this case.
 - **A line that loses packets and also gives a wrong number can still do harm, even if line B is perfect**: if the number points into what line A has just lost, the next packet of line A fits behind it, and nothing on line A says that it was wrong. The 10 of 60 runs above come from this traffic; only a compare of the contents with line B could tell. Not built: line B's copy may come later, and waiting for it would cost every packet behind a loss.
 - A line that repeats a part of its earlier messages can contradict itself. Then intact packets are thrown away: 16 messages in the random pipeline tests, 0 with such packets left out.
