@@ -84,22 +84,22 @@ This block is generated from the raw Vivado reports, the simulation results and 
 | Vivado 2026.1, post-route, out-of-context, xc7k70tfbg676-2 | Run | WNS (ns) | Failing endpoints | LUT | FF | RAMB36 + 18 | DSP |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | One clock, 250 MHz, high-effort flow (*older RTL*) | 25 | **+0.070** | 0 of 41,532 | 15,229 (37.1 %) | 10,686 | 11 + 1 | 0 |
-| One clock, 156.25 MHz, default flow | 53 | +0.357 | 0 of 53,202 | 20,765 (50.6 %) | 13,566 | 45 + 1 | 0 |
-| The same, 200 MHz | 53 | +0.002 |  |  |  |  |  |
-| The same, 222 MHz | 53 | -0.506 (**missed**) |  |  |  |  |  |
-| The same, 250 MHz | 53 | -0.895 (**missed**) |  |  |  |  |  |
-| Two receive lines on clocks of their own, 156.25 MHz, default flow | 52 | +0.034 | 0 of 87,137 | 27,459 (67.0 %) | 16,375 | 45 + 1 | 0 |
-| Two clocks, 156.25 / 250 MHz, default flow | 54 | +0.112 / -1.026 (**missed**) | 2089 of 60,652 | 21,725 (53.0 %) | 13,724 | 45 + 1 | 0 |
+| One clock, 156.25 MHz, default flow | 56 | +0.497 | 0 of 53,202 | 20,772 (50.7 %) | 13,566 | 45 + 1 | 0 |
+| The same, 200 MHz | 56 | -0.075 (**missed**) |  |  |  |  |  |
+| The same, 222 MHz | 56 | -0.606 (**missed**) |  |  |  |  |  |
+| The same, 250 MHz | 56 | -0.836 (**missed**) |  |  |  |  |  |
+| Two receive lines on clocks of their own, 156.25 MHz, default flow | 55 | +0.098 | 0 of 95,963 | 30,182 (73.6 %) | 17,286 | 45 + 1 | 0 |
+| Two clocks, 156.25 / 250 MHz, default flow | 57 | +0.112 / -1.026 (**missed**) | 2089 of 60,652 | 21,725 (53.0 %) | 13,724 | 45 + 1 | 0 |
 | Two clocks, 156.25 / 250 MHz, run 26 and post-route passes (*older RTL*) | 29 | +0.027 / **+0.001** | 0 of 44,637 | 14,671 (35.8 %) | 10,462 | 11 + 1 | 0 |
 
-`report_cdc` on run 54: no Critical and no Warning left, 1,268 endpoints waived, each waiver tied to evidence in the netlist.
+`report_cdc` on run 57: no Critical and no Warning left, 1,268 endpoints waived, each waiver tied to evidence in the netlist.
 
 *Older RTL*: RTL of 2026-12-23, before the fixes in docs/FIXES.md; these builds have not been repeated since.
 
 | Verification | Result |
 | --- | --- |
-| Tests, all passed | pipeline, one clock 42; pipeline, two clocks 42; pipeline, 4 symbols and 4,096 orders 42; book 17; book, 4 symbols and 4,096 orders 17; framer 13; histogram 2; RTC 5; async FIFO 5; one-clock FIFO 1; hold FIFO 2; TX FIFO 3; line arbiter 4; crossing of a receive line 2; two receive lines, one core clock 10; two receive lines, two clocks 10; answers of the exchange 9; order tracker 6; position and exposure, one clock 14; position and exposure, two clocks 14; ITCH-lite 10; replay tools 23 |
-| Injected faults, 844 of 850 caught, 6 equivalent | book and risk gate 178/178; trading halts 28/28; forwarding and cached levels 186/186; OUCH transmitter and order queue 41/41; TX FIFO 30/30; framer 59/60 (1 equivalent); damaged frames and hold FIFO 44/45 (1 equivalent); two receive lines 35/36 (1 equivalent); answers of the exchange, position 101/102 (1 equivalent); table sizes 15/15; histogram 30/31 (1 equivalent); timestamps, clock, CDC 48/49 (1 equivalent); assertions in the RTL 49/49 |
+| Tests, all passed | pipeline, one clock 42; pipeline, two clocks 42; pipeline, 4 symbols and 4,096 orders 42; book 17; book, 4 symbols and 4,096 orders 17; framer 13; histogram 2; RTC 5; async FIFO 5; one-clock FIFO 1; hold FIFO 2; TX FIFO 3; line arbiter 7; packets in doubt 1; crossing of a receive line 2; two receive lines, one core clock 17; two receive lines, two clocks 17; answers of the exchange 9; order tracker 6; position and exposure, one clock 14; position and exposure, two clocks 14; ITCH-lite 10; replay tools 23 |
+| Injected faults, 877 of 882 caught, 5 equivalent | book and risk gate 178/178; trading halts 28/28; forwarding and cached levels 186/186; OUCH transmitter and order queue 41/41; TX FIFO 30/30; framer 59/60 (1 equivalent); damaged frames and hold FIFO 44/45 (1 equivalent); two receive lines 68/68; answers of the exchange, position 101/102 (1 equivalent); table sizes 15/15; histogram 30/31 (1 equivalent); timestamps, clock, CDC 48/49 (1 equivalent); assertions in the RTL 49/49 |
 | Replay, bit-exact in RTL and C++ | 92 of 92 sets (real Nasdaq windows and synthetic bursts) |
 | Replay on two lines that both lose packets: the results of the feed without losses | 5 of 5 sets with the lines at most 1 us apart; 0 of 2 real windows at 10 us (**missed**: the queues are too short for that) |
 | Verilator `-Wall` | clean, one and two clocks, one and two receive lines |
@@ -111,8 +111,8 @@ How to read it:
   microprice signal and all risk limits on. An order caused by a replace takes 1 cycle more.
 - **Alone in its packet is the best case.** Any other message waits for the end of the packet and for the messages in front of it. The bursts of full packets show the worst case, the real messages below the usual one.
 - **250 MHz has no reserve.** Placement noise is about ±0.5 ns. The +0.070 ns needs the RTL *and* the high-effort flow, and the +0.001 ns with two clocks is the best of several builds; the others miss.
-  Both numbers are of an older RTL. Today's RTL has only been built with the default flow: it meets 156.25 MHz with +0.357 ns. At 200, 222 and 250 MHz the slack is +0.002, -0.506 and -0.895 ns.
-  With two receive lines it is +0.034 ns at 156.25 MHz, with two clocks -1.026 ns for the book's clock at 250 MHz (**missed**).
+  Both numbers are of an older RTL. Today's RTL has only been built with the default flow: it meets 156.25 MHz with +0.497 ns. At 200, 222 and 250 MHz the slack is -0.075, -0.606 and -0.836 ns.
+  With two receive lines it is +0.098 ns at 156.25 MHz, with two clocks -1.026 ns for the book's clock at 250 MHz (**missed**).
 - **250 MHz does not make the 25.6 ns shorter.** A 64-bit 10G interface runs at 156.25 MHz. A separate, faster book clock makes the design *slower*, because of the two crossings.
 - **0 lost orders holds for bursts of up to 213** (212 with two clocks), not without end. And not lost is not fast: the last order of that burst is microseconds old.
 - There is a build script for the Alveo U50 at 322 MHz, but the part is not installed here: **no U50 result**.
@@ -140,7 +140,7 @@ Method, p99.9 and the synthetic bursts: [docs/OVERNIGHT_SUMMARY.md](docs/OVERNIG
 3. **No session.** OUCH goes out as a bare UDP payload: no SoupBinTCP or UFO around it, no login. Answers are read from UFO packets, but a lost one has to be asked for by the host. Positions start at 0 with every reset, and a broken trade is only flagged.
 4. **The MAC must report damaged frames** on `s_tuser` together with the last beat, and `s_tuser` must be connected.
 5. **Overflow is counted, not prevented.** The MAC may hold the design back with `m_tready`, but the feed cannot be stopped: with 133 orders waiting the next one is lost. And queued orders have no age limit.
-6. **Sequence gaps** are repaired only with two receive lines (`AB=1`), and only if the other line brings the message in time; otherwise they are counted. A lost message about a trading halt is not noticed. A wrong sequence number less than 128 ahead is still believed until the feed has caught up ([FIXES.md](docs/FIXES.md), 5).
+6. **Sequence gaps** are repaired only with two receive lines (`AB=1`), and only if the other line brings the message in time; otherwise they are counted. A lost message about a trading halt is not noticed. With one line, a wrong sequence number less than 128 ahead is still believed until the feed has caught up ([FIXES.md](docs/FIXES.md), 5); with two it needs a second witness, and the last packet behind a loss waits for the next heartbeat ([FIXES.md](docs/FIXES.md), 12).
 7. **Verification is against models written for this project**, plus replay. A shared misreading of the specification would pass. Three did, and they were only found with real messages and by an audit ([FIXES.md](docs/FIXES.md), 2 to 4).
 8. **Out-of-context timing**: no pins, no MAC, no clock skew estimate. With two clocks, configuration and counters cross without synchronisers and must be constrained by whoever connects them.
 
@@ -153,7 +153,7 @@ make itch-pipe                                # whole pipeline, one clock
 make ptp-sim                                  # clock and FIFO unit tests, then the pipeline with one and with two clocks
 make itch-sim itch-book itch-hist itch-txfifo # framer, book (one message per cycle), histogram, TX FIFO
 make itch-pipe SYM_W=2 ORD_AW=10              # another size: 4 symbols, 4,096 orders
-make itch-ab                                  # two receive lines: arbiter and crossing alone, then the pipeline
+make itch-ab                                  # two receive lines: arbiter, packets in doubt and crossing alone, then the pipeline
 make itch-exec                                # answers of the exchange: parser and tracker alone, then position and exposure in the pipeline
 make itch-lint                                # Verilator -Wall, both clock configurations, one and two lines
 make replay-gen replay-run                    # synthetic burst through RTL and C++: bit-exact check and percentiles
@@ -182,7 +182,7 @@ Then `syn\run_sweep_par.bat 34-short-name` for the other clock targets. All vari
 
 ```
 rtl/        mdp_itch_top, mdp_itch_frame, mdp_itch_unit, mdp_pkt_fifo (hold FIFO), mdp_itch_book, mdp_ouch_tx, mdp_tx_fifo, mdp_fifo
-            two receive lines: mdp_rx_cdc, mdp_ab_arb;  answers of the exchange: mdp_ouch_rx, mdp_order_track
+            two receive lines: mdp_rx_cdc, mdp_ab_trust, mdp_ab_arb;  answers of the exchange: mdp_ouch_rx, mdp_order_track
             timestamps and clock crossing: mdp_ptp_rtc, mdp_lat_stats, mdp_lat_hist, mdp_async_fifo, mdp_sync2, mdp_rst_sync
             ITCH-lite (first version): mdp_top, mdp_hdr_parse, mdp_msg_asm, mdp_book, mdp_order_tx
 model/      itch50.py (golden model), ouch_rx.py (answers of the exchange, position), itch_replay.py (file readers, packetiser, unlimited reference book), mdp_model.py (ITCH-lite)

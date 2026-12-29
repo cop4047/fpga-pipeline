@@ -1,0 +1,60 @@
+Copyright 1986-2022 Xilinx, Inc. All Rights Reserved. Copyright 2022-2026 Advanced Micro Devices, Inc. All Rights Reserved.
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+| Tool Version : Vivado v.2026.1 (win64) Build 6511674 Tue Jun 16 11:02:23 MDT 2026
+| Date         : Tue Dec 29 03:54:16 2026
+| Host         : A-Laptop running 64-bit major release  (build 9200)
+| Command      : report_utilization -hierarchical -file C:/Users/alros/Documents/Projects/FPGA-Project/fpga-pipeline/syn/runs/55-second-witness-two-lines/utilization.rpt
+| Design       : mdp_itch_top
+| Device       : xc7k70tfbg676-2
+| Speed File   : -2
+| Design State : Routed
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+Utilization Design Information
+
+Table of Contents
+-----------------
+1. Utilization by Hierarchy
+
+1. Utilization by Hierarchy
+---------------------------
+
++----------------------+------------------------------+------------+------------+---------+------+-------+--------+--------+------------+
+|       Instance       |            Module            | Total LUTs | Logic LUTs | LUTRAMs | SRLs |  FFs  | RAMB36 | RAMB18 | DSP Blocks |
++----------------------+------------------------------+------------+------------+---------+------+-------+--------+--------+------------+
+| mdp_itch_top         |                        (top) |      30182 |      22389 |    7770 |   23 | 17286 |     45 |      1 |          0 |
+|   (mdp_itch_top)     |                        (top) |        103 |        103 |       0 |    0 |  1471 |      0 |      0 |          0 |
+|   g_ab.u_arb         |                   mdp_ab_arb |        275 |        275 |       0 |    0 |   282 |      0 |      0 |          0 |
+|   g_ab.u_frame_b     |               mdp_itch_frame |       1887 |       1887 |       0 |    0 |  1292 |      0 |      0 |          0 |
+|     (g_ab.u_frame_b) |               mdp_itch_frame |        761 |        761 |       0 |    0 |   544 |      0 |      0 |          0 |
+|     u0               |             mdp_itch_unit_11 |        188 |        188 |       0 |    0 |   370 |      0 |      0 |          0 |
+|     u1               |             mdp_itch_unit_12 |        941 |        941 |       0 |    0 |   378 |      0 |      0 |          0 |
+|   g_ab.u_hold_b      |                 mdp_pkt_fifo |       3561 |       1361 |    2200 |    0 |   971 |      0 |      0 |          0 |
+|   g_ab.u_rx_a        |                   mdp_rx_cdc |        413 |        363 |      50 |    0 |   118 |      0 |      0 |          0 |
+|     u_fifo           |             mdp_async_fifo_8 |        413 |        363 |      50 |    0 |   114 |      0 |      0 |          0 |
+|       (u_fifo)       |             mdp_async_fifo_8 |        406 |        356 |      50 |    0 |    94 |      0 |      0 |          0 |
+|   g_ab.u_rx_b        |                 mdp_rx_cdc_1 |        420 |        370 |      50 |    0 |   118 |      0 |      0 |          0 |
+|     u_fifo           |               mdp_async_fifo |        420 |        370 |      50 |    0 |   114 |      0 |      0 |          0 |
+|       (u_fifo)       |               mdp_async_fifo |        413 |        363 |      50 |    0 |    94 |      0 |      0 |          0 |
+|   g_oq.u_ord_fifo    |                     mdp_fifo |        579 |        259 |     320 |    0 |   145 |      0 |      0 |          0 |
+|   g_rst.u_rn         |               mdp_rst_sync_3 |         90 |         90 |       0 |    0 |     2 |      0 |      0 |          0 |
+|   u_book             |                mdp_itch_book |      13938 |      11205 |    2710 |   23 |  8087 |     44 |      0 |          0 |
+|   u_frame            |             mdp_itch_frame_4 |       1379 |       1379 |       0 |    0 |  1286 |      0 |      0 |          0 |
+|     (u_frame)        |             mdp_itch_frame_4 |        798 |        798 |       0 |    0 |   544 |      0 |      0 |          0 |
+|     u0               |                mdp_itch_unit |        176 |        176 |       0 |    0 |   370 |      0 |      0 |          0 |
+|     u1               |              mdp_itch_unit_6 |        408 |        408 |       0 |    0 |   372 |      0 |      0 |          0 |
+|   u_hist             |                 mdp_lat_hist |        178 |        178 |       0 |    0 |   203 |      0 |      1 |          0 |
+|   u_hold             |               mdp_pkt_fifo_5 |       4600 |       2400 |    2200 |    0 |   976 |      0 |      0 |          0 |
+|   u_lat              |                mdp_lat_stats |        101 |        101 |       0 |    0 |   257 |      0 |      0 |          0 |
+|   u_ox               |                  mdp_ouch_rx |       1074 |        982 |      92 |    0 |   718 |      0 |      0 |          0 |
+|     (u_ox)           |                  mdp_ouch_rx |        621 |        621 |       0 |    0 |   544 |      0 |      0 |          0 |
+|     u_hold           | mdp_pkt_fifo__parameterized0 |        454 |        362 |      92 |    0 |   174 |      0 |      0 |          0 |
+|   u_rtc              |                  mdp_ptp_rtc |        104 |        104 |       0 |    0 |   104 |      0 |      0 |          0 |
+|   u_track            |              mdp_order_track |        800 |        800 |       0 |    0 |   790 |      1 |      0 |          0 |
+|   u_tx               |                  mdp_ouch_tx |        381 |        381 |       0 |    0 |   282 |      0 |      0 |          0 |
+|   u_txq              |                  mdp_tx_fifo |        305 |        157 |     148 |    0 |   134 |      0 |      0 |          0 |
+|     u_fifo           |     mdp_fifo__parameterized0 |        303 |        155 |     148 |    0 |   132 |      0 |      0 |          0 |
++----------------------+------------------------------+------------+------------+---------+------+-------+--------+--------+------------+
+* Note: The sum of lower-level cells may be larger than their parent cells total, due to cross-hierarchy LUT combining
+
+

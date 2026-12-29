@@ -370,8 +370,8 @@ A message takes 3 to 4 cycles more, for the crossing of its line.
 
 ### Limits
 
-- **An intact copy can go unused (audit finding 16, open).** Each framer doubts a packet that is 128 or more messages ahead by itself. After such an outage on one line its first packet is thrown away, even if the other line has lost just that one.
-- **Heartbeats report no loss (audit finding 17, open).** What both lines lose is counted with the next message, not with the next heartbeat.
+- **An intact copy can go unused (audit finding 16, fixed since: section 12).** Each framer doubts a packet that is 128 or more messages ahead by itself. After such an outage on one line its first packet is thrown away, even if the other line has lost just that one.
+- **Heartbeats report no loss (audit finding 17, fixed since: section 12).** What both lines lose is counted with the next message, not with the next heartbeat.
 - What both lines lose is still not asked for again, so finding 11 stays open for that and for `AB` = 0.
 
 ## 9. Answers of the exchange: a position, and an exposure that goes down again (limit 3 of the README, audit findings 22 to 25, 2026-12-28)
@@ -571,3 +571,72 @@ the wrong numbers. In 8 of 8 cases (j = 1 to 4, pauses of 40 and 1,000 cycles) 1
 5. With `AB` = 0 every rule and every latency stays as it is.
 6. Two lines still meet 156.25 MHz in the default Vivado flow, without a block RAM more.
 7. Every planted fault is caught or shown to change nothing.
+
+### The change
+
+A packet that starts exactly where its line has got to is used at once, as before. Any other one that brings something new is **in doubt**. It is stored in the hold FIFO like the rest, each of its words with a tag, and somebody else has to confirm its number:
+the next packet of its own line, or the other line. `rtl/mdp_ab_trust.sv` (new) keeps what is known about each tag, `rtl/mdp_ab_arb.sv` neither uses an undecided word nor takes it as a sign that the line is ahead. The rules in full: [ITCH50.md](ITCH50.md#two-receive-lines).
+
+| | Tags beside the queue (built) | A second buffer in front of the queue | The arbiter alone decides, by comparing the lines |
+|---|---|---|---|
+| Packet that continues its line | no cycle more | no cycle more, or one for the choice between the two buffers | no cycle more |
+| Packet behind a loss | waits for the next packet of its line or for the other line | the same | waits for the other line; with one line dead it needs a time limit, and that is a guess |
+| Several in doubt in a row | seven per line, 3 bits per word | one buffer each | no limit |
+| Area | about 2,700 LUTs, 900 flip-flops [post-route] | a packet of up to 1,500 bytes each: block RAM [estimate] | the least [estimate] |
+
+### Results against the targets
+
+| Target | Result |
+|---|---|
+| 1. One wrong number on line A, line B perfect | **met** [sim]: 310 wrong numbers in `tests/lines` (1 to 127, 128 and more, too low by 1 to 7, 25 to 32 and 100, and heartbeats; pauses of 40 and 1,000 cycles): none does harm. `test_one_wrong_number` asks for the same with one and two core clocks. The target is about a line that is wrong once and loses nothing; for one that also loses packets see the limits |
+| 2. Nothing intact missing behind an outage, in the audit's 40 random runs | **missed: 3 of 597,834 messages, in one of the 40 runs**, where 1,340 were missing before. The packet is the last one that is sent: nothing comes behind it that could confirm it. With the heartbeat that a feed sends after a second of silence 40 of 40 are clean, and so are 120 of 120 runs with new seeds. That heartbeat is an addition to the audit's traffic, so it does not count for the target; the original runs stay in the bench as a strict xfail |
+| 3. A loss on both lines is counted after one heartbeat per line, or two with one line dead | **met** [sim]: `test_heartbeat_reports_a_loss`, `tests/lines` |
+| 4. A packet that continues its line costs no cycle more | **met** [sim]: 4 cycles = 25.6 ns, and every latency that the pipeline tests record is the same |
+| 5. `AB` = 0 as before | **met** [formal]: framer of 34f03d9 and today's with `WITNESS` = 0 are equivalent, 2,310 of 2,310 points; with a planted difference the same check fails |
+| 6. Two lines meet 156.25 MHz in the default flow, no block RAM more | **met** [post-route, `syn/runs/55-second-witness-two-lines`]: +0.098 ns, 0 of 95,963 endpoints failing; 45 RAMB36 + 1 RAMB18 |
+| 7. Every planted fault caught or shown to change nothing | **met** [sim, formal]: 882 faults in all suites, 877 caught, 5 change nothing; 68 of them are about two lines. The proofs find 70 of 70. At first five of the new faults survived, see below |
+
+### Found on the way
+
+| Hole | How it was found | Now |
+|---|---|---|
+| A number that is too low, inside the packet in doubt, was confirmed by any later packet | new random traffic in which line A loses packets **and** gives wrong numbers (`tests/lines`, mode `liar`) | such a packet is confirmed only by one that fits exactly |
+| A number just below 2^64 wraps around when the messages of the packet are added, and looked like an old one | `agy`, reading the framer | numbers of 2^63 and more are never used and decide nothing |
+| The arbiter's verdict could come one cycle after the line's own and turn it round | own review, then a test (`test_trust.py`) | a packet has one verdict |
+| A new number in a heartbeat took over the waiting time of an older one | own review, then the arbiter's model | it has to be said twice itself |
+| `cnt_ab_miss` counted a hole twice when a packet in doubt was repeated | the pipeline test's receiver model | counted once |
+
+**Holes in the tests, not in the design.** Planted faults showed what no test had asked: a line that dies *after* it was heard, both lines behind the same loss with nothing behind it, a stray packet on the only live line, tags of packets that found no room in the queue, and the same text under two numbers, which is
+just what a wrong number looks like. Each has a test now (`test_ab.py`, `test_trust.py`, `test_arb.py`), and the design was right in all of them. Two more faults had only been caught by the luck of one random sequence; they have cases of their own now. One pattern had come to hit a second place in the framer, and two hit none any more.
+
+### Attempts to break it
+
+| Doubt | Test | Outcome |
+|---|---|---|
+| Line A loses packets and gives wrong numbers, line B is perfect | `lines liar`, wrong numbers that line A itself contradicts: 120 random runs, 10,246 wrong numbers [sim] | 0 of 1,890,080 messages missing or wrong |
+| The same without a restriction: the wrong number may also point into what line A has just lost, where line A alone looks consistent | 60 runs [sim] | **50 clean.** 21 of 947,770 messages missing, 10 wrong, although line B was perfect. See the limits |
+| The arbiter loses, doubles or reorders a message, or trusts a word without a reason | proof for any length of time (`make -C formal check`) | holds; all 12 situations are reached |
+| Something else broke | the 21 cocotb suites, ITCH-lite, replay tools, lint; replays | all pass, every latency as before; 92 of 92 bit-exact in RTL and C++ |
+| Lines that lose 1 % each | replays with two lines, 1 us apart | 5 of 5 give every result of the feed without losses; the control without a wait fails. 0 of 2 at 10 us (**still missed**, section 8), with the same 152 and 38 messages lost as before |
+| The rest of the audit's benches | `answers`, `cut`, `epoch`, `hold`, `l2`, `mold`, `question`, `random`, `receiver`, `reset`, `restart`, `send`, `settings`, `shared`, `track`, and the planted faults of six of them and of `lines`. Not repeated: `trigger`, because the book has not changed, and the research benches `gaps`, `moonshot` and `stall` | no new failure but one: with two lines, `tests/restart` ended two of its 24 random runs with a last packet that nothing confirmed, the first limit below. Its random traffic now ends with a heartbeat on each line and passes; the traffic as it was stays as a strict xfail |
+
+`agy` was asked about three more things: whether a tag can be given out again while words with it are in the queue (no case found), whether a line can stay ahead for ever (none), and whether a head can stay in doubt for ever (yes, see the first limit).
+
+### What it costs
+
+| Build, default flow [post-route] | Run | Slack, ns | Before (section 11) | LUTs | Flip-flops |
+|---|---|---|---|---|---|
+| Two receive lines, 156.25 MHz | 55 | +0.098 | +0.034 | 30,182, before 27,459 | 17,286, before 16,375 |
+| One clock, 156.25 MHz | 56 | +0.497 | +0.357 | 20,772, before 20,765 | 13,566, as before |
+| The same netlist at 200 / 222 / 250 MHz | 56 | -0.075 (**missed**) / -0.606 (**missed**) / -0.836 (**missed**) | +0.002 / -0.506 (**missed**) / -0.895 (**missed**) | | |
+| Two clocks, 156.25 / 250 MHz | 57 | +0.112 / -1.026 (**missed**) | +0.112 / -1.026 (**missed**) | 21,725, before 21,725 | 13,724, before 13,724 |
+
+The better slack with two lines is no merit of the change: it lies within the spread of placements, and the limit is the same reset net as before (one flop, no logic, 96.5 % wire). With one line the RTL is equivalent, so the differences there show how much a placement decides: **200 MHz, met by 0.002 ns before, is now missed by 0.075 ns.**
+
+### Limits
+
+- **The last packet behind a loss waits.** Until the next packet or heartbeat of its line, or until the other line brings its messages. A feed that goes quiet sends a heartbeat about once a second, so an order can come that much later. Finding 16 is therefore fixed but for this case.
+- **A line that loses packets and also gives a wrong number can still do harm, even if line B is perfect**: if the number points into what line A has just lost, the next packet of line A fits behind it, and nothing on line A says that it was wrong. The 10 of 60 runs above come from this traffic; only a compare of the contents with line B could tell. Not built: line B's copy may come later, and waiting for it would cost every packet behind a loss.
+- A line that repeats a part of its earlier messages can contradict itself. Then intact packets are thrown away: 16 messages in the random pipeline tests, 0 with such packets left out.
+- At most seven packets per line can be in doubt; the next one is not used, and counts in `cnt_ab_wrong_a/b`.
+- With one line (`AB` = 0) a wrong number less than 128 ahead is still believed (section 5). Findings 12 and 19 stay open.

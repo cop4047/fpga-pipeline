@@ -24,15 +24,25 @@ message block = length[2] + message[length]     (blocks are packed back-to-back)
 - Gap handling: the design tracks the expected sequence number, which is 1 after a reset. On a gap it
   raises a counter and flag (one line cannot recover; a real system requests a
   retransmission out of band, or listens to the second line, see [Two receive lines](#two-receive-lines)). Duplicates (seq below expected) are skipped.
-- A packet that starts 128 or more messages ahead (`FAR_W` = 7) is not used and counts in `cnt_far`, until the next packet agrees with it: it starts at the
+- With one line, a packet that starts 128 or more messages ahead (`FAR_W` = 7) is not used and counts in `cnt_far`, until the next packet agrees with it: it starts at the
   number behind the first one's last message, or fewer than 128 further, and has a message. So one wrong number costs nothing, and a real loss that long costs one more packet.
-  Why, and what it does not catch: [FIXES.md](FIXES.md), 5.
+  Why, and what it does not catch: [FIXES.md](FIXES.md), 5. With two lines the rule is another one, see below.
 - Damaged frames: the MAC reports a wrong checksum or a line error on `s_tuser`, together with
   the last beat. Such a frame counts as never received; see [Damaged frames](#damaged-frames).
 
 ### Two receive lines
 
-`AB` = 1. Line A comes in on `s_*` with `clk_a`, line B on `sb_*` with `clk_b`; both carry the same messages under the same numbers. Each has a crossing to `clk`, a framer and a hold FIFO of its own, so each line keeps the rules above by itself.
+`AB` = 1. Line A comes in on `s_*` with `clk_a`, line B on `sb_*` with `clk_b`; both carry the same messages under the same numbers. Each has a crossing to `clk`, a framer and a hold FIFO of its own, and what is above holds for each line by itself, apart from the
+rule for packets that are ahead. In its place:
+
+- A packet that starts exactly where its line has got to is used at once. Any other one that brings something new is **in doubt**: its number may be wrong, and one wrong number must not cost what the other line brings.
+  It waits in the hold FIFO, up to seven packets per line, until somebody decides:
+  - the next packet of its line: right if that one starts at the end of the packet in doubt, or behind it, else wrong. If the packet in doubt repeats a part of what the line has shown, only an exact fit counts;
+  - the other line, if it is in doubt about the same message with the same content, or if it is ahead for certain and has waited `cfg_ab_hold` cycles.
+- A wrong packet is thrown away and counts in `cnt_ab_wrong_a/b`. So does one that finds no place among the seven, or has a number of 2^63 or more. `cnt_far` only counts how many started 128 or more ahead.
+- A heartbeat that shows a loss is believed if both lines say the same, or if one line says it twice while the other one is not heard, and `cfg_ab_hold` cycles pass after that.
+- So the last packet behind a loss is used when something comes behind it: at the latest the next heartbeat, unless the other line brings its messages first.
+
 Behind that, `mdp_ab_arb` knows the number of the message that is due, 1 after a reset, and looks at the head of both hold FIFOs:
 
 | Line A shows | Line B shows | What happens |
@@ -40,6 +50,7 @@ Behind that, `mdp_ab_arb` knows the number of the message that is due, 1 after a
 | the message that is due | anything | A's copy goes to the book |
 | an older one, or nothing | the message that is due | B's copy goes to the book |
 | an older one | | it is thrown away, one per cycle and line, also while the book does not take anything |
+| one in doubt, not older | anything but the message that is due | A neither gives nor says that it is ahead, see above |
 | a later one | nothing | A has lost the message that is due. Wait for B, at most `cfg_ab_hold` cycles since the last message, and less if A's queue fills up |
 | a later one | a later one | nobody will bring it: go on with the smaller number, and add the distance to `cnt_ab_lost` |
 
@@ -49,7 +60,7 @@ Behind that, `mdp_ab_arb` knows the number of the message that is due, 1 after a
 - `cfg_ab_hold` has to be longer than the lines lie apart. 0 gives up at once. And no more than 144 messages can wait (2^(`MSGQ_AW` + 1) - 112): enough for 1 us at the open, not for 10 us.
 - The latency counters start behind the crossing: 3 to 4 cycles are not in them.
 
-Why it is built like this and what it does not do: [FIXES.md](FIXES.md), 8.
+Why it is built like this and what it does not do: [FIXES.md](FIXES.md), 8 and 12.
 
 ## Messages handled by the book
 
