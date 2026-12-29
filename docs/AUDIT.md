@@ -42,6 +42,11 @@ fixed, so that the marker gets removed.
 | 35 | Two receive lines, b1c2464: only 7 packets in doubt can wait on a line, the next one is not used | in the test a line that loses every second packet, with line B 220 cycles (1.4 us) or more behind, although `cfg_ab_hold` is 600. The RTL before the change used them. Counted in `cnt_ab_wrong`, `cnt_ovf` stays 0 | `make -C tests/witness check` (xfail) |
 | 36 | Two receive lines, b1c2464: a line whose every packet has a wrong number of its own makes the other one wait longer than `cfg_ab_hold` | 6,807 cycles (44 us) instead of 193 behind one lost message, with `cfg_ab_hold` = 600. Nothing is lost, but the book stands still | `make -C tests/witness check` (xfail) |
 | 37 | *Fixed on 2026-12-29, see [FIXES.md](FIXES.md), 13; two that fit each other to within 128 still do it.* Two receive lines, b1c2464: two wrong numbers in a row that have nothing to do with each other counted as two witnesses if the second one was larger | a perfect line B is silenced until a reset, the damage of finding 8. Worse than before the change: of all pairs of one flipped bit each, 1,829 of 4,096 did it, before 493 | `make -C tests/witness check` now guards it |
+| 38 | Two receive lines, b1c2464: if both have lost the same packet, two copies of the next one do not vouch for each other when its first message is shorter than 36 bytes: the bytes behind its end are compared too | a Delete, Cancel or Execute, and everything behind it, waits for the next packet or heartbeat instead of 8 cycles, and an order due then leaves as late: 20,026 cycles instead of 26 in the test. Needs lines that have lost different packets before, or a MAC that leaves something behind `tlast`. Nothing is lost, and no counter shows it | `make -C tests/twins check` (xfail) |
+| 39 | **Two receive lines, b1c2464: a packet that overtakes another one on its line is taken for one with a wrong number and thrown away, although it arrived intact and before everything behind it** | the message is lost if the other line does not bring it in time, and that can happen without a single lost packet. The RTL before the change used it. In random traffic with one packet in 20 late and no loss, 1,999 messages are missing, before 1,095. A perfect other line covers it | `make -C tests/overtake check` (xfail) |
+| 40 | Two receive lines, 0146eb7 (the fix of finding 37): one wrong number that is too low throws away every packet that was put off, up to 7 of them | messages that arrived intact are missing, if the other line does not bring them. Before the fix the same histories lose nothing. Needs an outage of 128 messages or more behind a packet that is in doubt, and then the wrong number | `make -C tests/putoff check` (xfail) |
+| 41 | **Two receive lines, 0146eb7: a packet that was put off holds up the one behind it, although both lines have brought that one** | an order waits for the next packet, in a quiet market for a heartbeat: 20,027 cycles (128 us) in the test, before the fix 70. Needs no wrong number: a long outage on both lines, and one packet in the middle of it on one of them. Nothing is lost, and no counter shows it | `make -C tests/putoff check` (xfail) |
+| 42 | Two receive lines, 0146eb7: a second copy of a packet that was put off, behind the next packet, throws both away | messages that arrived intact are missing, if the other line is dead. Before the fix none. Needs a line that repeats packets, like finding 34 | `make -C tests/putoff check` (xfail) |
 
 **1. Target part.** All post-route results are for `xc7k70tfbg676-2`. In the FBG676 package a -2 Kintex-7 transceiver reaches 6.6 Gb/s; 10GBASE-R needs 10.3125 (AMD DS182 v2.16, table 56, read in a
 [mirror copy](https://yibeiic-shop.oss-cn-hangzhou.aliyuncs.com/media/store/1/file/20250403/1743664873861207.pdf)). The same table allows 10.3125 Gb/s in the FBG484 package, in which the data sheet also
@@ -476,19 +481,127 @@ larger, and the arbiter goes to the first one when line B has been silent for `c
   with losses only are right. The price: with line B dead, a packet between two losses, the second one of 128 messages or more, is not used, as before the change. The author's tests, the proofs and the timing were not tried with it.
 - This one was found by accident, by the first history that was played for finding 36, so it has no criterion from before the run. The promises and suspicions for 33 to 36 were written down before (10fc14b), and none was changed; 33 was too narrow and got its second half. A second opinion from `agy` was not to be had (quota).
 
+**38. The bytes behind the end.** If both lines have lost the same packet, the next one is in doubt on both, and each copy vouches for the other: "the other line, if it is in doubt about the same message with the same content" (`ITCH50.md` of b1c2464). `mdp_ab_arb` compares all 36 bytes that a word has
+room for (`CMP = MW - TS_W`). But `mdp_itch_unit` never clears its register, and only the bytes of the message itself mean anything, as the head of `mdp_itch_frame.sv` says. Behind them stands what an earlier, longer message of that line has left, or what the MAC drove on the lanes behind `tlast`. If the lines have
+lost different packets before, that differs, and the same message does not count as the same. It then waits for the next packet of its line, in a quiet market for the next heartbeat. `make -C tests/twins check` [simulation, the whole design with a small book, one core clock]:
+
+| Line A loses packets 2 and 3, line B packet 3; packet 4 is a Delete and an offer that the trigger buys, the next packet comes 20,000 cycles later | First beat of the order, cycles behind the start of packet 4 |
+|---|---|
+| b1c2464 | **20,026** (128 us) |
+| b1c2464, an Add of 36 bytes in place of the Delete | 30 |
+| 93a0798, before the change | 26 |
+
+- Only the first message of a packet counts, since the verdict is about the whole packet. Every history of 5 packets of one message, each an Add or one short type, each lost or not on each line, at three distances of the lines (98,304 per type). "Late" is 20 cycles or more behind the second copy, or behind the message in front
+  if that was used later; the others take at most 8:
+
+| First message | Late of 12,288, zeros behind `tlast` | Late, other random bytes there on each line |
+|---|---|---|
+| Add, 36 bytes | 0 | 0 |
+| Delete (19), Cancel (23), Execute (31) | 3,564 of each | 12,288, 12,255, 12,261 |
+| Replace (35) | 0 | 12,246 |
+
+- The right-hand column matters if a MAC leaves something on the lanes that `tkeep` switches off, the checksum for example, which differs between the lines because their addresses do. AXI-Stream allows it, and no document here forbids it. Then lines that have lost exactly the same are hit too. What a real MAC does was not looked up.
+- 3,600 random histories with packets of 1 to 6 messages of six types and zeros behind `tlast`: 580 of 1,959 pairs of copies that begin with a Delete, Cancel or Execute are late. 15,000 more with other seeds: 2,443 of 8,407.
+- In the eight real windows 57 % of the packets begin with a message of less than 36 bytes [Nasdaq's messages, packets rebuilt by the replay script]. How often both lines lose the same packet is not known; that a burst hits both, but not equally long, is the case to think of.
+- Nothing is lost, repeated or altered in any of these histories, and no counter shows the wait. The RTL before the change had no doubt, so it is never late. The author's `test_two_lines_vouch_for_each_other` and `tests/witness` missed it because every packet there begins with an Add.
+- Idea, tried on a copy: compare the length and the first 19 bytes, up to the order reference, `[CMP-1 -: 168]` in place of `[CMP-1:0]` in both lines. A narrower compare and no flop more; no Vivado run. Then no message is late, in all the histories above, and `tests/witness` gives the same verdicts as before, as do the 17 tests of the author's `tb_itch/test_ab.py`.
+  Two copies with the same number, length, type, time and reference but other shares or prices would pass as the same. The only messages shorter than 19 bytes, S and W (12), can still be late; they change no book. The proofs, the author's `test_arb.py` and the timing were not tried with it.
+- The suspicion and the limit of 20 cycles were written down before the first run (dc9b82b). Two things changed afterwards, and `test_twins.py` says so: the 20 cycles now start behind the message in front, which may be waiting its documented `cfg_ab_hold`, and the first bench had Adds that were all alike, which hid most cases.
+  For a Replace the suspicion was half wrong. A second opinion from `agy` was not to be had (quota).
+
+**39. Overtaken, not wrong.** If packet 3 arrives before packet 2, it is in doubt. Then packet 2 starts exactly where the line has got to, and the framer takes that for a contradiction: `w_no <= hasm_q && !at_q` in the first branch of `if (fin_ok_q && WITNESS != 0)` in `mdp_itch_frame.sv`. Packet 3 is thrown away, although no number
+is wrong. [ITCH50.md](ITCH50.md) has the rule ("the next packet of its line: right if that one starts at the end of the packet in doubt, or behind it, else wrong"), but neither it nor the limits in FIXES.md, 12, say that it costs messages which arrived. `make -C tests/overtake check` [simulation, the whole design with a
+small book, one core clock, `cfg_ab_hold` longer than every delay, two heartbeats per line at the end]:
+
+| Arrives on line A | Arrives on line B | The book gets, b1c2464 | 93a0798, before the change |
+|---|---|---|---|
+| 1, 3, 2, 4 | 1, 2, 4 | 1, 2, 4: **3 is missing** | 1, 2, 3, 4 |
+| 1, 2, 4, 3, 5 | 1, 2, 3, 5, 4: **nothing is lost on either line** | 1, 2, 3, 5: **4 is missing** | 1, 2, 3, 4, 5 |
+| 1, 4, 3, 5 | 1, 2, 3, 5 | 1, 2, 3, 5: **4 is missing** | 1, 2, 3, 4, 5 |
+| 1, 4, 3, 5 | nothing at all | 1, 5: **3 and 4 are missing** | 1, 4, 5 |
+| 1, 3, 2, 4 | 1, 3, 4 | 1, 2, 3, 4 | 1, 3, 4: 2 is missing |
+
+- The last row is the other side of it: the late packet, which the line used to throw away, is used now. So the change is a trade, and it was counted both ways. "Punctual" is a packet that arrives on a line before everything that was sent behind it:
+
+| Histories, each on both designs | Messages missing, b1c2464 | Before | Histories in which a punctual packet is missing, b1c2464 | Before |
+|---|---|---|---|---|
+| Every set of 4 packets in every order, on each line, six timings: 25,350 | 27,804 | 28,764 | 12,540 | 0 |
+| The same with 5 packets (`LONG=1`): 637,656 | 1,019,738 | 1,130,688 | 372,108 | 0 |
+| 3,600 random ones of 40 packets, one packet in 20 is 1 to 3 places late, nothing lost | **1,999** | 1,095 | 254 | 0 |
+| The same with bursts of 1 to 3 losses, one in 20 packets starts one | 6,276 | 4,974 | 585 | 0 |
+| One in 100 late, one in 100 starts a burst | 294 | 249 | 29 | 0 |
+| No packet late, one in 20 starts a burst (the control) | 0 | 0 | 0 | 0 |
+
+- 9,000 histories per row with other seeds: 4,781 against 2,952, 15,277 against 11,907, 727 against 624, and 0 against 0. The enumeration has mostly orders that no network makes, so the random rows say more.
+- Next to a line B that brings everything in order nothing is missing, whatever line A does: all 390 and 1,956 histories of 4 and 5 packets. Nothing is used twice, out of order or altered in any history, and used + `cnt_ab_lost` = sent.
+- Every punctual packet that is missing had a late one right behind it on each line that brought it punctually. So it is this rule and nothing else.
+- `cnt_ab_wrong_a` counts these packets too. Its comment speaks of packets "not used, because the next one contradicted their number", so the host is told of wrong numbers on a line that has none.
+- How often packets overtake each other on a real line was not looked up; UDP does not promise their order. One late packet in 20 is far more than a healthy network has, and the numbers above only compare the two designs.
+- Idea, tried on a copy (`tests/overtake/idea.py`): a packet that starts exactly where the line has got to, and ends at or in front of the start of the packet in doubt, confirms that one. One wrong number cannot look like this: the wrong packet would be the one that belongs there, and the next one would start behind it.
+  Then the three random rows have 1,107, 5,163 and 249 missing messages, 4, 55 and 0 histories with a punctual one missing, and the first two rows of the first table are right. The last row is as before the change again.
+  `tests/witness` gives the same verdicts. Its counts were compared with the log of the run for the idea of finding 38 (the first 290 characters of each line): one differs, in the case of finding 37, two wrong numbers in a row, where 14,397 messages are missing instead of 14,515. It costs a register of 64 bits and a compare in the path to `exp_q`. The author's tests, the proofs and the timing were not tried with it.
+- What the idea leaves: a loss right in front of the pair (rows 3 and 4 of the first table). There 1, 4, 3 looks the same as a packet 2 that says 4, followed by a right packet 3, and only the packet behind them, or line B, can tell. Deciding one packet later would need two open packets per line.
+- The promises and the suspicion were written down before the first run (cde125e) and were not changed. The case without any loss was not foreseen; it turned up in the random histories. No faults were planted for this bench. A second opinion from `agy` was not to be had (quota).
+
+**40 to 42. Packets that are put off.** Commit 0146eb7 (in the author's local `main`, not on GitHub when this was written; its message says that regression, mutation suites, Vivado and documents are still to come) fixes finding 37: a packet in doubt is only confirmed by one that starts less than 128 messages
+behind it. If the next one is further behind, nothing is decided. The packet is put off (`w_keep`), and all that were put off get one verdict later. The fix does what it is for; what holds is under "Checked without a finding". The author's tests have long outages with losses only, and wrong numbers without long
+outages (apart from one far too high). `make -C tests/putoff check` plays both together, and copies, and measures the waiting [simulation, the whole design with a small book, one core clock]. "Before" is b1c2464. Promises and suspicions were written down before the first run (2f62d32).
+
+**40. One verdict for all.** Line B is dead. Line A brings k packets, each behind an outage of 130 messages, then one more, and then a packet whose number is wrong and too low: 9, which lies between what the line has got to and the first packet that waits. With k = 1 that is one flipped bit in 265. The framer takes it for a
+contradiction of everything that waits (`else if (!ppast_q) w_all_no <= prev_vld_q` in `mdp_itch_frame.sv`):
+
+| Packets put off, k | 1 | 2 | 3 | 4 | 5 | 6 |
+|---|---|---|---|---|---|---|
+| Intact packets thrown away, 0146eb7 | 2 | 3 | 4 | 5 | 6 | 7 |
+| Before | 0 | 0 | 0 | 0 | 0 | 0 |
+
+- Before the fix each outage confirmed the packet in front of it, so number 9 was long behind and the packet passed for a repeat. The author's target 3 (FIXES.md, 13) is "One wrong number does no more harm than before the change"; it was measured without long outages.
+- Every history of 5 packets (there, lost, or 130 messages lost) with one wrong number, about 25 for each place, two timings, 17,128 with a dead line B: 28 miss more than before, none fewer. In all 28 the number is too low and hits a packet that waits.
+- With a line B that brings everything none of 17,128 misses more than before, and 96 miss fewer. If line B has the long outages too, 9 miss more and 9 fewer: packets that wait give a wrong number that a loss confirms (finding 33) more time, or less. No finding.
+- The weight is low: it takes two long outages, a wrong number that is too low by the right amount, and a line B that does not help.
+
+**41. The head of the queue.** `mdp_ab_arb` sees only the first word of each line. A packet that was put off stays there until its line has a proof. Behind it stands the packet that ended the outage. Line B has brought that one too, so the two copies would vouch for each other, but the arbiter never sees both:
+
+| Both lines lose packet 2 and an outage of 128 messages; the packet behind that is an offer that the trigger buys, the next one comes 20,000 cycles later | First beat of the order, cycles behind the start of that packet |
+|---|---|
+| both lines have lost the same, 0146eb7 or before | 24 |
+| line A has also brought one packet in the middle of the outage, before | 70 (`cfg_ab_hold` is 40) |
+| the same, 0146eb7 | **20,027** (128 us); 2,027 if the next packet comes after 2,000, 427 after 400 |
+
+- Line A has brought **more** than line B here, and that is what delays the order. The wait ends with the next packet or heartbeat of the line and has no other bound; `cfg_ab_hold` does not end it, because neither line is ahead for certain.
+- 3,600 random histories with losses only: of 12,108 packets that both lines brought 46 are used later than before, 3 of them by more than `cfg_ab_hold` + 20 cycles. 18,000 with other seeds: 230 and 15 of 61,087. None is earlier by that much. In all 46 one line had put a packet off.
+- How often a real outage looks like this was not looked up. That a burst hits both lines, but not in exactly the same places, is the case to think of, as for finding 38.
+- FIXES.md, 13, target 4, promises the old cycle only for a packet that is confirmed "from less than 128 behind". So this breaks no promise of the author, but no document names the price.
+- Idea, not tried: if both lines show words in doubt with different numbers for `cfg_ab_hold` cycles, trust the smaller one, as the arbiter does already if the other line is ahead for certain. The price would be a wrong number that is too low on one line while the other one is in doubt.
+
+**42. The copy.** A packet waits, the next one comes 128 messages or more behind it, and then the first one comes once more. The copy starts in front of everything that waits, so the same rule as in finding 40 throws both away; then the packet behind them contradicts the copy (`putoff play 40 70 20 2,2,130,2,2 .1.r1 dead`).
+Of 388 histories of 5 packets with one such copy and a dead line B 36 lose messages, 144 in all, before the fix none. With a line B that brings everything, or everything but the long outages, none does. It takes a line that repeats packets, as finding 34 does.
+
+- Idea for 40 and 42, tried on a copy (`tests/putoff/idea.py`): a packet that starts in front of those that wait contradicts only the newest one. The others go on waiting, and one flop says that the packet in doubt now stands in front of them: what proves it right proves them wrong.
+  Then one packet is lost in the table of finding 40 for k = 1 to 4, and two for 5 and 6, where the last one finds no tag. The 28 histories become 18, the 144 messages 72, and nowhere is more missing than without it. It is only a part of the answer: the newest packet is still lost.
+  The author's bench of 0146eb7 gives the same counts with and without it: all pairs of flipped bits (70 do harm), all 42,336 pairs of wrong numbers, `wide 5 2 130`, repeats, and one wrong number with and without losses on line B. The author's cocotb tests, the proofs and the timing were not tried with it, and it does nothing for finding 41.
+- Corrected after the first run, in the bench: the directed test for finding 40 expected one lost packet before the fix, as the suspicion said. It is none. No promise was changed. The runs with 6 packets (`LONG=1`) were not made. A second opinion from `agy` was not to be had (quota).
+
 *Smaller points*, all in [CLAIMS.md](CLAIMS.md): the limit of 213 orders (finding 10) still stands in the README; "no order leaves until it trades again" leaves out orders that are already in the queue; the sentence on the
 229 orders due leaves out 7 that nobody asked for.
 
 ## Checked without a finding
 
-- **Losses on two lines, apart from findings 33 to 37**: with the second witness of b1c2464 every message that comes intact on at least one line reaches the book, once, in order and unaltered, if packets are only lost or damaged. `make -C tests/witness check` [simulation, the whole design with a small book]:
+- **Packets that are put off, apart from findings 40 to 42**: the fix of finding 37 (0146eb7) loses nothing if packets are only lost, whatever the length of the outages. `make -C tests/putoff check` [simulation, the whole design with a small book]:
+  - 21,600 random histories of 40 packets with short losses and outages of 128 messages and more, on one line or both, line B dead in one of eight: nothing that arrived is missing, repeated, out of order or altered, and used + `cnt_ab_lost` = sent. In 1,628 of them a packet was put off.
+  - One wrong number on line A next to a line B that brings everything: none of 17,128 histories with long outages misses more than before the fix.
+  - Would it notice a wrong design? Three of five planted faults [by hand, not a target of the Makefile; the checks in the RTL were active]: a packet between two outages is thrown away, packets that were put off are never confirmed (messages missing, and in one run a check in the RTL stopped it), and a packet that repeats a part of the one in doubt counts as a witness.
+    Two passed: packets that are never found wrong, and messages under a wrong number that are not counted. Both need two wrong numbers in a row; the author's `tests/witness/faults.py` has them on its list, and was not run here.
+  - Not covered: two wrong numbers together with long outages, more than 7 packets that wait, packets that overtake each other (finding 39) next to long outages, drifting clocks, timing.
+
+- **Losses on two lines, apart from findings 33 to 38**: with the second witness of b1c2464 every message that comes intact on at least one line reaches the book, once, in order and unaltered, if packets are only lost or damaged. `make -C tests/witness check` [simulation, the whole design with a small book]:
   - Every history of 5 packets (each one a heartbeat or 2 messages, each one lost or not on each line, six timings, and line B dead): 202,752. Every one of 6 packets of one message: 1,597,440 (`LONG=1`). 29,400 random ones of 40 packets with bursts, damaged packets and lines up to 200 cycles apart, with other
     seeds than the regular run: no difference. Two heartbeats at the end are part of every history; without them a last packet behind a loss waits, as the author's own xfail says.
   - The counters agree with the feed in all of them: messages used + `cnt_ab_lost` = messages sent, `cnt_ab_miss_a/b` = the holes of each line, `cnt_ab_wrong_a/b` = 0, `cnt_gap` = 0 exactly if nothing was lost. The RTL before the change left 50,592 of the 202,752 with a loss that no counter had (finding 17).
   - 163,411 wrong numbers of line A that are not next to a loss, many in one run, next to a perfect line B: no harm. If both lines lose the same packet, the next message is used 8 cycles behind the end of the second copy, before the change 6.
   - Would it notice a wrong design? 20 of 20 planted faults (`make -C tests/witness faults`), with the checks in the RTL compiled out. Six of the first 21 passed at first: one could never have shown and was dropped, two were moved to the line that lies, and for all five the bench got more traffic.
   - Corrected after the first runs, all in the bench: it stopped too early where the waits for several holes add up, and its book was smaller than the design allows; with an allowed size every count was the same.
-  - Not covered: histories longer than 6 packets other than at random, lines whose clocks drift (`tests/lines` has them), `cfg_ab_hold` = 0, two clocks for the core, more than 144 waiting messages, packets that overtake each other apart from one case, wrong numbers on both lines, metastability, timing: there is no Vivado run of this RTL yet.
+  - Not covered: histories longer than 6 packets other than at random, messages of other lengths than an Add of 36 bytes (finding 38), lines whose clocks drift (`tests/lines` has them), `cfg_ab_hold` = 0, two clocks for the core, more than 144 waiting messages, packets that overtake each other (finding 39), wrong numbers on both lines, metastability, timing (the author's runs 55 to 57 in `syn/runs`).
 
 - **The latencies that the hardware reports, apart from findings 31 and 32**: every one is the time that passes on the ports. `make -C tests/latency check` [simulation, RTL of 34f03d9; one clock, two clocks, two receive lines, both]. The entries for `tests/send` below left the values out:
   - 48 random runs: 942,452 orders, 904,239 values (an order in the very cycle of a clear has none, as documented). With one line each value is exact to 1/256 ns. With two lines the stamp is 3 to 4 cycles behind the edge of the line, as ITCH50.md says; a line that is faster than `clk` adds up to 1 ps for each beat of its frame.
