@@ -22,7 +22,8 @@ Also counted, no promise: the same histories with the RTL before the change (93a
 
 What came out, all of it [simulation, RTL of b1c2464]: P1 holds.  S33 to S36 as suspected, but S33 was too narrow: a number that is too low, with a loss in front of it, does the same harm.  S37 was found by
 accident, by the first history that was played for S36, and has no criterion from before the first run:
-  S37 two wrong numbers in a row that have nothing to do with each other are taken for two witnesses if the second one is larger.  The RTL before the change asked for less than 128 between them
+  S37 two wrong numbers in a row that have nothing to do with each other are taken for two witnesses if the second one is larger.  The RTL before the change asked for less than 128 between them.
+      Fixed on 2026-12-29 (docs/FIXES.md, 13): these tests guard it now, and `wide` plays P1 with outages of 128 messages and more, which the fix could have broken
 Corrected after the first runs, all in the bench: it stopped too early where the waits for several holes add up; its book was smaller than the design allows (no number changed); and more traffic for planted
 faults that had passed: many lies in one run, a late copy, lies while line B loses packets, the time that two witnesses take.
 test_bug_* are strict xfails, open findings of docs/AUDIT.md: green while the bug is there, red once it is fixed.
@@ -95,7 +96,7 @@ def play(build, hold, gap, lag, sizes, a, b, *lies):
 
 
 # what a history without a lie may show, whatever else is counted
-FINE = {"histories", "due", "holes", "lost_on_both"}
+FINE = {"histories", "due", "holes", "lost_on_both", "big_losses"}
 
 
 # ------------------------------------------------------------------ P1: losses only
@@ -103,6 +104,14 @@ FINE = {"histories", "due", "holes", "lost_on_both"}
 def test_losses(args):
     n = every("new", *args)
     control(n["holes"] > 10000 and n["lost_on_both"] > 10000, n)
+    assert set(n) <= FINE, n
+
+
+@pytest.mark.parametrize("big", [127, 128, 130])
+def test_long_outages(big):
+    """Outages of 127, 128 and 130 messages on both lines, as many as fit: a packet between two of them is used, also if line B is dead."""
+    n = every("new", "wide", 5 if os.environ.get("LONG") or big == 130 else 4, 2, big)
+    control(n["big_losses"] > 10000 and n["holes"] > 10000, n)
     assert set(n) <= FINE, n
 
 
@@ -174,18 +183,34 @@ def test_two_wrong_numbers_that_go_down(k1, k2):
     assert play_pair("new", k1, k2)["missing"] == 0
 
 
-@bug(37, "two wrong numbers in a row that have nothing to do with each other count as two witnesses if the second one is larger")
-@pytest.mark.parametrize("k", [1000, 10**12])
-def test_bug_two_wrong_numbers_that_go_up(k):
-    r = play_pair("new", k, 5 * k)
-    control(r["missing"] in (0, 16) and r["sent"] == r["due"] == 20, r)
-    assert r["missing"] == 0
+@pytest.mark.parametrize("k, times", [(1000, 5), (10**12, 5), (10**12, 2)])
+def test_two_wrong_numbers_that_go_up(k, times):
+    r = play_pair("new", k, times * k)
+    control(r["sent"] == r["due"] == 20, r)
+    assert (r["missing"], r["extra"], r["altered"], r["wrong_a"], r["cnt_ab_lost"]) == (0, 0, 0, 2, 0)
 
 
-@bug(37, "the same with one flipped bit in each number, all pairs: more of them silence the design than before the change")
-def test_bug_flipped_bits():
+def test_flipped_bits():
+    """One flipped bit in each number, all pairs.  70 still do harm: the two numbers fit each other to within 128."""
     new, old = every("new", "bits"), every("old", "bits")
     assert new["silent_until_a_reset"] <= old["silent_until_a_reset"]
+    assert new["harm"] <= 70
+
+
+def test_two_wrong_numbers_of_every_kind():
+    """Distances of -6 to 2^63, packets with and without messages.  Harm only where line A alone looks right: the second number fits behind the first one to within 128, or goes on where the line was."""
+    n = every("new", "two")
+    control(n["histories"] > 40000 and n["harm_they_fit"] > 0, n)
+    assert n["harm_otherwise"] == 0, n
+
+
+@pytest.mark.parametrize("k1, k2", [(1, 2**62), (2, 1000), (1, 2**63 - 1)])
+@pytest.mark.parametrize("gap, lag", [(4, 30), (4, 200), (60, 200), (700, 200)])
+def test_a_small_mistake_and_a_large_one(k1, k2, gap, lag):
+    """The first number is only a little too high.  That shows in the messages of the second packet: they came, so the third one cannot start right behind the first."""
+    r = play("new", 600, gap, lag, [2] * 10, "1" * 10, "1" * 10, f"A:4:{k1}", f"A:5:{k2}")
+    control(r["sent"] == r["due"] == 20, r)
+    assert (r["missing"], r["extra"], r["altered"], r["wrong_a"], r["cnt_ab_lost"]) == (0, 0, 0, 2, 0)
 
 
 # ------------------------------------------------------------------ 35: more than 7 packets in doubt

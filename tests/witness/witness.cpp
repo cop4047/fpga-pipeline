@@ -2,10 +2,12 @@
 //
 //   witness loss  <packets> <messages each> <twice> <shard> <shards>    every packet lost or intact (twice 1: or twice in a row) on each line, every choice of which packets are heartbeats,
 //                                                                       six timings, and line B dead.  heartbeat patterns: all, or with twice only those with at most one
+//   witness wide  <packets> <messages each> <big> <shard> <shards>      the same as loss, but every packet is a heartbeat, an ordinary one, or one of <big> messages that both lines lose
 //   witness lie   <packets> <messages each> <B loses> <shard> <shards>  line A: one packet has a number that is k off, any others are lost.  Line B is perfect, or loses one packet
 //   witness random <seed> <histories> <twice>                           histories of 40 packets of mixed sizes, losses in bursts, damaged packets, random timing.  No lie
 //   witness liar   <seed> <histories>                                   line B is perfect; line A loses packets and lies again and again, but a loss is never next to a lie
 //   witness bits  <shard> <shards>                                      line B is perfect, two packets of line A in a row have one flipped bit each in their number: all 64 x 64 pairs
+//   witness two   <shard> <shards>                                      line B is perfect, two packets of line A in a row, of 0, 2 or 3 messages, have wrong numbers: 28 x 28 distances, six timings
 //   witness play  <hold> <gap> <lag> <sizes> <A> <B> [<line>:<packet>:<k> ...]
 //                                                                       one history, in full.  sizes: messages per packet, comma separated, 0 is a heartbeat.  A, B: one letter per packet:
 //                                                                       1 intact, . lost, 2 twice, x damaged, r intact and behind it the packet in front once more; "dead": nothing at all.  k: the number is so much off
@@ -241,6 +243,30 @@ int loss(unsigned P, unsigned size, bool twice, unsigned shard, unsigned shards)
     return 0;
 }
 
+// Outages of any size: a packet of `big` messages is lost on both lines.  With 128 or more the packet behind it proves nothing about the one in front of it
+int wide(unsigned P, unsigned size, unsigned big, unsigned shard, unsigned shards) {
+    Bench b; Tally t; u64 id = 0;
+    u64 all = 1; for (unsigned i = 0; i < P; i++) all *= 9;                      // heartbeat or ordinary, times lost or not on each line: 8; or big: 1
+    for (u64 v = 0; v < all; v++) for (unsigned dead = 0; dead < 2; dead++) {
+        History h; h.dead_b = dead; bool twin = false; unsigned bigs = 0; u64 x = v;
+        for (unsigned i = 0; i < P; i++, x /= 9) {
+            const unsigned c = unsigned(x % 9);
+            h.size.push_back(c == 8 ? big : c & 4 ? 0 : size);
+            h.fate[0] += c != 8 && c & 1 ? '1' : '.'; h.fate[1] += c != 8 && c & 2 ? '1' : '.';
+            twin |= dead && c != 8 && c & 2; bigs += c == 8;
+        }
+        if (twin || !bigs) continue;                                              // a dead line B has only one history, and without a big one it is `loss`
+        for (auto [gap, lag] : TIMES) {
+            if (id++ % shards != shard) continue;
+            h.gap = gap; h.lag = lag;
+            t.n["big_losses"] += bigs;
+            check(t, h, b.play(h), false);
+        }
+    }
+    t.print();
+    return 0;
+}
+
 int lie(unsigned P, unsigned size, bool b_loses, unsigned shard, unsigned shards) {
     Bench b; Tally t; u64 id = 0;
     for (unsigned hb = 0; hb < 1u << P; hb++) for (unsigned fa = 0; fa < 1u << P; fa++) for (unsigned p = 0; p < P; p++) {
@@ -290,6 +316,30 @@ int bits(unsigned shard, unsigned shards) {
         if (r.missing || r.extra || r.altered) t.add("harm", h);
         if (r.missing) { t.add("missing_histories", h); t.n["missing_messages"] += r.missing; }
         if (r.missing && r.gone.back() == r.sent) t.add("silent_until_a_reset", h);      // the last message is missing: nothing of line B counts any more
+    }
+    t.print();
+    return 0;
+}
+
+// Two wrong numbers in a row.  Line A alone cannot see through two kinds of them: the second number starts 0 to 127 behind the end of the first packet, as if some had been lost in between
+// (harm_they_fit), or says exactly where the line had got to, as if only the first one had been wrong (harm_goes_on).  Everything else is harm_otherwise
+int two(unsigned shard, unsigned shards) {
+    Bench b; Tally t; u64 id = 0;
+    std::vector<i64> K; for (i64 k = -6; k <= 8; k++) if (k) K.push_back(k);
+    for (i64 k : {60, 126, 127, 128, 129, 132, 256, 1000, 5000}) K.push_back(k);
+    for (int e : {32, 40, 62, 63}) K.push_back(i64((1ull << e) + (e == 63 ? 5 : 0)));
+    K.push_back(i64(1) << 41);
+    for (i64 k1 : K) for (i64 k2 : K) for (unsigned s1 : {0u, 2u, 3u}) for (unsigned s2 : {0u, 2u, 3u}) for (auto [gap, lag] : TIMES) {
+        if (id++ % shards != shard) continue;
+        History h; h.gap = gap; h.lag = lag; h.size.assign(9, 2); h.size[3] = s1; h.size[4] = s2; h.fate[0] = h.fate[1] = "111111111";
+        h.lie[0][3] = k1; h.lie[0][4] = k2;
+        const u64 one = 7 + u64(k1), other = 7 + s1 + u64(k2), behind = other - (one + s1);
+        const Result r = b.play(h);
+        t.n["histories"]++;
+        if (r.ovf) t.add("overflow", h);
+        if (!r.missing && !r.extra && !r.altered) continue;
+        t.add("harm", h);
+        t.add(other == 7 ? "harm_goes_on" : behind < 128 && !(one >> 63) && !(other >> 63) ? "harm_they_fit" : "harm_otherwise", h);
     }
     t.print();
     return 0;
@@ -365,9 +415,11 @@ int main(int argc, char** argv) {
     const std::string what = argc > 1 ? argv[1] : "";
     auto n = [&](int i) { return i < argc ? std::strtoull(argv[i], nullptr, 10) : 0ull; };
     if (what == "loss" && argc == 7) return loss(unsigned(n(2)), unsigned(n(3)), n(4), unsigned(n(5)), unsigned(n(6)));
+    if (what == "wide" && argc == 7) return wide(unsigned(n(2)), unsigned(n(3)), unsigned(n(4)), unsigned(n(5)), unsigned(n(6)));
     if (what == "lie" && argc == 7) return lie(unsigned(n(2)), unsigned(n(3)), n(4), unsigned(n(5)), unsigned(n(6)));
     if (what == "liar" && argc == 4) return liar(n(2), unsigned(n(3)));
     if (what == "bits" && argc == 4) return bits(unsigned(n(2)), unsigned(n(3)));
+    if (what == "two" && argc == 4) return two(unsigned(n(2)), unsigned(n(3)));
     if (what == "random" && argc == 5) return random_histories(n(2), unsigned(n(3)), n(4));
     if (what == "play" && argc >= 8) return play(argc, argv);
     std::fprintf(stderr, "see the head of witness.cpp\n");

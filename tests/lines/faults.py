@@ -31,11 +31,11 @@ FAULTS += [
     ("messages are used before the MAC's verdict", "mdp_pkt_fifo.sv", "assign rd_valid = vis_q ||", "assign rd_valid = any_q ||"),
     ("line B's message is taken but not handed on while line A's queue is full", "mdp_ab_arb.sv", "assign o_valid = a_hit || b_hit;", "assign o_valid = a_hit || (b_hit && !a_press);"),
     ("a word in doubt is used at once", "mdp_ab_arb.sv", "wire a_use = a_valid && !a_pend && !a_dead;", "wire a_use = a_valid && !a_dead;"),
-    ("a wrong number is used all the same", "mdp_ab_trust.sv", "good[last]  <= w_yes;", "good[last]  <= 1'b1;"),
+    ("a wrong number is used all the same", "mdp_ab_trust.sv", "good[i]  <= says_yes[i];", "good[i]  <= 1'b1;"),
     ("a number that is too low is not doubted", "mdp_itch_frame.sv", "wire         sure   = (ahead == '0) ||", "wire         sure   = (ahead == '0) || ahead[64] ||"),
     ("a packet behind one that is too low confirms it", "mdp_itch_frame.sv", "past_q && !low_cand_q && !old_q", "past_q && !old_q"),
     ("a number inside the packet in doubt is confirmed by any later one", "mdp_itch_frame.sv", "low_cand_q <= old_q || (cand_vld_q && !past_q);", "low_cand_q <= old_q;"),
-    ("a packet in front of the end of the one in doubt confirms it", "mdp_itch_frame.sv", "if (hasm_q && past_q &&", "if (hasm_q &&"),
+    ("a packet in front of the end of the one in doubt confirms it", "mdp_itch_frame.sv", "agree  = cand_vld_q && past_q &&", "agree  = cand_vld_q &&"),
 ]
 
 

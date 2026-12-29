@@ -11,8 +11,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FILES = os.environ["RTL_FILES"].split()
-FINE = {"histories", "due", "holes", "lost_on_both"}
-CASES = [*(("loss", 4, 2, 0, i, 7) for i in (0, 3)), *(("lie", 4, 2, 0, i, 7) for i in (1, 4)), *(("random", s, 200, 0) for s in (101, 102, 103)), *(("random", s, 200, 1) for s in (101, 102)), *(("liar", s, 200) for s in (101, 102)), ("lie", 4, 2, 1, 2, 29),
+FINE = {"histories", "due", "holes", "lost_on_both", "big_losses"}
+CASES = [*(("loss", 4, 2, 0, i, 7) for i in (0, 3)), *(("wide", 5, 2, 130, i, 29) for i in (0, 3, 11)), *(("bits", i, 7) for i in (0, 2, 5)), *(("two", i, 47) for i in (0, 5, 9)), *(("lie", 4, 2, 0, i, 7) for i in (1, 4)), *(("random", s, 200, 0) for s in (101, 102, 103)), *(("random", s, 200, 1) for s in (101, 102)), *(("liar", s, 200) for s in (101, 102)), ("lie", 4, 2, 1, 2, 29),
          ("play", 600, 400, 20, ",".join("1" * 12), "1111.1111111", "1111.1111111"),
          ("play", 60, 40, 0, ",".join("1" * 12), "1.1.r1111111", "dead"),
          ("play", 40, 4, -20, "2,2,2,2", "1111", "1.11", "A:1:2"), ("play", 60, 4, -50, "2,2,2,2,2", "11111", "1..11", "A:1:2")]     # 7: no choice of the enumeration has so many values
@@ -21,14 +21,21 @@ FAULTS = [
     ("none", F, "", ""),
     ("every number is believed at once", F, "wire         sure   = (ahead == '0) ||", "wire         sure   = 1'b1 ||"),
     ("a number that is too low is not doubted", F, "wire         sure   = (ahead == '0) ||", "wire         sure   = (ahead == '0) || ahead[64] ||"),
-    ("only the end of the packet in doubt confirms it, not a later number", F, "if (hasm_q && past_q &&", "if (1'b0 && hasm_q && past_q &&"),
-    ("a packet in front of the end of the one in doubt confirms it", F, "if (hasm_q && past_q &&", "if (hasm_q &&"),
+    ("only the end of the packet in doubt confirms it, not a later number", F, "agree  = cand_vld_q && past_q &&", "agree  = 1'b0 && past_q &&"),
+    ("a packet in front of the end of the one in doubt confirms it", F, "agree  = cand_vld_q && past_q &&", "agree  = cand_vld_q &&"),
     ("a packet behind one that is too low confirms it", F, "past_q && !low_cand_q && !old_q", "past_q && !old_q"),
     ("a heartbeat does not confirm", F, "(at_q && (news || hasm_q))", "(at_q && news)"),
     ("a hole is counted again when the packet in doubt is confirmed", F, "ev_gap    <= gap_q && !wild_q && !(cand_vld_q && !past_q);", "ev_gap    <= gap_q && !wild_q;"),
-    ("the line does not go on behind a confirmed packet", F, "                        exp_q <= cand_q;\n", ""),
-    ("a wrong number is used all the same", T, "good[last]  <= w_yes;", "good[last]  <= 1'b1;"),
-    ("a confirmed packet is thrown away", T, "good[last]  <= w_yes;", "good[last]  <= 1'b0;"),
+    ("the line does not go on behind a confirmed packet", F, "                        if (hasm_q)          exp_q <= cand_q;\n                        else if (prev_vld_q) exp_q <= prev_q;\n", ""),
+    ("any larger number is a witness (finding 37)", F, "if (agree && near_q) begin", "if (agree) begin"),
+    ("a packet between two long outages is thrown away", F, "w_keep <= hasm_q;", "w_no   <= hasm_q;"),
+    ("messages under a wrong number say nothing about a packet that waits", F, "< since_q);", "< '0);"),
+    ("messages under an impossible number say nothing about the packet in doubt", F, "< wild_n_q);", "< '0);"),
+    ("packets that were put off never turn out right", T, "(w_all_yes ? chain : '0)", "'0"),
+    ("packets that were put off never turn out wrong", T, "(w_all_no  ? chain : '0)", "'0"),
+    ("a heartbeat for the second time does not help those that wait", F, "w_rep <= 1'b1;\n                    w_all_yes  <= prev_vld_q;", "w_rep <= 1'b1;"),
+    ("a wrong number is used all the same", T, "good[i]  <= says_yes[i];", "good[i]  <= 1'b1;"),
+    ("a confirmed packet is thrown away", T, "good[i]  <= says_yes[i];", "good[i]  <= 1'b0;"),
     ("the verdict goes to the next packet", T, "last = tag - 1'b1,", "last = tag,"),
     ("a tag keeps its old verdict", T, "known[next] <= 1'b0;", ""),
     ("a word in doubt is used at once", A, "wire a_use = a_valid && !a_pend && !a_dead;", "wire a_use = a_valid && !a_dead;"),
@@ -82,12 +89,12 @@ def one(k):
 
 
 def noticed(sums, base):
-    seen = [f"{case}: {k} {v}" for case in ("loss", "random") for k, v in sums[case].items() if k not in FINE]
+    seen = [f"{case}: {k} {v}" for case in ("loss", "random", "wide") for k, v in sums[case].items() if k not in FINE]
     n = sums["lie"]
     seen += [f"lie: {k} {n[k]}" for k in n if k == "harm_of_another_kind" or k.startswith(("exit", "does")) or k == "harm" and n[k] > base["lie"]["harm"]]
     n = sums["liar"]
     seen += [f"liar: {k} {n[k]}" for k in n if k in ("harm", "wrong_counted") or k.startswith(("exit", "does"))]
-    for case, whats in (("repeats", ("missing_histories", "extra", "altered", "not_accounted")), ("both lines", ("harm",)), ("play", ("cycles", "missing"))):
+    for case, whats in (("repeats", ("missing_histories", "extra", "altered", "not_accounted")), ("both lines", ("harm",)), ("bits", ("harm",)), ("two", ("harm",)), ("play", ("cycles", "missing"))):
         seen += [f"{case}: {k} {sums[case][k]}, before {base[case][k]}" for k in whats if sums[case][k] > base[case][k] or any(x.startswith(("exit", "does")) for x in sums[case])]
     return seen
 

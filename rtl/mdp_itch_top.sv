@@ -271,7 +271,7 @@ module mdp_itch_top #(
     /* verilator lint_off UNUSEDSIGNAL */
     logic [319:0] f_data;          // only bytes 0..35 are used by the book
     logic [63:0]  f_num;           // AB = 1 only, up to here
-    logic         f_doubt, fa_yes, fa_no, fa_new, fa_drop, fa_say, fa_rep, fa_vld;
+    logic         f_doubt, fa_yes, fa_no, fa_keep, fa_all_yes, fa_all_no, fa_new, fa_drop, fa_say, fa_rep, fa_vld;
     logic [63:0]  fa_num;
     /* verilator lint_on UNUSEDSIGNAL */
     logic             fa_full;
@@ -282,7 +282,7 @@ module mdp_itch_top #(
         .s_tdata(a_tdata), .s_tkeep(a_tkeep), .s_tvalid(a_tvalid), .s_tlast(a_tlast), .s_tuser(a_tuser),
         .ts_now(ts_now),
         .m_valid(f_valid), .m_len(f_len), .m_ts(f_ts), .m_data(f_data), .m_num(f_num), .m_commit(f_commit), .m_abort(f_abort),
-        .w_full(fa_full), .m_doubt(f_doubt), .w_yes(fa_yes), .w_no(fa_no), .w_new(fa_new), .w_drop(fa_drop),
+        .w_full(fa_full), .m_doubt(f_doubt), .w_yes(fa_yes), .w_no(fa_no), .w_keep(fa_keep), .w_all_yes(fa_all_yes), .w_all_no(fa_all_no), .w_new(fa_new), .w_drop(fa_drop),
         .w_say(fa_say), .w_rep(fa_rep), .w_vld(fa_vld), .w_num(fa_num),
         .ev_good(ev_good), .ev_bad(ev_bad), .ev_hb(ev_hb), .ev_eos(ev_eos),
         .ev_gap(ev_gap), .ev_far(ev_far), .ev_trunc(ev_trunc), .ev_msg(ev_msg), .ev_dup(ev_dup)
@@ -327,7 +327,8 @@ module mdp_itch_top #(
         logic [TS_W-1:0] bf_ts;
         logic [HQ_AW:0]  hb_count;
         logic [HW-1:0]   hb_word;
-        logic            bf_doubt, fb_yes, fb_no, fb_new, fb_drop, fb_say, fb_rep, fb_vld, fb_full, a_pend, a_dead, b_pend, b_dead, a_trust, b_trust, wrong_a, wrong_b;
+        logic            bf_doubt, fb_yes, fb_no, fb_keep, fb_all_yes, fb_all_no, fb_new, fb_drop, fb_say, fb_rep, fb_vld, fb_full, a_pend, a_dead, b_pend, b_dead, a_trust, b_trust;
+        logic [TAG_W:0]  wrong_a, wrong_b;             // packets of each line that have just turned out to have a wrong number
         logic [TAG_W-1:0] fb_tag;
         logic [63:0]     fb_num;
         /* verilator lint_off UNUSEDSIGNAL */
@@ -349,7 +350,7 @@ module mdp_itch_top #(
             .s_tdata(b_tdata), .s_tkeep(b_tkeep), .s_tvalid(b_tvalid), .s_tlast(b_tlast), .s_tuser(b_tuser),
             .ts_now(ts_now),
             .m_valid(bf_valid), .m_len(bf_len), .m_ts(bf_ts), .m_data(bf_data), .m_num(bf_num), .m_commit(bf_commit), .m_abort(bf_abort),
-            .w_full(fb_full), .m_doubt(bf_doubt), .w_yes(fb_yes), .w_no(fb_no), .w_new(fb_new), .w_drop(fb_drop),
+            .w_full(fb_full), .m_doubt(bf_doubt), .w_yes(fb_yes), .w_no(fb_no), .w_keep(fb_keep), .w_all_yes(fb_all_yes), .w_all_no(fb_all_no), .w_new(fb_new), .w_drop(fb_drop),
             .w_say(fb_say), .w_rep(fb_rep), .w_vld(fb_vld), .w_num(fb_num),
             .ev_good(eb_good), .ev_bad(eb_bad), .ev_hb(eb_hb), .ev_eos(eb_eos),
             .ev_gap(eb_gap), .ev_far(eb_far), .ev_trunc(eb_trunc), .ev_msg(), .ev_dup(eb_dup)
@@ -369,12 +370,12 @@ module mdp_itch_top #(
         end
         // the head word on each line says whether it is in doubt, and by which tag
         mdp_ab_trust #(.TAG_W(TAG_W)) u_trust_a (
-            .clk(clk), .rst(rst_n), .w_yes(fa_yes), .w_no(fa_no), .w_new(fa_new), .tag(fa_tag), .full(fa_full),
+            .clk(clk), .rst(rst_n), .w_yes(fa_yes), .w_no(fa_no), .w_keep(fa_keep), .w_all_yes(fa_all_yes), .w_all_no(fa_all_no), .w_new(fa_new), .tag(fa_tag), .full(fa_full),
             .empty(ha_count == '0), .h_doubt(ha_valid && ha_word[HW-1]), .h_tag(ha_word[HW-2 -: TAG_W]), .h_rd(ha_rd), .trust(a_trust),
             .h_pend(a_pend), .h_dead(a_dead), .ev_dead(wrong_a)
         );
         mdp_ab_trust #(.TAG_W(TAG_W)) u_trust_b (
-            .clk(clk), .rst(rst_n), .w_yes(fb_yes), .w_no(fb_no), .w_new(fb_new), .tag(fb_tag), .full(fb_full),
+            .clk(clk), .rst(rst_n), .w_yes(fb_yes), .w_no(fb_no), .w_keep(fb_keep), .w_all_yes(fb_all_yes), .w_all_no(fb_all_no), .w_new(fb_new), .tag(fb_tag), .full(fb_full),
             .empty(hb_count == '0), .h_doubt(hb_valid && hb_word[HW-1]), .h_tag(hb_word[HW-2 -: TAG_W]), .h_rd(hb_rd), .trust(b_trust),
             .h_pend(b_pend), .h_dead(b_dead), .ev_dead(wrong_b)
         );

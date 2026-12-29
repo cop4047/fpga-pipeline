@@ -31,15 +31,25 @@ def save(key, value):
 class Receiver:
     """One line: which messages came on it intact, and under which numbers (`got`).  Each of them has to reach the book.  A packet that does not start where the line has got to is
     in doubt until the next one comes (mdp_itch_frame, WITNESS = 1).  If that one contradicts it, its messages are in `unsure`: the other line may have vouched for them, but nobody
-    promises that they are used."""
+    promises that they are used.  If that one starts cfg.far or more behind it nothing is decided: the packet is put off (`waiting`), and the packets behind it decide."""
     def __init__(self, cfg):
         self.cfg, self.got, self.unsure, self.blocks = cfg, {}, {}, 0
         self.next, self.open_end, self.open, self.low = 1, None, {}, False   # number behind everything certain; behind the packet in doubt, its messages, does it repeat some?
+        self.prev, self.waiting, self.put_off = None, {}, 0                  # number behind the newest packet that was put off, the messages of all of them; how many there were
+        self.behind, self.behind_prev = 0, 0                                 # messages that came behind these two, but under numbers that are wrong
         self.st = dict(frm_good=0, frm_bad=0, heartbeats=0, eos=0, trunc=0, far=0, gaps=0)
 
     def decide(self, right):
         (self.got if right else self.unsure).update(self.open)
         self.open = {}
+
+    def decide_waiting(self, right):
+        (self.got if right else self.unsure).update(self.waiting)
+        self.waiting, self.prev = {}, None
+
+    def inside(self, seq, end, n):
+        """Too near behind `end`: the line has brought n messages since."""
+        return end is not None and 0 <= seq - end < min(n, self.cfg.far)
 
     def process_frame(self, f):
         p = I.Model(self.cfg)                                            # opens the packet: what is in it, counted from its own number
@@ -52,23 +62,47 @@ class Receiver:
             return
         if seq >= 2**63:                                                 # no message will ever have such a number: the packet is not used, and says nothing
             self.st["far"] += 1
+            self.behind += len(p.emitted)
+            self.behind_prev += len(p.emitted)
             return
         self.blocks += len(p.emitted)
         new = {seq + i: m for i, m in enumerate(p.emitted) if seq + i >= self.next}
-        end, low = max(seq, self.next) + len(new), seq < max(self.next, self.open_end or 0)     # low: repeats a part of what the line has shown, or the number is too low
-        goes_on = seq == self.open_end
-        self.st["gaps"] += seq > max(self.next, self.open_end or 0)      # behind everything that the line has shown
-        self.st["far"] += seq - self.next >= self.cfg.far and not goes_on
-        if seq == self.next or (goes_on and (new or self.open)):
+        c_in, p_in = self.inside(seq, self.open_end, self.behind), self.inside(seq, self.prev, self.behind_prev)
+        end, low = max(seq, self.next) + len(new), seq < max(self.next, self.open_end or 0) or c_in     # low: repeats a part of what the line has shown, or the number is too low
+        goes_on, was_right = seq == self.open_end and not c_in, seq == self.prev and not p_in      # it starts just where the packet in doubt ends, or the newest one that was put off
+        near = self.prev is not None and 0 <= seq - self.prev < self.cfg.far and not p_in
+        self.st["gaps"] += seq > max(self.next, self.open_end or 0) and not c_in      # behind everything that the line has shown
+        self.st["far"] += seq - self.next >= self.cfg.far and not goes_on and not near
+        if seq == self.next or (goes_on and (new or self.open)) or was_right:
             self.decide(goes_on)
+            self.decide_waiting(goes_on or was_right)
             self.got.update(new)
             self.next, self.open_end = end, None
-        elif not goes_on and (seq > self.next or new):
-            right = bool(self.open) and seq > self.open_end and not self.low
-            if right:
-                self.next = self.open_end
-            self.decide(right)
-            self.open_end, self.open, self.low = end, new, low
+        elif goes_on:                                                    # a heartbeat for the second time
+            self.next = self.prev or self.next
+            self.decide_waiting(True)
+        elif seq > self.next or new:
+            up = self.open_end is not None and seq > self.open_end and not self.low and not c_in
+            if up and seq - self.open_end >= self.cfg.far:               # behind a long outage, or a wrong number: no proof
+                if self.open:
+                    self.put_off += 1
+                    self.waiting.update(self.open)
+                    self.prev, self.open, self.behind_prev = self.open_end, {}, self.behind
+                self.behind_prev += len(new)
+            elif up:
+                self.next = self.open_end if self.open else self.prev or self.next
+                self.decide(True)
+                self.decide_waiting(True)
+            else:
+                self.decide(False)
+                if near:
+                    self.next = self.prev
+                    self.decide_waiting(True)
+                elif self.prev is not None and (seq < self.prev or p_in):
+                    self.decide_waiting(False)
+                elif not low:                                            # a repeat has been counted already
+                    self.behind_prev += len(new)
+            self.open_end, self.open, self.low, self.behind = end, new, low, 0
 
 
 class Env(P.Env):
@@ -171,7 +205,7 @@ class Env(P.Env):
             assert a.got[n] == b.got[n], "the bench has sent two different messages with the same number"
         if used is None:
             used = {**a.got, **b.got}
-            free = {n: m for n, m in {**a.unsure, **b.unsure}.items() if n not in used}
+            free = {n: m for n, m in {**a.unsure, **b.unsure, **a.waiting, **b.waiting}.items() if n not in used}
             used.update({n: free[n] for n in self.used if n in free})
             self.not_used = len(free.keys() - used.keys())
         assert self.used == sorted(used), f"numbers handed over: missing {sorted(used.keys() - set(self.used))[:9]}, too many {sorted(set(self.used) - used.keys())[:9]}"
@@ -447,6 +481,90 @@ async def test_one_wrong_number(dut):
             assert len(m.emitted) == 20 and len(env.orders) == 10 and int(dut.cnt_gap.value) == int(dut.cnt_ab_lost.value) == 0, (k, line, pause)
             wrong = [int(dut.cnt_ab_wrong_a.value), int(dut.cnt_ab_wrong_b.value)]
             assert wrong == [int(line == i and k >= -1) for i in (0, 1)], (k, line, pause, wrong)       # 2 or more too low: only messages that are old anyway
+
+
+@cocotb.test()
+async def test_two_wrong_numbers(dut):
+    """Finding 37 of docs/AUDIT.md: two packets of one line in a row, intact, say wrong numbers that have nothing to do with each other; the other line is perfect.  They are no witnesses for each other,
+    whichever is larger, whether the feed goes on at once or is silent for longer than the wait."""
+    env = Env(dut)
+    for one, two in ((1000, 5000), (2**40, 2**41), (5000, 1000), (3, 131), (1, 2**62), (2, 1000), (1, 2**63 + 5)):
+        for line, pause in ((0, 3), (0, 600), (1, 600)):
+            await env.start()
+            fr = pairs(env.cfg)
+            good = [(pause if i in (5, 6) else 3, f, "ok") for i, f in enumerate(fr)]
+            bad = [(g, renumber(f, {4: one, 5: two}.get(i, 0)), x) for i, (g, f, x) in enumerate(good)]
+            await env.both(*((good, bad) if line else (bad, good)), (100, 0) if line else (0, 100))
+            m = env.check_union({n: x for n, x in env.rx[1 - line].got.items()})
+            assert len(m.emitted) == 20 and len(env.orders) == 10 and int(dut.cnt_gap.value) == int(dut.cnt_ab_lost.value) == 0, (one, two, line, pause)
+            wrong = [int(dut.cnt_ab_wrong_a.value), int(dut.cnt_ab_wrong_b.value)]
+            assert wrong == [2 * int(line == i) for i in (0, 1)], (one, two, line, pause, wrong)
+
+
+@cocotb.test()
+async def test_messages_in_between(dut):
+    """The other line is dead.  A packet that came under a wrong number still says how many messages have been there: a later packet that starts too near behind the one in question contradicts it.
+    Which packets have to be used is written down by hand."""
+    env = Env(dut)
+    B, W = 2**40, 2**63                                                   # far too high; a number that no message has
+    hb = lambda n: ("hb", n)
+    cases = (("a far number in between", [2] * 5, [0, (1, 1), (2, B), 3, 4], (0, 3, 4), 2),
+             ("an impossible number in between", [2] * 5, [0, (1, 1), (2, W), 3, 4], (0, 3, 4), 2),
+             ("the same behind a packet that waits", [2] * 5, [0, (1, 1), hb(B), (2, W), 3, 4], (0, 3, 4), 2),
+             ("the same before the packet waits", [2] * 5, [0, (1, 1), (2, W), hb(B), 3, 4], (0, 3, 4), 2),
+             ("four wrong ones, only the last has messages", [2] * 5, [0, (1, 1), hb(5000), hb(3000), (2, 9000), 3, 4], (0, 3, 4), 2),
+             ("a wrong packet that comes twice counts once", [2] * 6, [0, 2, (3, 5000), (3, 5000), 4, 5], (0, 2, 4, 5), 2),
+             ("the count starts again behind the next packet", [2] * 6, [0, 2, (3, W), 4, 5], (0, 2, 4, 5), 1),
+             ("256 messages in between", [2, 2, 64, 64, 64, 64, 2, 2], [0, (1, 200), (2, W), (3, W), (4, W), (5, W), 6, 7], (0, 6, 7), 5))
+    for line in (0, 1):
+        for what, sizes, come, used, wrong in cases:
+            await env.start()
+            first = [1 + sum(sizes[:i]) for i in range(len(sizes))]
+            fr = [I.build_frame([I.pack_other(ord("S"))] * n, env.cfg, first[i]) for i, n in enumerate(sizes)]
+            items = []
+            for x in come:
+                i, by = x if isinstance(x, tuple) else (x, 0)
+                items.append((30, I.build_frame([], env.cfg, by) if i == "hb" else renumber(fr[i], by), "ok"))
+            await env.play(line, items)
+            await env.drain(env.hold + 60)
+            assert env.used == [first[i] + j for i in used for j in range(sizes[i])], (line, what, env.used)
+            env.check_union(dict(env.rx[line].got))
+            assert int((dut.cnt_ab_wrong_b if line else dut.cnt_ab_wrong_a).value) == wrong, (line, what)
+
+
+@cocotb.test()
+async def test_packets_between_long_outages(dut):
+    """One line is dead, the other one loses 128 messages and more again and again, with one packet in between.  A packet behind an outage proves nothing about the one in front of it, but none
+    may be thrown away: they wait until two packets follow each other.  Seven can wait.  Or until a heartbeat says the same number twice.  And a wrong number behind such a packet does it no harm."""
+    env = Env(dut)
+    size = 4
+    for line in (0, 1):
+        for out in (31, 32, 60):                                         # packets that are lost: 124, 128 and 240 messages
+            for alone, end in ((1, "packet"), (2, "packet"), (6, "packet"), (1, "heartbeats"), (3, "heartbeats"), (1, "wrong"), (3, "wrong")):
+                await env.start()
+                frames = [I.build_frame([I.pack_other(ord("S"))] * size, env.cfg, 1 + size * i) for i in range((out + 1) * (alone + 1) + 3)]
+                come = [0] + [(out + 1) * (k + 1) for k in range(alone)]
+                n = come[-1] + 1                                         # the packet behind the last one between two outages
+                items = [(30, frames[i], "ok") for i in come]
+                if end == "packet":                                      # one more outage, and then the line is well again
+                    n += out
+                    items += [(30, frames[i], "ok") for i in (n, n + 1)]
+                    n += 2
+                elif end == "heartbeats":
+                    n += out
+                    items += [(30, I.build_frame([], env.cfg, 1 + size * n), "ok")] * 2
+                else:                                                    # a number that is far too high, and then the line goes on as if nothing had been
+                    items += [(30, renumber(frames[n], 10_000), "ok"), (30, frames[n + 1], "ok"), (30, frames[n + 2], "ok")]
+                await env.play(line, items)
+                await env.drain(env.hold + 60)
+                rx = env.rx[line]
+                assert not rx.open and not rx.waiting and not (rx.unsure and end != "wrong"), (line, out, alone, end)
+                assert rx.put_off == (alone if out > 31 else end == "wrong"), (line, out, alone, end, rx.put_off)       # 124 messages are near enough for a proof
+                want = {1 + size * i + j for i in come for j in range(size)}
+                assert want <= set(rx.got) and want <= set(env.used), (line, out, alone, end, sorted(want - set(env.used))[:5])
+                env.check_union(dict(rx.got))
+                wrong = int((dut.cnt_ab_wrong_b if line else dut.cnt_ab_wrong_a).value)
+                assert wrong == (end == "wrong"), (line, out, alone, end, wrong)
 
 
 @cocotb.test()
