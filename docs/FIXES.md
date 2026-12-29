@@ -734,3 +734,21 @@ With two lines the reserve is small: +0.070 ns, within the spread of placements 
 - Packets that wait hold a tag each. A line that loses 128 messages and more again and again runs out of its seven tags sooner than before (finding 35, open).
 - A packet that is late by 128 messages or more, and comes just behind the end of one that waits, contradicts it. Lines that change the order of packets over such a distance are not covered by a test.
 - If one of two wrong numbers comes with the loss of the right packets next to it, finding 33 holds as before. Findings 33 to 36 stay open.
+
+## 14. Two receive lines: packets that wait are neither thrown away by one low number nor in the way of the ones behind them (audit findings 40 to 44; 2026-12-29)
+
+**The problem.** The fix of section 13 lets a packet wait if the next one of its line is 128 messages or more behind it. That has brought faults which the RTL before it (b1c2464) did not have: one number that is too low, a second copy, or a packet that comes late throws away everything that waits (40, 42, 44);
+a packet that waits hides the one behind it from the arbiter, so an order can wait for the next packet although both lines have brought its message (41); and a wrong number that says the place where the line stood before its outages is believed at once, so messages are used twice (43).
+
+### Targets, set before the work
+
+"Before" is b1c2464, the RTL without packets that wait. The numbers in brackets are those of 0146eb7, from the audit.
+
+1. Finding 41: with losses only, no message that both lines have brought is used later than before by more than `cfg_ab_hold` + 20 cycles: 0 in the audit's 3,600 random histories (3) and in 18,000 with other seeds (15). The order of its directed test leaves within 80 cycles (20,027; before 70).
+2. Finding 40: one wrong number costs no intact packet that waits. With line B dead none of 17,128 histories misses more than before (28), and in the directed test 0 of the k = 1 to 6 packets that wait are thrown away (2 to 7).
+3. Finding 42: a second copy costs nothing: none of 388 histories with line B dead misses more than before (36).
+4. Finding 43: no message is used twice in its directed history, with line B silent up to 264. Finding 44: a packet that is late by an outage costs no more than before.
+5. Section 13 keeps what it has reached: of the 4,096 pairs of flipped bits no more than 70 do harm, of the 42,336 pairs of wrong numbers no more than 3,813, of the single wrong numbers no more than 106 of 35,328, and 4,392 of 141,312 if line B loses a packet too; with losses only nothing is missing.
+6. While nothing waits, every packet is decided in the same cycle as today, and one that continues its line costs no cycle. With `AB` = 0 the framer is equivalent to the one before.
+7. Two lines meet 156.25 MHz in the default Vivado flow, without a block RAM more.
+8. Every planted fault is caught or shown to change nothing.
