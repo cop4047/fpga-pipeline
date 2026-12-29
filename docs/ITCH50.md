@@ -37,7 +37,10 @@ rule for packets that are ahead. In its place:
 
 - A packet that starts exactly where its line has got to is used at once. Any other one that brings something new is **in doubt**: its number may be wrong, and one wrong number must not cost what the other line brings.
   It waits in the hold FIFO, up to seven packets per line, until somebody decides:
-  - the next packet of its line: right if that one starts at the end of the packet in doubt, or behind it, else wrong. If the packet in doubt repeats a part of what the line has shown, only an exact fit counts;
+  - the next packet of its line: right if that one starts at the end of the packet in doubt, or fewer than 128 messages behind it (2^`FAR_W`), wrong if it starts in front of that end. If the packet in doubt repeats a part of what the line has shown, only an exact fit counts;
+  - if the next packet starts 128 or more behind it, that proves nothing: there may have been a long outage, or that number is wrong too. The packet in doubt goes on waiting, and the packets behind decide about it by the same rules. All packets that wait like this
+    get one verdict, and what proves a later packet right proves them too. A heartbeat that is said twice also does;
+  - messages that came in between under a wrong number count: a later packet that starts closer behind the one in doubt than there have been messages since contradicts it;
   - the other line, if it is in doubt about the same message with the same content, or if it is ahead for certain and has waited `cfg_ab_hold` cycles.
 - A wrong packet is thrown away and counts in `cnt_ab_wrong_a/b`. So does one that finds no place among the seven, or has a number of 2^63 or more. `cnt_far` only counts how many started 128 or more ahead.
 - A heartbeat that shows a loss is believed if both lines say the same, or if one line says it twice while the other one is not heard, and `cfg_ab_hold` cycles pass after that.
@@ -60,7 +63,7 @@ Behind that, `mdp_ab_arb` knows the number of the message that is due, 1 after a
 - `cfg_ab_hold` has to be longer than the lines lie apart. 0 gives up at once. And no more than 144 messages can wait (2^(`MSGQ_AW` + 1) - 112): enough for 1 us at the open, not for 10 us.
 - The latency counters start behind the crossing: 3 to 4 cycles are not in them.
 
-Why it is built like this and what it does not do: [FIXES.md](FIXES.md), 8 and 12.
+Why it is built like this and what it does not do: [FIXES.md](FIXES.md), 8, 12 and 13.
 
 ## Messages handled by the book
 

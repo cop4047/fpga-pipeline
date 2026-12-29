@@ -637,7 +637,7 @@ The better slack with two lines is no merit of the change: it lies within the sp
 
 - **Two wrong numbers in a row on one line count as two witnesses if the second one is larger, and this is worse than before the change.** A perfect other line is then silenced until a reset, the damage of finding 8. The audit found it while these results were being written (finding 37 on branch `audit/wt2`,
   commit 8134d21) [sim]: 1,829 of 4,096 pairs of one flipped bit each do it, 493 did before. It has not been run again here, but the framer says the same: any next number behind the one in doubt confirms it. The random traffic above (`liar`) never sends two wrong packets in a row, so no test here could see it.
-  Target 1 asks for one wrong packet and stays met. **Open, and the next thing to fix.** The same commit has four smaller holes (33 to 36).
+  Target 1 asks for one wrong packet and stays met. **Fixed since, see section 13.** The same commit has four smaller holes (33 to 36).
 - The audit also says (finding 32) that one of the 5 faults counted above as changing nothing, the high bits of the latency sum, does change it if the MAC stands still for 17 ms.
 - **The last packet behind a loss waits.** Until the next packet or heartbeat of its line, or until the other line brings its messages. A feed that goes quiet sends a heartbeat about once a second, so an order can come that much later. Finding 16 is therefore fixed but for this case.
 - **A line that loses packets and also gives a wrong number can still do harm, even if line B is perfect**: if the number points into what line A has just lost, the next packet of line A fits behind it, and nothing on line A says that it was wrong. The 10 of 60 runs above come from this traffic; only a compare of the contents with line B could tell. Not built: line B's copy may come later, and waiting for it would cost every packet behind a loss.
@@ -659,3 +659,72 @@ until a reset. Measured again before the change [simulation, `tests/witness`, RT
 5. With `AB` = 0 the framer is equivalent to the one before.
 6. Two lines meet 156.25 MHz in the default Vivado flow, without a block RAM more.
 7. Every planted fault is caught or shown to change nothing.
+
+### The change
+
+| Where the next packet starts, seen from the end of the packet in doubt | Before | Now |
+|---|---|---|
+| exactly there, or 1 to 127 messages behind | right | right, in the same cycle as before |
+| 128 or more behind | right: **that is finding 37** | nothing is decided. The packet waits, and the next one is in doubt now |
+| in front | wrong | wrong. And the new packet is compared with the newest one that waits, by the same rules |
+
+All packets that wait share one verdict, because the numbers of a line go up: what proves a later one right proves those in front of it. A heartbeat that is said twice counts as proof too. In hardware that is one more number per line, the end of the newest packet that waits
+(`prev_q`), and one more bit per tag in `mdp_ab_trust`.
+
+| | Packets wait (built) | The audit's idea: a witness less than 128 behind, else thrown away | Compare the text with line B |
+|---|---|---|---|
+| Two wrong numbers that have nothing to do with each other | no harm | no harm | no harm |
+| Intact packet between two outages of 128 messages and more | used | **thrown away**, also if line B is dead | used, if line B lives |
+| Latency of a packet that continues its line | none | none | none; for one behind a loss line B's delay |
+| Area | one 64-bit number, two counts and two compares per line | one flop per line | a store for the texts |
+
+**A hole in the first draft, found by its own new test.** `test_two_wrong_numbers` failed for the numbers 1 and 2^62 too high. The packet that is only 1 too high waited, the second one was found out by the third, and the third, right one started just behind the end of the first: so the first one was
+believed. With line B perfect up to 2 messages were missing or came under the wrong number [simulation]. But line A had brought two messages in between. If the first number were right, the third packet would have to start at least 2 further on. So the framer now counts the messages that came
+under other numbers (`since_q`, and `wild_n_q` for numbers of 2^63 and more, which had the same hole), and a packet that starts closer than that contradicts. The counts stop at 128, and a packet that comes twice counts once.
+
+### Results against the targets
+
+| Target | Result |
+|---|---|
+| 1. Two wrong numbers in a row on line A, line B perfect | **met** [sim]: 1,000 and 5,000, or 10^12 and 2 x 10^12 too much: nothing is missing. Of the 4,096 pairs of flipped bits 70 do harm, 69 of them silence the design |
+| 2. An intact packet between two large losses is used, also with line B dead | **met** [sim]: 170,292 histories of 5 packets with outages of 130 messages and 202,752 with small losses only: nothing that came intact is missing |
+| 3. One wrong number does no more harm than before | **met** [sim]: 106 of 35,328, and 4,392 of 141,312 if line B loses a packet too: the same numbers as before |
+| 4. No cycle more | **met** [sim]: 4 cycles for a packet that continues its line, and every latency that the pipeline tests record is the same |
+| 5. `AB` = 0 as before | **met** [formal]: the framers of 33f5fef and of today with `WITNESS` = 0 are equivalent, 2,310 of 2,310 points; with a planted difference the same check fails |
+| 6. Two lines meet 156.25 MHz in the default flow, no block RAM more | **met** [post-route, `syn/runs/58-two-wrong-two-lines`]: +0.070 ns, 0 of 96,484 endpoints failing; 45 RAMB36 + 1 RAMB18 |
+| 7. Every planted fault caught or shown to change nothing | **met** [sim, formal]: 909 faults in all suites, 903 caught, 6 change nothing; 95 of them are about two lines. `tests/witness` notices 27 of 27. At first four of the new faults survived, see below |
+
+### Attempts to break it
+
+| Doubt | Test | Outcome |
+|---|---|---|
+| Other pairs of wrong numbers still do harm | `witness two`: line B perfect, 28 x 28 distances from -6 to 2^63, packets of 0, 2 and 3 messages, six timings. What may do harm was written down before the first run [sim] | 42,336 histories, 3,813 with harm, and every one is of the two kinds that look right on line A alone, see the limits. The RTL before the second witness (93a0798): 20,034, of them 12,262 of other kinds |
+| The verdict comes late, for the wrong packet, or never | `test_messages_in_between`: eleven sequences on one line with the other one dead, results written down by hand; `test_packets_between_long_outages`, up to six packets that wait; `test_trust.py` against a list of packets | pass, with one and two core clocks |
+| Packets wait for something that never comes | proof for any length of time (`make -C formal check`, `a_wait`): while packets wait there is a number that the next one is compared with | holds |
+| Something else broke | 284 cocotb tests, ITCH-lite, replay tools, lint, all proofs; the audit's benches `witness` and `lines` | all pass; findings 33 to 36 are still there, as strict xfails |
+| Replays | 92 windows and bursts with one line; 5 with two lines that lose 1 % each, 1 us apart; 2 at 10 us [sim] | 92 of 92 bit-exact in RTL and C++; 5 of 5 give every result of the feed without losses, the control without a wait fails; 0 of 2 at 10 us (**still missed**, section 8), with the same 38 and 152 messages lost as before |
+
+**What the planted faults showed.** Four of the 95 faults about two lines survived at first. No test had asked what happens if the packet behind the first proof is wrong too, if a packet starts just behind one that waits, or if two stray packets are followed by the line where it was. Each has a sequence in
+`test_messages_in_between` now, and the design was right in all of them. A fifth changes nothing: it leaves a bit in `chain` that nobody reads any more, proved by induction on both versions side by side [formal].
+
+`agy` was asked for the independent review and gave none: its quota is used up until 2027-01-04. **So nobody but the author of the change has read it.**
+
+### What it costs
+
+| Build, default flow [post-route] | Run | Slack, ns | Before (section 12) | LUTs | Flip-flops |
+|---|---|---|---|---|---|
+| Two receive lines, 156.25 MHz | 58 | +0.070 | +0.098 | 30,823, before 30,182 | 17,474, before 17,286 |
+| One clock, 156.25 MHz | 59 | +0.497 | +0.497 | 20,772, before 20,772 | 13,566, before 13,566 |
+| The same netlist at 200 / 222 / 250 MHz | 59 | -0.075 (**missed**) / -0.606 (**missed**) / -0.836 (**missed**) | the same | | |
+| Two clocks, 156.25 / 250 MHz | 60 | +0.112 / -1.026 (**missed**) | +0.112 / -1.026 (**missed**) | 21,725, before 21,725 | 13,724, before 13,724 |
+
+With two lines the reserve is small: +0.070 ns, within the spread of placements (+0.011 to +0.130 ns for run 52). The limit is the reset net, one flop without logic, and not the new comparisons. With one line the three slacks of the sweep and the area have not moved, as the equivalence proof says.
+
+### Limits
+
+- **Two wrong numbers in a row still silence a perfect line B if they fit each other**: the second one starts 0 to 127 messages behind the end of the first. Line A alone then looks like a line that has lost something, and the arbiter believes it once line B has been silent for `cfg_ab_hold`. The same, with less harm, if
+  the second number says exactly where line A had got to. In both cases only a compare with line B's text could tell, as in finding 33.
+- **A packet between two large losses waits longer than before**: until two packets follow each other, or a heartbeat says the same number twice, or the other line brings its messages. Before, the next packet decided, whatever its number was.
+- Packets that wait hold a tag each. A line that loses 128 messages and more again and again runs out of its seven tags sooner than before (finding 35, open).
+- A packet that is late by 128 messages or more, and comes just behind the end of one that waits, contradicts it. Lines that change the order of packets over such a distance are not covered by a test.
+- If one of two wrong numbers comes with the loss of the right packets next to it, finding 33 holds as before. Findings 33 to 36 stay open.

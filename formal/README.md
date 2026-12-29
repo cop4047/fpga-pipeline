@@ -36,7 +36,7 @@ As built: 8 stocks, 64 levels, 4,096 sets of 4 orders. The smallest the design a
 
 - The trigger behind the best prices: price test, microprice, risk limits, the `fired` bit, trading halts.
 - Decoding: that the bytes of a message are read as docs/ITCH50.md says, and which reason a refusal reports.
-- That a packet in doubt gets the right verdict: the rule in the framer and `mdp_ab_trust` are tested, not proved.
+- That a packet in doubt gets the right verdict: the rule in the framer and `mdp_ab_trust` are tested, not proved. Proved is only that packets which were put off never wait without a number that the next packet is compared with (`frame_end.sv`).
 - That the arbiter is wired to the right signals, and the numbers that the framer gives the messages (an assertion in the framer checks them in simulation).
 - The framer (apart from `frame_end.sv`), the transmitter, the wiring in `mdp_itch_top.sv`, and Vivado's netlist.
 - Whatever the design does as documented and the exchange does not: findings 7 and 11 of the audit stay as they are.
