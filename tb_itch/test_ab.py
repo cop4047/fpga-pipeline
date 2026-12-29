@@ -486,24 +486,25 @@ async def test_long_outage(dut):
 
 @cocotb.test()
 async def test_heartbeat_reports_a_loss(dut):
-    """Finding 17: what both lines have lost is counted with the next heartbeat, not only with the next message.  If one line is dead the other one has to say it twice."""
+    """Finding 17: what both lines have lost is counted with the next heartbeat, not only with the next message.  If one line is dead the other one has to say it twice, and twice is
+    enough, also if the dead line has brought packets before (alive: how many)."""
     env = Env(dut)
-    for dead in (None, 0, 1):
+    for dead, alive in ((None, 0), (0, 0), (1, 0), (0, 2), (1, 2)):
         await env.start()
         fr = pairs(env.cfg, 4)
         beat = I.build_frame([], env.cfg, 9)
         items = fates(ok(fr), [3])
         lines = [items + [(500, beat, "ok")], items + [(500, beat, "ok")]]
         if dead is not None:
-            lines[dead] = fates(lines[dead], range(5))
+            lines[dead] = fates(lines[dead], range(alive, 5))
         await env.both(*lines, (0, 50))
         counted = (int(dut.cnt_gap.value), int(dut.cnt_ab_lost.value))
-        assert counted == ((1, 2) if dead is None else (0, 0)), (dead, counted)
+        assert counted == ((1, 2) if dead is None else (0, 0)), (dead, alive, counted)
         if dead is not None:
             await env.play(1 - dead, [(500, beat, "ok")])
             await env.drain(env.hold + 60)
+        assert (int(dut.cnt_gap.value), int(dut.cnt_ab_lost.value)) == (1, 2) and len(env.orders) == 3, (dead, alive)
         env.check_union()
-        assert (int(dut.cnt_gap.value), int(dut.cnt_ab_lost.value)) == (1, 2) and len(env.orders) == 3
 
 
 @cocotb.test()
@@ -520,6 +521,42 @@ async def test_last_packet_behind_a_loss_waits(dut):
     await env.drain(env.hold + 60)
     env.check_union()
     assert len(env.orders) == 4 and int(dut.cnt_ab_lost.value) == 2
+
+
+@cocotb.test()
+async def test_two_lines_vouch_for_each_other(dut):
+    """Both lines have lost the same packet, and the next one is the last one for now: neither line can confirm it, but they show the same.  It is used without a wait, although
+    each line has given the message a time stamp of its own."""
+    env = Env(dut)
+    for late in ((0, 50), (50, 0)):
+        await env.start()
+        items = fates(ok(pairs(env.cfg, 4)), [2])
+        for t in [cocotb.start_soon(env.play(i, items, late[i])) for i in (0, 1)]:
+            await t
+        for _ in range(env.hold // 2):
+            await RisingEdge(dut.clk)
+        assert len(env.orders) == 3 and int(dut.cnt_ab_lost.value) == 2, late
+        await env.drain()
+        a, b = env.rx
+        assert a.open == b.open and sorted(a.open) == [7, 8]
+        env.check_union({**a.got, **a.open})
+
+
+@cocotb.test()
+async def test_the_line_goes_on_without_the_stray_packet(dut):
+    """One line is dead.  On the other one comes a packet with a number that is too high, and behind it the same packet with the right one: the line goes on where it was, so the first
+    one was wrong.  Its messages are thrown away, and everything behind it is used."""
+    env = Env(dut)
+    for line in (0, 1):
+        await env.start()
+        fr = pairs(env.cfg, 6)
+        await env.play(line, ok(fr[:2] + [renumber(fr[2], 2)] + fr[2:]))
+        for _ in range(2 * env.hold):
+            await RisingEdge(dut.clk)
+        assert len(env.orders) == 6 and int(dut.cnt_ab_lost.value) == 0, line
+        assert [int(dut.cnt_ab_wrong_a.value), int(dut.cnt_ab_wrong_b.value)] == [int(line == i) for i in (0, 1)]
+        await env.drain()
+        env.check_union()
 
 
 @cocotb.test()

@@ -45,7 +45,8 @@ class Bench:
         self.jump_at = []
 
     async def run(self, lines, hold, ready=lambda t: True, press=lambda t: (False, False), limit=200000, beats=((), ()), rest=0):
-        """lines: for A and B a list of (cycle from which on the message can be there, number), and for a word in doubt also (cycle in which the line decides, right?, same text?).
+        """lines: for A and B a list of (cycle from which on the message can be there, number), and for a word in doubt also (cycle in which the line decides, right?, text).
+        text: True: the one of its number, False: another one, (n,): the one of message n, which is what a packet with a wrong number brings.
         beats: for A and B a list of (cycle, number or None): an intact packet, with a number: a heartbeat that says that messages in front of this number are missing.
         Runs until everything has been taken, and `rest` cycles more."""
         d, rng = self.d, self.rng
@@ -62,7 +63,7 @@ class Bench:
             pend = [h is not None and h[2] is not None and k is None for h, k in zip(here, known)]
             dead = [h is not None and h[2] is not None and k is False for h, k in zip(here, known)]
             r, pr = int(ready(t)), press(t)
-            text = [None if h is None else word(h[1]) ^ (not h[4]) for h in here]
+            text = [None if h is None else word(h[4][0]) if isinstance(h[4], tuple) else word(h[1]) ^ (not h[4]) for h in here]
             for i, (v, n, w, p, x, y) in enumerate(((d.a_valid, d.a_num, d.a_data, d.a_press, d.a_pend, d.a_dead), (d.b_valid, d.b_num, d.b_data, d.b_press, d.b_pend, d.b_dead))):
                 v.value = int(heads[i] is not None)
                 n.value = heads[i] if heads[i] is not None else rng.choice((self.due, self.due + 1, rng.getrandbits(64)))     # without `valid` it means nothing
@@ -126,6 +127,7 @@ class Bench:
             for i in (0, 1):
                 self.seen["vouched for: the other line has a hole"] += vouch[i]
             self.seen["vouched for: twins"] += twins
+            self.seen["same text, another number"] += all(open_) and heads[0] != heads[1] and text[0] == text[1]
             self.seen["same number, another text"] += all(open_) and heads[0] == heads[1] and text[0] != text[1]
             self.seen["wrong number thrown away"] += sum(dead)
             self.seen["thrown away while in doubt"] += sum(o and p for o, p in zip(old, pend))
@@ -290,6 +292,7 @@ async def test_words_in_doubt(dut):
             ("line B brings it without a doubt in between", [(0, 1), (3, 2, *good), (41, 3)], [(20, 2)], 5, [1, 2, 3]),
             ("both lines have lost 2 and show 3: two witnesses, no wait", [(0, 1), (3, 3, 900, True, True)], [(0, 1), (9, 3, 900, True, True)], 800, [1, 3]),
             ("the same number with another text is no witness", [(0, 1), (3, 3, *bad)], [(0, 1), (9, 3, 40, True, False)], 800, [1, 3]),
+            ("the same text under another number is no witness", [(0, 1), (3, 9, 40, False, (3,))], [(0, 1), (9, 3, 200, True, True)], 800, [1, 3]),
             ("line B is ahead for certain and has waited: the word in front of it is right", [(0, 1), (3, 3, 900, True, True)], [(0, 1), (3, 5)], 20, [1, 3, 5]),
             ("and one behind it is not touched", [(0, 1), (3, 9, 300, False, True)], [(0, 1), (3, 5)], 20, [1, 5])):
         await b.reset()
@@ -298,6 +301,14 @@ async def test_words_in_doubt(dut):
         await b.reset()
         await b.run([c, a], hold)
         assert b.out == want, f"{name}, lines the other way round: {b.out}"
+    # line A is ahead for certain and has waited for `hold` cycles, and just then line B shows a word in doubt: that one gets `hold` cycles of its own.  Here it is wrong, which
+    # line B says 10 cycles later.  The cycle in which both meet is one of these; the model in run() has the exact one
+    for at in range(18, 30):
+        a, c = [(0, 1), (3, 5)], [(0, 1), (at, 3, at + 10, False, True)]
+        for lines in ([a, c], [c, a]):
+            await b.reset()
+            await b.run(lines, 20)
+            assert b.out == [1, 5], f"word in doubt in cycle {at}: {b.out}"
 
 
 @cocotb.test()
@@ -322,6 +333,15 @@ async def test_heartbeats(dut):
             else:
                 assert b.jump_at == want, f"{name}: {b.jump_at}"
             assert int(dut.lost.value) == (3 if b.jump_at else 0)
+    # a line says 5 twice, and 9 for the first time in any cycle around the end of the wait: 5 may be believed, 9 never
+    ends = Counter()
+    for at in range(82, 102):
+        for turn in (0, 1):
+            beats = (((20, 5), (60, 5), (at, 9)), ())
+            await b.reset()
+            await b.run(first, 30, beats=beats[::-1] if turn else beats, rest=300)
+            ends[tuple(n for _, n in b.jump_at)] += 1
+    assert set(ends) == {(), (5,)}, ends
 
 
 @cocotb.test()
@@ -342,7 +362,7 @@ async def test_random_doubt(dut):
             for t, n in timetable(rng, nums, lag * i, loss, spread=rng.choice((2, 8))):
                 u = rng.random()
                 if u < 0.12:                                             # a wrong number: too high or too low
-                    out.append((t, max(1, n + rng.choice((-3, -1, 1, 2, 9, 500))), t + rng.choice((0, 1, 2, 5, 30, 90)), False, rng.random() < 0.5))
+                    out.append((t, max(1, n + rng.choice((-3, -1, 1, 2, 9, 500))), t + rng.choice((0, 1, 2, 5, 30, 90)), False, rng.choice((True, False, (n,), (n,)))))
                 elif u < 0.4:
                     out.append((t, n, t + rng.choice((0, 1, 2, 5, 30, 90)), True, rng.random() < 0.9))
                 else:
@@ -363,5 +383,5 @@ async def test_random_doubt(dut):
         total += len(b.out)
     dut._log.info(f"{total} messages; {dict(b.seen)}")
     for x in ("in step", "both ahead", "waited", "waited for a word in doubt", "press", "both lines say it", "one line says it twice", "vouched for: twins", "vouched for: the other line has a hole",
-              "same number, another text", "wrong number thrown away", "thrown away while in doubt", "clock stands still"):
+              "same number, another text", "same text, another number", "wrong number thrown away", "thrown away while in doubt", "clock stands still"):
         assert b.seen[x] > 20, (x, b.seen[x])

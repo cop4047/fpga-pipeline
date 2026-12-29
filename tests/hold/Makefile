@@ -13,7 +13,7 @@ NEW    := $(if $(shell grep -l rp_p2 $(ROOT)/rtl/mdp_pkt_fifo.sv),$(ROOT),build/
 OLD    := build/$(OLDREV)
 NAMES  := mdp_fifo mdp_pkt_fifo mdp_sync2 mdp_async_fifo mdp_rst_sync mdp_ptp_rtc mdp_lat_stats mdp_lat_hist mdp_itch_unit mdp_itch_frame mdp_itch_book mdp_ouch_tx mdp_tx_fifo mdp_rx_cdc mdp_ab_trust mdp_ab_arb \
           mdp_ouch_rx mdp_order_track mdp_itch_top
-FILES  := $(NAMES:%=rtl/%.sv)
+FILES  := $(NAMES:%=rtl/%.sv)                           # mdp_ab_trust is newer than OLDREV
 FIFO   := rtl/mdp_pkt_fifo.sv
 J      ?= 4
 .PHONY: check faults both paths clean
@@ -21,7 +21,7 @@ J      ?= 4
 check faults both: $(NEW)/$(FIFO) $(OLD)/$(FIFO)
 	NEW=$(abspath $(NEW)/$(FIFO)) OLD=$(abspath $(OLD)/$(FIFO)) python3 -B prove.py $@ -j $(J)
 
-paths: $(FILES:%=$(NEW)/%) $(FILES:%=$(OLD)/%)
+paths: $(FILES:%=$(NEW)/%) $(patsubst %,$(OLD)/%,$(filter-out rtl/mdp_ab_trust.sv,$(FILES)))
 	NEW=$(abspath $(NEW)) OLD=$(abspath $(OLD)) NAMES="$(NAMES)" python3 -B paths.py
 
 build/%:

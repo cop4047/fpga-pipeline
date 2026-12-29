@@ -44,7 +44,7 @@ def netlist(name, src):
     out = os.path.join(HERE, "build", name)
     os.makedirs(out, exist_ok=True)
     names = re.search(r"^NAMES := ((?:.*\\\n)*.*)", open(os.path.join(HERE, "Makefile")).read(), re.M).group(1).replace("\\\n", " ").split()
-    files = [src.get(n, os.path.join(src[""], "rtl", n + ".sv")) for n in names]
+    files = [src.get(n, os.path.join(src[""], "rtl", n + ".sv")) for n in names if n in src or os.path.exists(os.path.join(src[""], "rtl", n + ".sv"))]             # mdp_ab_trust is newer than some; a module that is needed and missing stops Yosys
     script = (f"read_slang --unroll-limit=100000 -DSYNTHESIS -G ASYNC_CORE=1 -G AB=1 --top mdp_itch_top {' '.join(files)}; hierarchy -check -top mdp_itch_top; proc; flatten; opt_expr; opt_clean; "
               f"memory_collect; opt_dff; opt_clean; techmap; simplemap; opt_expr; opt_clean; write_json {out}/net.json")
     with open(f"{out}/yosys.txt", "w") as f:

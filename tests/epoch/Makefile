@@ -15,16 +15,17 @@ OLD  := build/5846ea0
 NAMES := mdp_fifo mdp_pkt_fifo mdp_sync2 mdp_async_fifo mdp_rst_sync mdp_ptp_rtc mdp_lat_stats mdp_lat_hist mdp_itch_unit mdp_itch_frame mdp_itch_book mdp_ouch_tx mdp_tx_fifo mdp_rx_cdc mdp_ab_trust mdp_ab_arb \
          mdp_ouch_rx mdp_order_track mdp_itch_top
 FILES := $(NAMES:%=rtl/%.sv)
+OLDF  := $(filter-out rtl/mdp_ab_trust.sv,$(FILES))              # that one is newer than OLD
 J    ?= 4
 .PHONY: check before cross open faults faults-gate faults-cross faults-port clean
 
 check: $(FILES:%=$(SRC)/%)
 	SRC=$(abspath $(SRC)) python3 -B prove.py check -j $(J)
 
-before: $(FILES:%=$(OLD)/%)
+before: $(OLDF:%=$(OLD)/%)
 	SRC=$(abspath $(OLD)) OPT=-DBEFORE python3 -B prove.py check -j $(J)
 
-cross: $(FILES:%=$(SRC)/%) $(FILES:%=$(OLD)/%)
+cross: $(FILES:%=$(SRC)/%) $(OLDF:%=$(OLD)/%)
 	SRC=$(abspath $(SRC)) OLD=$(abspath $(OLD)) python3 -B crossings.py check
 
 open: $(FILES:%=$(SRC)/%)
