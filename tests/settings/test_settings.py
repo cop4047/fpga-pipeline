@@ -19,6 +19,11 @@ Fixed before the first run:
     although the feed has said that it is halted.  Refuted if none does.  Controls: with a reset none leaves; with the old name left in place the first case brings the order for AAPL, which is right
 Left out: the base price (needs a reset, documented), a new session whose numbers start at 1 (docs/research/SHARED.md, 5), changes while messages or orders are in the design (excluded by the documents), cfg_ab_hold,
 cfg_pos_en, the clock settings, metastability.
+
+Added after the first run, which confirmed suspicion 30 and showed no difference otherwise; none of the promises above changed.  `agy` had read the bench and missed two things: packets with the port or the session from
+before a change, which have to count as bad and do nothing else; and two more cases of a new name, both of which lose an order that is due: the old stock has used up the trigger, or the limit on the exposure.
+One of the planted faults showed a third hole: a new session differed from the old one in every byte, so a design that compares only some of them passed; now half of them differ in one bit.
+Of the times measured the first run gave 0 for everything but threshold and collar, and that is asked for since.
 """
 import os
 import subprocess
@@ -61,7 +66,7 @@ def test_random_changes(build):
     assert all(r for r, _ in rs), next(e for r, e in rs if not r)
     total = {k: sum(r[k] for r, _ in rs) for k in rs[0][0]}
     print(build, total)
-    assert min(total[f"m_{f}"] for f in FIELDS) >= 100 and total["silent"] >= 100, total
+    assert min(total[f"m_{f}"] for f in FIELDS) >= 100 and min(total["silent"], total["strangers"]) >= 100, total
 
 
 @BUILDS
@@ -81,12 +86,13 @@ def test_how_long_a_change_takes(build):
                 low, high = (low, mid) if ok(mid) else (mid, high)
         took[f] = high
     print(build, took)
+    assert not any(k for f, k in took.items() if f not in ("buy", "collar")), took
 
 
 def name(build, how, case):
     r, e = call(build, "name", how, case)
     control(r, e)
-    control(r["before"] == 0 and r["at_change"] == 0, r)
+    control(r["before"] == (case in ("used", "limit")) and r["at_change"] == 0, r)
     return r
 
 
@@ -94,8 +100,9 @@ def name(build, how, case):
 def test_controls_of_the_names(build):
     r = name(build, "stay", "offer")
     assert (r["after"], r["new_stock"], r["level"]) == (1, 0, 30), r
-    for case in ("offer", "halt"):
-        assert name(build, "reset", case)["after"] == 0
+    for case, orders in (("offer", 0), ("halt", 0), ("used", 1), ("limit", 1)):
+        r = name(build, "reset", case)
+        assert (r["after"], r["new_stock"]) == (orders, orders), (case, r)
 
 
 @bug(30, "a new name in the watch list takes over the book of the old one")
@@ -114,3 +121,13 @@ def test_bug_a_new_name_takes_over_the_trading_state(build):
     print(build, r)
     control(r["after"] == 0 or (r["new_stock"], r["level"]) == (1, 30), r)
     assert r["after"] == 0, r
+
+
+@bug(30, "a new name in the watch list finds the trigger used up, or the limit, by the old one")
+@BUILDS
+@pytest.mark.parametrize("case", ["used", "limit"])
+def test_bug_a_new_name_loses_its_order(build, case):
+    r = name(build, "live", case)
+    print(build, case, r)
+    control(r["after"] or (r["refused"], r["reason"]) == ((1, 4) if case == "limit" else (0, 0)), r)      # 4: the exposure
+    assert (r["after"], r["new_stock"], r["level"]) == (1, 1, 19), r

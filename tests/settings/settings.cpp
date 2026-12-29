@@ -3,7 +3,8 @@
 //
 //   settings run SEED MESSAGES [SETTLE [FIELD]]   random traffic, stopped and drained every few hundred messages; then some settings change, SETTLE cycles of the book's clock pass, and it goes on.
 //                                                 SETTLE: two walks over all levels and 16 cycles unless given.  FIELD: only this one changes (its number in NAMES)
-//   settings name HOW CASE                        one place of the watch list gets another stock.  HOW: live, reset (the same with a reset), stay (only the threshold changes).  CASE: offer, halt
+//                                                 After a change of the feed's port or session some packets still come with the old ones, and must count as bad
+//   settings name HOW CASE                        one place of the watch list gets another stock.  HOW: live, reset (the same with a reset), stay (only the threshold changes).  CASE: offer, halt, used, limit
 // Exit code 0: no difference, and a line RESULT.  1: a difference, printed with the messages in front of it.
 #define STORM_PARTS
 #include "../random/storm.cpp"
@@ -34,7 +35,7 @@ void copy(Cfg& to, const Cfg& from, int f) {
 struct Live : Bench {
     using Bench::Bench;
     uint32_t ox_first = 1;                                                   // cfg_ox_first of the last reset
-    uint64_t changes[FIELDS] = {}, matter[FIELDS] = {}, silent = 0;          // matter: decisions that would have been different with the old value.  silent: two changes with no message in between
+    uint64_t changes[FIELDS] = {}, matter[FIELDS] = {}, silent = 0, strangers = 0;      // strangers: packets with the port or the session from before a change.  matter: decisions that would have been different with the old value.  silent: two changes with no message in between
     Cfg old;                                                                 // the settings in front of the last change
     unsigned mask = 0;                                                       // what the last change has changed
 
@@ -63,7 +64,7 @@ struct Live : Bench {
     void end() {                                                             // finish() without the C++ port, which copies its settings when it is made
         drain();
         const std::pair<const char*, std::array<uint32_t, 2>> v[] = {
-            {"cnt_frm_good", {d.cnt_frm_good, n.good}}, {"cnt_frm_bad", {d.cnt_frm_bad, n.bad}}, {"cnt_fcs", {d.cnt_fcs, n.fcs}}, {"cnt_hb", {d.cnt_hb, n.hb}}, {"cnt_gap", {d.cnt_gap, 0}}, {"cnt_dup", {d.cnt_dup, 0}},
+            {"cnt_frm_good", {d.cnt_frm_good, n.good}}, {"cnt_frm_bad", {d.cnt_frm_bad, n.bad}}, {"cnt_trunc", {d.cnt_trunc, 0}}, {"cnt_far", {d.cnt_far, 0}}, {"cnt_fcs", {d.cnt_fcs, n.fcs}}, {"cnt_hb", {d.cnt_hb, n.hb}}, {"cnt_gap", {d.cnt_gap, 0}}, {"cnt_dup", {d.cnt_dup, 0}},
             {"cnt_msg", {d.cnt_msg, n.msgs}}, {"cnt_ign", {d.cnt_ign, n.ign}}, {"cnt_drop", {d.cnt_drop, n.drop}}, {"cnt_ord", {d.cnt_ord, n.ord}}, {"cnt_rej", {d.cnt_rej, n.rej}}, {"cnt_ovf", {d.cnt_ovf, n.lost}},
             {"cnt_kill", {d.cnt_kill, 0}}, {"lat_cnt", {d.lat_cnt, n.sent}}, {"orders on the wire", {n.sent + n.lost, n.ord}}, {"ox_next", {d.ox_next, ox_first}}};
         for (const auto& [name, x] : v) if (x[0] != x[1]) fail("%s is %u, expected %u", name, x[0], x[1]);
@@ -104,6 +105,11 @@ void change(Live& t, Rng& r, unsigned mask) {
     x.kill = p(20);
     x.x_guard = p(50);
     if (mask >> QTY & 1) x.qty = p(70) ? uint32_t(1 + n(400)) : x.qty; else x.qty = c.qty;
+    if (p(50)) {                                                             // the next session often differs in one character only
+        std::copy(c.session, c.session + 10, x.session);
+        x.session[n(10)] ^= uint8_t(1u << n(8));
+        if (p(50)) x.md_dport = c.md_dport;
+    }
     x.max_qty = p(50) ? 0xFFFFFFFF : x.qty + uint32_t(n(3)) - 1;
     const uint64_t sent = t.ref->sent[n(uint64_t(SYMS))];                    // the limit often lands near what one of the stocks has already used up, above it or below
     x.max_exp = p(40) ? 0xFFFFFFFF : uint32_t(std::min<uint64_t>(0xFFFFFFFF, sent + x.qty * n(8) + n(3) - (sent ? 1 : 0)));
@@ -160,6 +166,17 @@ int random_run(uint64_t seed, long total, long settle, int only) {
                     os.push_back(o);
                 }
                 const Bytes f = t->packet(ms, 0);
+                if ((t->mask >> FEED & 1) && p(10)) {                        // the same packet from the feed that is not wanted any more: it changes nothing but cnt_frm_bad
+                    Bytes x = f;
+                    const int which = 1 + int(n(3));
+                    if (which & 1) put(&x[36], t->old.md_dport, 2);
+                    if (which & 2) std::copy(t->old.session, t->old.session + 10, &x[42]);
+                    if (!std::equal(x.begin(), x.begin() + 62, f.begin())) {
+                        t->send(x.data(), x.size() - 64, false, 0, {}, {});
+                        t->n.good--; t->n.hb--; t->n.bad++;
+                        t->strangers++;
+                    }
+                }
                 t->send(f.data(), f.size() - 64, false, 0, ms, os);
                 todo -= long(ms.size());
                 if (p(30)) t->idle(long(n(20)));
@@ -174,8 +191,8 @@ int random_run(uint64_t seed, long total, long settle, int only) {
         }
         t->end();
     }
-    std::printf("RESULT messages=%llu episodes=%d orders=%llu rejects=%llu lost=%llu cycles=%llu silent=%llu", (unsigned long long)t->messages, t->episode, (unsigned long long)t->orders,
-                (unsigned long long)t->rejects, (unsigned long long)t->lost, (unsigned long long)t->cycles, (unsigned long long)t->silent);
+    std::printf("RESULT messages=%llu episodes=%d orders=%llu rejects=%llu lost=%llu cycles=%llu silent=%llu strangers=%llu", (unsigned long long)t->messages, t->episode, (unsigned long long)t->orders,
+                (unsigned long long)t->rejects, (unsigned long long)t->lost, (unsigned long long)t->cycles, (unsigned long long)t->silent, (unsigned long long)t->strangers);
     for (int f = 0; f < FIELDS; f++) std::printf(" c_%s=%llu m_%s=%llu", NAMES[f], (unsigned long long)t->changes[f], NAMES[f], (unsigned long long)t->matter[f]);
     std::printf("\n");
     return 0;
@@ -197,16 +214,25 @@ Msg action(uint64_t stock, char state) {
     put(&m.b[11], stock, 8); m.b[19] = uint8_t(state);
     return m;
 }
+Msg gone(uint64_t ref) {
+    Msg m;
+    m.len = 19;
+    m.b[0] = 'D';
+    put(&m.b[11], ref, 8);
+    return m;
+}
 int name(const std::string& how, const std::string& what) {
     auto t = std::make_unique<Live>(1);
     int orders = 0;
     uint64_t stock = 0;
     uint32_t px = 0;
+    int reason = 0;                                                          // of the last refusal by the risk gate
     // the design without the comparison
     auto step = [&] {
         auto& d = t->d;
         d.clk = 0; d.eval();
-        if (TWO) for (t->edge += 6400; t->core <= t->edge; t->core += t->core_period) { d.clk_core = 0; d.eval(); d.clk_core = 1; d.eval(); }
+        if (TWO) for (t->edge += 6400; t->core <= t->edge; t->core += t->core_period) { d.clk_core = 0; d.eval(); if (d.tap_rej_valid) reason = d.tap_rej_reason; d.clk_core = 1; d.eval(); }
+        else if (d.tap_rej_valid) reason = d.tap_rej_reason;
         if (d.m_tvalid) {
             for (int i = 0; i < 8 && t->beat * 8 + i < 91; i++) t->got[size_t(t->beat * 8 + i)] = uint8_t(d.m_tdata >> (8 * i));
             t->beat++;
@@ -226,16 +252,18 @@ int name(const std::string& how, const std::string& what) {
         }
         rest(400);
     };
-    const bool halt = what == "halt";
+    const bool halt = what == "halt", used = what == "used", limit = what == "limit";
     Cfg c;
     for (int i = 0; i < SYMS; i++) c.watch[i] = 0x2020202020202020ull + uint64_t(i);
     c.watch[0] = OLD;
     c.base_px = 1'500'000;
     const auto at = [](int level) { return 1'500'000 + uint32_t(level) * STEP; };
     c.buy_px = at(25);
+    if (limit) c.max_exp = 100;                                              // one order
     t->d.cfg_ox_first = 1;
     t->start(c);
     if (halt) { say(action(NEW, 'H')); say(action(OLD, 'T')); }              // the new stock is halted.  It is not on the list yet, so the design does not hear it
+    else if (used || limit) { say(offer(1, OLD, at(20))); if (limit) say(gone(1)); }          // brings an order for the old stock.  used: the offer stays, limit: it is taken back
     else say(offer(1, OLD, at(30)));                                         // above the threshold: no order
     const int before = orders;
     rest(2000);
@@ -248,8 +276,8 @@ int name(const std::string& how, const std::string& what) {
     }
     rest(4000);
     const int quiet = orders;
-    say(offer(2, how == "stay" ? OLD : NEW, at(halt ? 30 : 50)));            // case offer: above the threshold, nobody sells the new stock at 40 or below.  Case halt: below it
-    std::printf("RESULT before=%d at_change=%d after=%d new_stock=%d level=%d\n", before, quiet - before, orders - quiet, stock == NEW, orders ? int((px - at(0)) / STEP) : -1);
+    say(offer(2, how == "stay" ? OLD : NEW, at(halt ? 30 : used || limit ? 19 : 50)));   // case offer: above the threshold, nobody sells the new stock at 40 or below.  Other cases: below it
+    std::printf("RESULT before=%d at_change=%d after=%d new_stock=%d level=%d refused=%u reason=%d\n", before, quiet - before, orders - quiet, stock == NEW, orders ? int((px - at(0)) / STEP) : -1, unsigned(t->d.cnt_rej), reason);
     return 0;
 }
 }  // namespace
@@ -258,6 +286,6 @@ int main(int argc, char** argv) {
     const std::vector<std::string> a(argv + 1, argv + argc);
     if (a.size() >= 3 && a[0] == "run") return random_run(std::stoull(a[1]), std::stol(a[2]), a.size() > 3 ? std::stol(a[3]) : 2 * SYMS * LEVELS + 16, a.size() > 4 ? std::stoi(a[4]) : -1);
     if (a.size() == 3 && a[0] == "name") return name(a[1], a[2]);
-    std::fprintf(stderr, "settings run SEED MESSAGES [SETTLE [FIELD]] | settings name live|reset|stay offer|halt\n");
+    std::fprintf(stderr, "settings run SEED MESSAGES [SETTLE [FIELD]] | settings name live|reset|stay offer|halt|used|limit\n");
     return 2;
 }
