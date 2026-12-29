@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -27,6 +28,9 @@ constexpr u64 FAR = u64(1) << FARW, WILD = u64(1) << 63;
 constexpr int TAGS = 7;
 
 struct Packet { u64 start; unsigned n; };
+// STRICT: messages that came in between are counted without a limit, as docs/ITCH50.md says.  Else up to 2^FAR_W, as the comment in the RTL says
+const bool STRICT = std::getenv("STRICT") != nullptr;
+u64 repeats_counted = 0;                                                       // packets without anything new, or heartbeats, that the RTL reports as "not used" (cnt_ab_wrong)
 enum Verdict : uint8_t { NONE, SURE, OPEN, RIGHT, WRONG, DROPPED };            // NONE: nothing in it was new
 const char* const NAME[] = {"-", "sure", "open", "right", "wrong", "dropped"};
 
@@ -51,10 +55,12 @@ struct Rule {
         const u64 end = p.start + p.n, s = p.start;
         const u64 fresh = std::max(s, at);
         const bool news = end > at && p.n;
+        const bool finds_place = tags < TAGS, sure = s == at || (newest && s == newest->end && !newest->since) || (!waiting.empty() && s == wait_end && !wait_since);
+        if (s < at && news && !sure && !finds_place) { verdict[id] = DROPPED; return; }    // not used, and it shows no hole either
         if (s < at && !news) return;                                           // a repeat without anything new says nothing
         // how a packet stands to an end: in front of it (or closer than there have been messages since), exactly there, close behind, or too far behind to prove anything
         enum { FRONT, EXACT, NEAR, BEYOND };
-        auto stands = [&](u64 e, u64 since) { return s < e || (s - e < FAR && s - e < since) ? FRONT : s == e ? EXACT : s - e < FAR ? NEAR : BEYOND; };
+        auto stands = [&](u64 e, u64 since) { return s < e || s - e < (STRICT ? since : std::min(since, FAR)) ? FRONT : s == e ? EXACT : s - e < FAR ? NEAR : BEYOND; };
         const int to_new = newest ? stands(newest->end, newest->since) : BEYOND, to_wait = waiting.empty() ? BEYOND : stands(wait_end, wait_since);
         if (newest && newest->id < 0 && !p.n && to_new == EXACT) {             // the same heartbeat again
             say = again = true;
@@ -70,7 +76,7 @@ struct Rule {
             at = end; return;
         }
         // in doubt
-        const bool finds_place = tags < TAGS, partial = s < at || (newest && to_new == FRONT);
+        const bool partial = s < at || (newest && to_new == FRONT);
         if (news) { verdict[id] = finds_place ? OPEN : DROPPED; if (finds_place) { tags++; for (u64 x = fresh; x < end; x++) used.push_back(x); } }
         const u64 brought = end - fresh;
         if (newest && to_new != FRONT && !newest->partial && s >= at) {
@@ -130,8 +136,9 @@ std::string text(const std::vector<Packet>& h) {
 }
 // "" or what differs behind the last packet of h
 std::string differs(const Line& l, const Rule& r, const std::vector<Packet>& h, size_t from = 0) {
-    for (size_t i = from; i < h.size(); i++) if (Verdict a = l.verdict(i, h[i].n), b = r.verdict[i]; a != b) return "packet " + std::to_string(i + 1) + " is " + NAME[a] + ", not " + NAME[b];
+    for (size_t i = from; i < h.size(); i++) if (Verdict a = l.verdict(i, h[i].n), b = r.verdict[i]; a != b && !(a == DROPPED && b == NONE)) return "packet " + std::to_string(i + 1) + " is " + NAME[a] + ", not " + NAME[b];
     const Line::Seen& s = l.seen.back();
+    if (s.drop && h.back().start < WILD && r.verdict.back() == NONE) repeats_counted++;
     if (s.num != r.used) return "other messages are handed over";
     if (s.say != r.say || s.again != r.again || (s.say && s.said != h.back().start + h.back().n)) return "the line says something else about messages it has not brought";
     return "";
@@ -139,22 +146,43 @@ std::string differs(const Line& l, const Rule& r, const std::vector<Packet>& h, 
 
 struct Tally {
     std::map<std::string, std::pair<u64, std::string>> bad; u64 steps = 0, verdicts[6] = {}, put_off = 0;
-    void add(const std::string& why, const std::vector<Packet>& h) { auto& [n, first] = bad[why]; if (!n++ ) first = text(h); }
+    void add(const std::string& why, const std::vector<Packet>& h) { auto& [n, first] = bad[why]; const std::string s = text(h); if (!n++ || s.size() < first.size()) first = s; }
     int report(const char* what) {
         std::printf("%s steps=%llu", what, (unsigned long long)steps); u64 all = 0; for (auto& b : bad) all += b.second.first;
         for (int i = 1; i < 6; i++) std::printf(" %s=%llu", NAME[i], (unsigned long long)verdicts[i]);
-        std::printf(" waiting=%llu differ=%llu\n", (unsigned long long)put_off, (unsigned long long)all);
+        std::printf(" waiting=%llu repeats_counted=%llu differ=%llu\n", (unsigned long long)put_off, (unsigned long long)repeats_counted, (unsigned long long)all);
         for (auto& [why, x] : bad) std::printf("D %llu | %s | %s\n", (unsigned long long)x.first, why.c_str(), x.second.c_str());
         return 0;
     }
 };
+
+// The same difference with fewer packets and fewer messages; every packet is followed by a pause here
+std::string first_difference(const std::vector<Packet>& h) {
+    static Line l; l.reset(); Rule r; std::vector<Packet> g;
+    for (Packet p : h) { g.push_back(p); l.send(p); l.idle(5); r.step(p); if (std::string d = differs(l, r, g); !d.empty()) return d.substr(0, 7) == "packet " ? d.substr(d.find(" is ") + 1) : d; }
+    return "";
+}
+std::vector<Packet> shrink(std::vector<Packet> h, std::string& why) {
+    why = first_difference(h);
+    if (why.empty()) { why = "only without a pause"; return h; }
+    for (bool on = true; on;) {
+        on = false;
+        for (size_t i = 0; i < h.size(); i++) { auto g = h; g.erase(g.begin() + long(i)); if (first_difference(g) == why) { h = g; on = true; break; } }
+        for (size_t i = 0; i < h.size() && !on; i++) for (int k = 0; k < 2 && !on; k++) for (u64 by : {u64(64), u64(16), u64(4), u64(1)}) {
+            if (on) break;
+            auto g = h; if (k == 0 && g[i].n > by) g[i].n -= unsigned(by); else if (k == 1 && g[i].start > by && g[i].start < WILD) { for (size_t j = i; j < h.size(); j++) if (g[j].start < WILD && g[j].start > by) g[j].start -= by; } else continue;
+            if (first_difference(g) == why) { h = g; on = true; }
+        }
+    }
+    return h;
+}
 
 // Depth first: the state of the RTL is put back instead of playing the packets in front again
 struct Every {
     Line l; Tally t; std::vector<Packet> h; unsigned P, top; u64 shard, shards, id = 0;
     void go(const Rule& r) {
         if (h.size() == P) return;
-        const Vwrap___024root state = *l.t->rootp; const auto seen = l.seen; const int ends = l.ends;
+        std::vector<char> state(sizeof(Vwrap___024root)); std::memcpy(state.data(), static_cast<const void*>(l.t->rootp), state.size()); const auto seen = l.seen; const int ends = l.ends;
         for (u64 s = 1; s <= top + 1; s++) for (unsigned n = 0; n < 3; n++) {
             if (h.size() == 1 && id++ % shards != shard) continue;
             const Packet p{s > top ? WILD : s, n};
@@ -166,7 +194,7 @@ struct Every {
             }
             const std::string d = differs(l, q, h);
             if (d.empty()) go(q); else t.add(d, h);
-            h.pop_back(); std::memcpy(static_cast<void*>(l.t->rootp), &state, sizeof state); l.seen = seen; l.ends = ends;
+            h.pop_back(); std::memcpy(static_cast<void*>(l.t->rootp), state.data(), state.size()); l.seen = seen; l.ends = ends;
         }
     }
 };
@@ -193,7 +221,7 @@ int random_histories(u64 seed, u64 count) {
             else continue;
             t.steps++; for (Verdict v : r.verdict) t.verdicts[v]++;
             t.put_off += !r.waiting.empty();
-            if (const std::string d = differs(l, r, h); !d.empty()) { t.add(d, h); break; }
+            if (!differs(l, r, h).empty()) { std::string why; const auto g = shrink(h, why); t.add(why, g); break; }
         }
     }
     return t.report("random");

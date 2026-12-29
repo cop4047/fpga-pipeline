@@ -12,6 +12,8 @@ PY   := python3 -B
 SRC  := $(if $(shell grep -l w_keep $(ROOT)/rtl/mdp_itch_frame.sv),$(ROOT)/rtl,build/$(REV)/rtl)
 NAMES := mdp_itch_unit mdp_itch_frame mdp_ab_trust
 export RTL_FILES = $(abspath $(NAMES:%=$(SRC)/%.sv))
+TESTS := $(ROOT)/tests
+TOP := mdp_ab_trust mdp_fifo mdp_pkt_fifo mdp_sync2 mdp_async_fifo mdp_rst_sync mdp_ptp_rtc mdp_lat_stats mdp_lat_hist mdp_itch_unit mdp_itch_frame mdp_itch_book mdp_ouch_tx mdp_tx_fifo mdp_rx_cdc mdp_ab_arb mdp_ouch_rx mdp_order_track mdp_itch_top
 export J
 # $(1): RTL, $(2): FAR_W, $(3): more options
 BUILD = verilator --cc --exe --build -j 4 -O3 -MAKEFLAGS "OPT_FAST=-O2 OPT_GLOBAL=-O2" --assert --x-initial unique -Wno-fatal -Wno-lint -Wno-style --top-module wrap -GFAR_W=$(2) $(3) \
@@ -21,7 +23,7 @@ BUILD = verilator --cc --exe --build -j 4 -O3 -MAKEFLAGS "OPT_FAST=-O2 OPT_GLOBA
 
 check: build
 	$(PY) -m pytest -q -s -rxX -p no:cacheprovider test_verdict.py
-build: build/new2/verdict build/new7/verdict build/before2/verdict
+build: build/new2/verdict build/new7/verdict build/before2/verdict build/new/putoff build/before/putoff build/new/overtake build/before/overtake build/idea2/verdict build/idea/putoff
 faults: build
 	$(PY) faults.py
 build/new%/verdict: $(NAMES:%=$(SRC)/%.sv) wrap.sv verdict.cpp Makefile
@@ -38,3 +40,22 @@ build/$(BASE)/rtl/%.sv:
 	git -C $(ROOT) show $(BASE):rtl/$*.sv > $@.part && mv $@.part $@
 clean:
 	rm -rf build
+
+# the whole design with a small book, driven by the benches of tests/putoff and tests/overtake: the findings have to show there too
+build/new/putoff build/new/overtake: $(TOP:%=$(SRC)/%.sv)
+build/before/putoff build/before/overtake: $(TOP:%=build/$(BASE)/rtl/%.sv)
+WHOLE = mkdir -p $(1).d && verilator --cc --exe --build -j 4 -O3 -MAKEFLAGS "OPT_FAST=-O2 OPT_GLOBAL=-O2" --assert --x-initial unique -Wno-fatal -Wno-lint -Wno-style --top-module mdp_itch_top \
+	-GAB=1 -GSYM_W=1 -GLVL_W=5 -GORD_AW=7 -GORDQ_AW=3 -CFLAGS "-O2 -std=c++20 -Wno-unused-function" --Mdir $(1).d -o $(abspath $(1)) $(2) $(abspath $(filter %.sv,$^)) $(3) > $(1).log 2>&1 || (tail -8 $(1).log; false)
+build/%/putoff: $(TESTS)/putoff/putoff.cpp $(TESTS)/witness/witness.cpp Makefile
+	$(call WHOLE,$@,$(TESTS)/witness/witness.vlt,$<)
+build/%/overtake: $(TESTS)/overtake/overtake.cpp $(TESTS)/twins/twins.cpp Makefile
+	$(call WHOLE,$@,$(TESTS)/twins/twins.vlt,$<)
+
+# the idea of finding 43, on a copy (idea.py)
+build/idea/rtl/%.sv: $(SRC)/%.sv idea.py
+	@mkdir -p $(@D)
+	$(if $(filter mdp_itch_frame,$*),$(PY) idea.py $< $@,cp $< $@)
+build/idea2/verdict: $(NAMES:%=build/idea/rtl/%.sv) wrap.sv verdict.cpp Makefile
+	mkdir -p $(@D)
+	$(call BUILD,$(abspath $(filter %.sv,$(filter-out wrap.sv,$^))),2,+define+PUT_OFF)
+build/idea/putoff: $(TOP:%=build/idea/rtl/%.sv)
