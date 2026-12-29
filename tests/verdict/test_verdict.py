@@ -21,6 +21,11 @@ Found by the comparison: a repeat that arrives while no place is free counts as 
 Corrected after the first run, in the reference: with no place free, a packet that starts in front of where the line has got to is ignored; the text does not say what it does to the packet in doubt.  And the
 limit of S44 had been in it from the start, which would have hidden S44: now STRICT=1 plays the text and without it the comment in the RTL.  No promise was changed.
 test_bug_* are strict xfails, open findings of docs/AUDIT.md: green while the bug is there, red once it is fixed.
+
+Fixed on 2026-12-29 (docs/FIXES.md, 14): findings 43 and 44.  Their tests guard the fix now, and the reference in verdict.cpp has the rule of that fix.  What changed in the tests, and why:
+  * P17 holds for one wrong number.  With two it still fails, now for another reason (test_two_wrong_numbers_against_before): the packet in front of those that wait is not proof enough to throw them away, so one of
+    them that is wrong can still be confirmed.  Less often than before the fix of finding 37, a little more often than with 0146eb7
+  * the whole design: a late packet next to a line B that has only the later part costs its own 2 messages, before the fix of finding 37 none.  With 0146eb7 it was 4
 """
 import os
 import subprocess
@@ -131,12 +136,10 @@ def test_losses_only(packets):
     assert not bad
 
 
-@bug(43, "a wrong number that says the place where the line stood before its outages is believed at once")
-@pytest.mark.parametrize("wrong", [1, 2])
-def test_bug_a_wrong_number_is_believed(wrong):
-    (new, n), (before, m) = truth("new2", P, wrong, 0), truth("before2", P, wrong, 0)
+def believed_more_often(tool, wrong):
+    (new, n), (before, m) = truth(tool, P, wrong, 0), truth("before2", P, wrong, 0)
     more = {h: x for h, x in new.items() if x[2] > before.get(h, NOTHING)[2]}
-    print(f"\n{wrong} wrong: new {dict(n)} before {dict(m)}; believed more often in {len(more)}, less often in {sum(x[2] > new.get(h, NOTHING)[2] for h, x in before.items())}: {sorted(more, key=len)[:3]}")
+    print(f"\n{wrong} wrong: {tool} {dict(n)} before {dict(m)}; believed more often in {len(more)}, less often in {sum(x[2] > new.get(h, NOTHING)[2] for h, x in before.items())}: {sorted(more, key=len)[:3]}")
     control(n["histories"] == m["histories"] > 10000 and m["believed"] > 0, n)
     others = []
     for h, (_, verdicts, _, _) in more.items():
@@ -149,8 +152,24 @@ def test_bug_a_wrong_number_is_believed(wrong):
         else:
             others.append(h)
     print(f"    {len(others)} of them do not say exactly where the line stood: {sorted(others, key=len)[:2]}")      # a number between there and the packets that wait, confirmed later
-    control(not others if wrong == 1 else len(others) * 10 < len(more) or not more, others[:3])
-    assert not more
+    return more, others, n, m
+
+
+def test_one_wrong_number_is_not_believed_more_often():
+    """P17, finding 43.  With 0146eb7 the same comparison finds the histories in which a number says the place where the line stood in front of its outages."""
+    more, others, *_ = believed_more_often("was2", 1)
+    control(more and not others, others[:3])
+    assert not believed_more_often("new2", 1)[0]
+
+
+def test_two_wrong_numbers_against_before():
+    """P17 with two of them does not hold: a packet that waits under a wrong number is not thrown away any more because of one packet in front of it, and a later one can confirm it.  So this counts: for each
+    history that is worse than before the fix of finding 37 at least ten are better, fewer wrong numbers are believed than before it, and fewer right packets are thrown away than with 0146eb7."""
+    more, _, n, m = believed_more_often("new2", 2)
+    was = truth("was2", P, 2, 0)[1]
+    less = sum(x[2] > truth("new2", P, 2, 0)[0].get(h, NOTHING)[2] for h, x in truth("before2", P, 2, 0)[0].items())
+    print(f"    with 0146eb7: {dict(was)}")
+    assert len(more) * 10 <= less and n["believed"] < m["believed"] and n["killed"] < was["killed"]
 
 
 def test_two_wrong_numbers_without_a_loss():
@@ -169,13 +188,13 @@ def test_two_wrong_numbers_without_a_loss():
     assert 0 < kinds["new2"]["fits"] and kinds["new2"].total() <= kinds["before2"].total()
 
 
-@bug(44, "a packet that arrives behind a later one, with an outage in between, throws away what waits")
-def test_bug_one_late_packet():
+def test_one_late_packet():
+    """Finding 44: S43 is refuted now."""
     (new, n), (before, m) = truth("new2", P + 1, 0, 1), truth("before2", P + 1, 0, 1)
     more = {h: x for h, x in new.items() if x[3] > before.get(h, NOTHING)[3] + 1}
     print(f"\nlate: new {dict(n)} before {dict(m)}; more than one more in {len(more)}: {sorted(more, key=len)[:3]}")
-    control(n["histories"] == m["histories"] > 500 and not any(x[3] < before.get(h, NOTHING)[3] for h, x in new.items()), n)
-    assert not more
+    control(n["histories"] == m["histories"] > 500 and truth("was2", P + 1, 0, 1)[1]["killed"] > m["killed"] > 0, n)
+    assert not more and n["killed"] <= m["killed"]
 
 
 # ------------------------------------------------------------------ the same on the whole design, with 2^FAR_W = 128
@@ -196,12 +215,12 @@ def test_before_the_fix_the_wrong_number_did_no_harm(lag):
     assert r["missing"] == r["extra"] == r["altered"] == 0 and max(r["times"].values()) == 1
 
 
-@bug(43, "messages are applied twice")
 @pytest.mark.parametrize("lag", [20, -20])
-def test_bug_a_message_is_used_twice(lag):
+def test_a_message_is_not_used_twice(lag):
+    """Finding 43"""
     r = whole("new", *TWICE, lag=lag)
     control(r["times"][267] == 1 and r["altered"] == r["cnt_ovf"] == 0, r)
-    assert max(r["times"].values()) == 1
+    assert max(r["times"].values()) == 1 and r["missing"] == r["extra"] == 0
 
 
 def test_a_complete_line_covers_it():
@@ -225,12 +244,11 @@ def test_a_late_packet_before_the_fix_and_next_to_a_complete_line():
     assert late("new", LATE, "1,2,3,4,5,6,7,8")[0] == 0 and late("new", "2,3,5,6,7,8", "0") == (0, 0)
 
 
-@bug(44, "a packet that arrives behind a later one, with an outage in between, throws away what waits")
 @pytest.mark.parametrize("b", ["0", "5,6,7,8"])
-def test_bug_a_late_packet_costs_three(b):
-    missing, wrong = late("new", LATE, b)
-    control((missing, wrong) in ((6 if b == "0" else 4, 3), late("before", LATE, b)), (missing, wrong))
-    assert missing <= late("before", LATE, b)[0]
+def test_a_late_packet_costs_itself(b):
+    """Finding 44.  Three packets were lost with 0146eb7 (6 and 4 messages).  Now it is the late one, whatever line B does; before the fix of finding 37 nothing was lost if line B has the later part, because any
+    later number confirmed the late packet.  That was finding 37."""
+    assert late("new", LATE, b) == (2, 1)
 
 
 # ------------------------------------------------------------------ 45: the counter
@@ -249,10 +267,10 @@ def test_bug_repeats_count_as_wrong(build):
 
 # ------------------------------------------------------------------ the idea for 43 (idea.py)
 def test_idea():
-    """One wrong number is never believed where the RTL before the fix did not, nothing is used twice, and no more right packets are lost than without the idea.  With two wrong numbers most of the cases go, not all.
+    """On the RTL of 0146eb7, which had the finding.  One wrong number is never believed where the RTL before the fix did not, nothing is used twice, and no more right packets are lost than without the idea.  With two wrong numbers most of the cases go, not all.
     It does nothing for 44 and 45."""
     for wrong in (1, 2):
-        (idea, n), (new, m), (before, _) = (truth(t, P, wrong, 0) for t in ("idea2", "new2", "before2"))
+        (idea, n), (new, m), (before, _) = (truth(t, P, wrong, 0) for t in ("idea2", "was2", "before2"))
         print(f"\nidea, {wrong} wrong: {dict(n)}, without it {dict(m)}")
         left, without = (sum(x[2] > before.get(h, NOTHING)[2] for h, x in y.items()) for y in (idea, new))
         print(f"    believed more often than before the fix in {left}, without the idea in {without}")

@@ -569,7 +569,11 @@ async def test_in_front_of_those_that_wait(dut):
              ("two stray packets", [2] * 5, [0, (1, 1000), (2, 9000), 1, 2, 3], (0, 1, 2, 3), 2),
              ("two stray packets, two heartbeats", [2] * 4, [0, (1, 1000), (2, 9000), hb(3), hb(3), 1, 2], (0, 1, 2), 2),
              # the price: if the line has lost something just there as well, the packet between the stray ones and the loss goes with them.  Two wrong numbers and a loss next to each other
-             ("two stray packets, then a loss", [2] * 6, [0, (1, 1000), (2, 9000), 2, 4, 5], (0, 4, 5), 3))
+             ("two stray packets, then a loss", [2] * 6, [0, (1, 1000), (2, 9000), 2, 4, 5], (0, 4, 5), 3),
+             # a heartbeat at the place where the line stood says it as well as a packet: then packet 1 is certain, and the loss behind it costs nothing
+             ("two stray packets, a heartbeat, then a loss", [2] * 5, [0, (1, 1000), (2, 9000), hb(3), 1, 3, 4], (0, 1, 3, 4), 2),
+             # 43 again, with stray packets in front: the third wrong number says exactly that place, and two heartbeats show that all three are wrong
+             ("three stray packets, the last one at the place where the line stood", [2] * 5, [0, (1, 1000), (2, 9000), (3, -4), hb(9), hb(9), 4], (0, 4), 3))
     for line in (0, 1):
         for what, sizes, come, used, wrong in cases:
             await env.start()

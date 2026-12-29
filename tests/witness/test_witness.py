@@ -24,6 +24,7 @@ What came out, all of it [simulation, RTL of b1c2464]: P1 holds.  S33 to S36 as 
 accident, by the first history that was played for S36, and has no criterion from before the first run:
   S37 two wrong numbers in a row that have nothing to do with each other are taken for two witnesses if the second one is larger.  The RTL before the change asked for less than 128 between them.
       Fixed on 2026-12-29 (docs/FIXES.md, 13): these tests guard it now, and `wide` plays P1 with outages of 128 messages and more, which the fix could have broken
+S36 is fixed as well since 2026-12-29 (docs/FIXES.md, 14): a word in doubt behind the other line's certain one does not start the wait again.
 Corrected after the first runs, all in the bench: it stopped too early where the waits for several holes add up; its book was smaller than the design allows (no number changed); and more traffic for planted
 faults that had passed: many lies in one run, a late copy, lies while line B loses packets, the time that two witnesses take.
 test_bug_* are strict xfails, open findings of docs/AUDIT.md: green while the bug is there, red once it is fixed.
@@ -252,8 +253,8 @@ def test_the_wait_with_the_rtl_before():
     assert w <= 600 + 200 and r["missing"] == 0
 
 
-@bug(36, "every packet of the other line with a wrong number of its own starts the wait again")
-def test_bug_the_wait_starts_again():
+def test_the_wait_does_not_start_again():
+    """Finding 36: 6,807 cycles with the RTL of b1c2464"""
     w, r = wait("new", True)
     control(r["missing"] == 0, r)
     assert w <= 600 + 200, w

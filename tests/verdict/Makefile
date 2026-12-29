@@ -1,6 +1,7 @@
 # Which packets of a receive line are believed (mdp_itch_frame with WITNESS = 1, mdp_ab_trust): docs/AUDIT.md.  Simulation only: Verilator 5, g++, python3 with pytest, git.
 #   make check      builds the RTL with the fix of finding 37 (new) and the one before it (before), then plays every short history and random ones
 #   make faults     plants faults in both modules, one at a time
+# was is 0146eb7, which had findings 43 and 44, idea the same with idea.py.
 #   LONG=1          one packet more;  J=<number>: processes at the same time (8);  FIRST=<number> SEEDS=<number>: other random histories
 #   build/new2/verdict play 1:2 7:1 9:0    one history in full
 # new is the RTL of this tree if its framer can put packets off, else that of commit REV from the history (a git worktree made on Windows has to be cloned for that in WSL).
@@ -23,10 +24,13 @@ BUILD = verilator --cc --exe --build -j 4 -O3 -MAKEFLAGS "OPT_FAST=-O2 OPT_GLOBA
 
 check: build
 	$(PY) -m pytest -q -s -rxX -p no:cacheprovider test_verdict.py
-build: build/new2/verdict build/new7/verdict build/before2/verdict build/new/putoff build/before/putoff build/new/overtake build/before/overtake build/idea2/verdict build/idea/putoff
+build: build/new2/verdict build/new7/verdict build/before2/verdict build/new/putoff build/before/putoff build/new/overtake build/before/overtake build/idea2/verdict build/idea/putoff build/was2/verdict
 faults: build
 	$(PY) faults.py
 build/new%/verdict: $(NAMES:%=$(SRC)/%.sv) wrap.sv verdict.cpp Makefile
+	mkdir -p $(@D)
+	$(call BUILD,$(abspath $(filter %.sv,$(filter-out wrap.sv,$^))),$*,+define+PUT_OFF)
+build/was%/verdict: $(NAMES:%=build/$(REV)/rtl/%.sv) wrap.sv verdict.cpp Makefile
 	mkdir -p $(@D)
 	$(call BUILD,$(abspath $(filter %.sv,$(filter-out wrap.sv,$^))),$*,+define+PUT_OFF)
 build/before%/verdict: $(NAMES:%=build/$(BASE)/rtl/%.sv) wrap.sv verdict.cpp Makefile
@@ -51,8 +55,8 @@ build/%/putoff: $(TESTS)/putoff/putoff.cpp $(TESTS)/witness/witness.cpp Makefile
 build/%/overtake: $(TESTS)/overtake/overtake.cpp $(TESTS)/twins/twins.cpp Makefile
 	$(call WHOLE,$@,$(TESTS)/twins/twins.vlt,$<)
 
-# the idea of finding 43, on a copy (idea.py)
-build/idea/rtl/%.sv: $(SRC)/%.sv idea.py
+# the idea of finding 43 (idea.py), on a copy of the RTL that had the finding: commit REV.  The tree has been fixed in another way
+build/idea/rtl/%.sv: build/$(REV)/rtl/%.sv idea.py
 	@mkdir -p $(@D)
 	$(if $(filter mdp_itch_frame,$*),$(PY) idea.py $< $@,cp $< $@)
 build/idea2/verdict: $(NAMES:%=build/idea/rtl/%.sv) wrap.sv verdict.cpp Makefile
