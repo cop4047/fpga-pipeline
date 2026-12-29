@@ -644,3 +644,18 @@ The better slack with two lines is no merit of the change: it lies within the sp
 - A line that repeats a part of its earlier messages can contradict itself. Then intact packets are thrown away: 16 messages in the random pipeline tests, 0 with such packets left out.
 - At most seven packets per line can be in doubt; the next one is not used, and counts in `cnt_ab_wrong_a/b`.
 - With one line (`AB` = 0) a wrong number less than 128 ahead is still believed (section 5). Findings 12 and 19 stay open.
+
+## 13. Two receive lines: two wrong numbers in a row are no longer two witnesses (audit finding 37; 2026-12-29)
+
+**The problem.** A packet in doubt was confirmed by any later number on its line, however far behind. So two packets in a row with wrong numbers that have nothing to do with each other confirmed each other as soon as the second one was larger, and a perfect other line was silenced
+until a reset. Measured again before the change [simulation, `tests/witness`, RTL of 8ec423a]: of all 4,096 pairs with one flipped bit in each number 1,829 silence the design; with the RTL before section 12 (93a0798) it was 493.
+
+### Targets, set before the work
+
+1. Line B perfect, two packets of line A in a row that say 1,000 and 5,000, or 10^12 and 2 x 10^12 too much: nothing is missing. Of the 4,096 pairs of flipped bits no more than 70 do harm, which is what the audit's idea reaches (a witness has to start less than 128 behind the packet in doubt).
+2. That idea throws away an intact packet between two losses if the second loss is 128 messages or more, which is a part of finding 16 again. Here such a packet must be used, also if the other line is dead: 0 messages missing in every short history with losses only, large losses included.
+3. One wrong number does no more harm than before the change: 106 of 35,328 histories with a perfect line B, 4,392 of 141,312 if line B loses a packet too (`witness lie 4 2 0` and `4 2 1`).
+4. A packet that continues its line costs no cycle more, and a packet in doubt that the next one confirms from less than 128 behind is decided in the same cycle as before.
+5. With `AB` = 0 the framer is equivalent to the one before.
+6. Two lines meet 156.25 MHz in the default Vivado flow, without a block RAM more.
+7. Every planted fault is caught or shown to change nothing.
