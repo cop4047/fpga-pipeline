@@ -11,7 +11,7 @@ module ab_arb_props #(
     input logic [63:0] a_num, b_num, x_in,
     input logic [W-1:0] a_data, b_data,
     input logic [15:0] cfg_hold,
-    input logic a_pend, a_dead, a_live, a_say, a_say_rep, a_say_vld, b_pend, b_dead, b_live, b_say, b_say_rep, b_say_vld,
+    input logic a_put, b_put, a_pend, a_dead, a_live, a_say, a_say_rep, a_say_vld, b_pend, b_dead, b_live, b_say, b_say_rep, b_say_vld,
     input logic [63:0] a_say_num, b_say_num
 );
     logic a_rd, b_rd, o_valid, ev_a, ev_b, ev_jump, a_trust, b_trust;
@@ -51,6 +51,7 @@ module ab_arb_props #(
         if (!first && !(stay_b && !open_b) && was_b && use_b) assume (b_num > last_b);
         if (!first) assume (!(a_valid && a_num == '0) && !(b_valid && b_num == '0));
         assume (!(a_pend && a_dead) && !(b_pend && b_dead) && (a_valid || !(a_pend || a_dead)) && (b_valid || !(b_pend || b_dead)));
+        assume (!(a_put && !a_pend) && !(b_put && !b_pend));
         assume (!a_say || la[1]);
         assume (!b_say || lb[1]);
         assume (!(a_live && la != '0) && !(b_live && lb != '0));
@@ -70,20 +71,24 @@ module ab_arb_props #(
     end
     wire a_x = use_a && a_num == x, b_x = use_b && b_num == x;
 
-    // cycles in which one line was ahead or in doubt and the other one silent, or one ahead and the other one in doubt, or a heartbeat alone was believed, since the last
-    // message or jump, or since one line was ahead and the other one in doubt
+    // cycles in which one line was ahead or in doubt and the other one silent, or one ahead and the other one in doubt, or both in doubt and one of them put off, or a heartbeat alone was
+    // believed, since the last message or jump, or since a word in doubt has stood in front of the other line's certain one, or one that was put off next to another in doubt
     logic [15:0] idle;
     logic        held;
     wire a_later = use_a && a_num > dut.exp_q, b_later = use_b && b_num > dut.exp_q, a_open = a_pend && a_num >= dut.exp_q, b_open = b_pend && b_num >= dut.exp_q;
-    wire hold_now = (a_later && b_open) || (b_later && a_open);
-    wire counts   = ((a_later || a_open) && !b_valid) || ((b_later || b_open) && !a_valid) || hold_now || (dut.say_q && !a_valid && !b_valid);
+    wire stuck    = a_open && b_open && (a_put || b_put), small_a = (a_num < b_num) || (a_num == b_num && a_put);      // which one of the two is right, if nobody says anything else
+    wire hold_now = (a_later && b_open && b_num < a_num) || (b_later && a_open && a_num < b_num) || stuck;
+    wire behind   = (a_later && b_open && b_num >= a_num) || (b_later && a_open && a_num >= b_num);
+    wire counts   = ((a_later || a_open) && !b_valid) || ((b_later || b_open) && !a_valid) || hold_now || behind || (dut.say_q && !a_valid && !b_valid);
     always_ff @(posedge clk) begin
         held <= !rst && hold_now;
         if (rst || take || jumps || (hold_now && !held) || (!counts && !a_later && !b_later && !a_open && !b_open)) idle <= '0;
         else if (counts && idle != '1)                                                                              idle <= idle + 1'b1;
     end
-    wire late_a = a_later && ((!b_valid && idle >= cfg_hold) || (b_open && held && idle >= cfg_hold) || ((!b_valid || b_open) && a_press));      // the line has waited long enough
-    wire late_b = b_later && ((!a_valid && idle >= cfg_hold) || (a_open && held && idle >= cfg_hold) || ((!a_valid || a_open) && b_press));
+    wire late_a = a_later && ((!b_valid && idle >= cfg_hold) || (b_open && (held || behind) && idle >= cfg_hold) || ((!b_valid || b_open) && a_press));      // the line has waited long enough
+    wire late_b = b_later && ((!a_valid && idle >= cfg_hold) || (a_open && (held || behind) && idle >= cfg_hold) || ((!a_valid || a_open) && b_press));
+
+    wire late_s = stuck && ((held && idle >= cfg_hold) || a_press || b_press);
 
     always_ff @(posedge clk) if (!first && !rst) begin
         // the ports
@@ -95,8 +100,10 @@ module ab_arb_props #(
         a_least:  assert (!dut.jump || take || ((!a_valid || a_dead || a_num >= target) && (!b_valid || b_dead || b_num >= target)));    // nothing at hand is jumped over, not even a word in doubt
         a_wait:   assert (!dut.jump || take || (a_later && b_later) || late_a || late_b);
         a_goes:   assert (!(late_a || late_b) || dut.jump || dut.use_a || dut.use_b);     // and it does not wait longer: it goes on, or vouches for the word in doubt in front
+        a_stuck:  assert (!late_s || (small_a ? dut.use_a : dut.use_b));                    // two words in doubt, one put off: not longer than that either
         a_doubt:  assert (!take || (dut.a_hit ? use_a : use_b));                           // no word that is undecided or wrong is handed over
-        a_vouch:  assert (!(a_trust || b_trust) || $past(a_open && b_open && a_num == b_num && a_data == b_data) || (a_trust && $past(a_open && late_b && a_num < b_num)) || (b_trust && $past(b_open && late_a && b_num < a_num)));
+        a_vouch:  assert (!(a_trust || b_trust) || $past(a_open && b_open && a_num == b_num && a_data == b_data) || (a_trust && $past(a_open && late_b && a_num < b_num)) || (b_trust && $past(b_open && late_a && b_num < a_num))
+                          || (a_trust && !b_trust && $past(late_s && small_a)) || (b_trust && !a_trust && $past(late_s && !small_a)));
         a_stays:  assert (!(a_trust && !(a_valid && stay_a)) && !(b_trust && !(b_valid && stay_b)));      // what is vouched for is still the head
         a_told:   assert (!dut.jump_s || (!a_valid && !b_valid && (!dut.solo_q || idle >= cfg_hold)));     // a heartbeat is only believed while nothing is at hand
         a_dead_a: assert (!a_dead || a_rd);                                                // a wrong one never blocks its line
@@ -121,6 +128,8 @@ module ab_arb_props #(
         c_late:   cover (b_x && passed && b_rd);                                           // the copy comes after the message was given up
         c_vouch:  cover (a_trust && !b_trust);
         c_twins:  cover (a_trust && b_trust);
+        c_stuck:  cover (b_trust && !a_trust && $past(late_s && !a_press && !b_press && a_num > b_num) && cfg_hold == 16'd2);
+        c_behind: cover (jump_x && a_later && b_open && b_num > a_num && !a_press && !held && cfg_hold == 16'd3);
         c_after:  cover (give_x && a_x && stay_a && open_a);                               // a word that was in doubt is used
         c_wrong:  cover (a_dead && a_num > dut.exp_q && a_rd);
         c_say:    cover (dut.jump_s && !dut.solo_q);

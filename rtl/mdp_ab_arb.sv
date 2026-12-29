@@ -12,14 +12,20 @@
 //     pend   in doubt, and not old: neither a hit nor ahead.  The next packet of the line decides, or the other line: if that one shows the same message under the
 //            same number and is in doubt as well (both have lost the same), both are right (*_trust, two cycles)
 //     dead   in doubt, and the number was wrong: thrown away like an old one
+//     put    in doubt, and the packet behind it on the line has decided nothing (mdp_ab_trust, h_put).  It hides what stands behind it, so the two lines may have brought the same without
+//            either of them seeing it: such a word does not wait for its own line only, see the last point below
 //
 // How long does a line that is ahead wait?
 //   * until the other line brings what is missing: then nothing is lost, and the order is kept
 //   * if the other line is ahead as well, not at all: numbers only go up, so nobody will bring the message
 //   * if the other line has nothing to offer, cfg_hold cycles since the last message was handed over; or less, if its queue fills up (*_press).  Cycles in which the
 //     line itself was still in doubt count as well
-//   * if the other line shows a word in doubt, cfg_hold cycles from then on: what decides about that word is on its way.  If nothing has come by then and its number is
-//     smaller, it is right (*_trust).  This line has a hole there, and is believed, so the word contradicts nobody.  A line that loses nothing never gets here
+//   * if the other line shows a word in doubt with a smaller number, cfg_hold cycles from then on: what decides about that word is on its way.  If nothing has come by then
+//     it is right (*_trust).  This line has a hole there, and is believed, so the word contradicts nobody.  A line that loses nothing never gets here
+//   * if the word in doubt has the same number or a larger one, as if the other line were silent: the clock goes on and does not start again.  That word will not be needed first, and
+//     what the other line can still bring in front of it was sent before the word at the head of this line, so it comes less than the distance of the lines later
+//   * if both lines show a word in doubt, and one of them was put off, the smaller one is right after cfg_hold cycles, or if a queue fills up.  If they have the same number and not
+//     the same text, the one that was put off.  Neither line can bring what is in front of it, unless its number is wrong
 // Then exp_q jumps to the smallest number at hand, and the messages in between are lost: ev_jump, and `lost` counts them.
 // A line can also say that messages are missing without bringing one: a heartbeat with a later number (*_say).  That is only believed if both lines are empty and say
 // the same, or if one line has said it twice, the other one has not sent an intact packet in between, and neither line sends one for cfg_hold cycles more: the first
@@ -42,6 +48,7 @@ module mdp_ab_arb #(
     output logic         a_rd,
     input  logic         a_pend,
     input  logic         a_dead,
+    input  logic         a_put,             // with a_pend
     input  logic         a_live,            // pulse: an intact packet of line A is over
     input  logic         a_say,             // pulse: line A has said that the next message is number a_say_num, and has not brought those in front of it ...
     input  logic         a_say_rep,         // ... with a_say: not for the first time ...
@@ -54,6 +61,7 @@ module mdp_ab_arb #(
     output logic         b_rd,
     input  logic         b_pend,
     input  logic         b_dead,
+    input  logic         b_put,
     input  logic         b_live,
     input  logic         b_say,
     input  logic         b_say_rep,
@@ -93,14 +101,19 @@ module mdp_ab_arb #(
 
     wire         done   = (wait_q >= cfg_hold);
     wire         alone  = ((a_ahead || a_open) && !b_valid) || ((b_ahead || b_open) && !a_valid);      // one line is ahead, or will be, and the other one is silent
-    wire         held   = (a_ahead && b_open) || (b_ahead && a_open);                                 // the other one is in doubt
+    wire         stuck  = a_open && b_open && (a_put || b_put);                                       // both are in doubt, and nothing says that this ends soon
     logic        held_q;
     wire         a_first = (a_num < b_num);
     wire         same    = (a_num == b_num);
-    wire         a_tired = a_ahead && ((!b_valid && done) || (b_open && held_q && done) || ((!b_valid || b_open) && a_press));   // line A does not wait any longer
-    wire         b_tired = b_ahead && ((!a_valid && done) || (a_open && held_q && done) || ((!a_valid || a_open) && b_press));
-    wire         use_a   = b_tired && a_open && a_first;                                               // but there is a word in doubt in front of its own
-    wire         use_b   = a_tired && b_open && !a_first && !same;
+    wire         b_first = !a_first && !same;
+    wire         held    = (a_ahead && b_open && b_first) || (b_ahead && a_open && a_first) || stuck;  // a word in doubt may be the next one: it gets the whole wait
+    wire         behind  = (a_ahead && b_open && !b_first) || (b_ahead && a_open && !a_first);        // the word in doubt is not in front of the certain one
+    wire         a_tired = a_ahead && ((!b_valid && done) || (b_open && (held_q || !b_first) && done) || ((!b_valid || b_open) && a_press));   // line A does not wait any longer
+    wire         b_tired = b_ahead && ((!a_valid && done) || (a_open && (held_q || !a_first) && done) || ((!a_valid || a_open) && b_press));
+    wire         s_tired = stuck && ((held_q && done) || a_press || b_press);
+    wire         s_to_a  = a_first || (same && a_put);
+    wire         use_a   = (b_tired && a_open && a_first) || (s_tired && s_to_a);                      // but there is a word in doubt in front of its own
+    wire         use_b   = (a_tired && b_open && b_first) || (s_tired && !s_to_a);
     wire         jump    = (a_ahead && b_ahead) || (a_tired && !use_b) || (b_tired && !use_a);
     wire         to_a    = a_ahead && (!b_ahead || a_first);
 
@@ -148,7 +161,7 @@ module mdp_ab_arb #(
             else if (jump_s) exp_q <= say_num_q;
             // the clock stands still while the other line works through its old copies: the message may be right behind them
             if (take || jump || jump_s || (held && !held_q))              wait_q <= '0;
-            else if ((alone || held || (say_q && empty)) && wait_q != '1) wait_q <= wait_q + 1'b1;
+            else if ((alone || held || behind || (say_q && empty)) && wait_q != '1) wait_q <= wait_q + 1'b1;
             else if (!a_ahead && !b_ahead && !a_open && !b_open)          wait_q <= '0;
             // the distance is worked out one cycle later, behind the choice between the lines
             jump_q <= jump || jump_s;
@@ -175,6 +188,7 @@ module mdp_ab_arb #(
             if (take && (a_hit ? a_pend || a_dead : b_pend || b_dead))
                                                          $fatal(1, "mdp_ab_arb: a word in doubt is handed over");
             if ((a_pend && a_dead) || (b_pend && b_dead)) $fatal(1, "mdp_ab_arb: a word is both undecided and wrong");
+            if ((a_put && !a_pend) || (b_put && !b_pend)) $fatal(1, "mdp_ab_arb: a word that was put off is not in doubt");
             if (a_solo && b_solo)                         $fatal(1, "mdp_ab_arb: each line counts alone");
             if (jump_s && say_num_q <= exp_q)             $fatal(1, "mdp_ab_arb: a heartbeat takes the number back");
         end

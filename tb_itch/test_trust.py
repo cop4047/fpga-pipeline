@@ -59,10 +59,12 @@ async def test_against_a_list(dut):
                     yes = rng.getrandbits(1)
                     no = 1 - yes
                 if chain and not keep and rng.random() < 0.7:           # the same packet that decides about the newest one, or a heartbeat that comes twice
-                    all_yes = yes or rng.getrandbits(1)                 # the numbers go up: if the newest one is right so are those in front of it
+                    all_yes = rng.getrandbits(1)                        # the newest one can be right and those that wait wrong: then it stands in front of them
                     all_no = 1 - all_yes
                 elif yes and chain:
-                    all_yes = 1
+                    all_yes = rng.getrandbits(1)
+                    all_no = 1 - all_yes
+                seen["newest right, those that wait wrong"] += yes and all_no
                 new = int(p is not None and p.doubt)
             head = fifo[0] if fifo else None
             d.empty.value = int(not fifo)
@@ -72,12 +74,16 @@ async def test_against_a_list(dut):
             d.w_keep.value, d.w_all_yes.value, d.w_all_no.value = keep, all_yes, all_no
             d.trust.value = int(vouch is not None and head is not None and vouch is head[0])
             await Timer(1, "ns")
-            pend, dead = int(d.h_pend.value), int(d.h_dead.value)
+            pend, dead, put = int(d.h_pend.value), int(d.h_dead.value), int(d.h_put.value)
             if head:
                 q = head[0]
                 assert pend == (q.doubt and q.verdict is None), f"seed {seed}: pend"
                 assert dead == (q.doubt and q.verdict is False), f"seed {seed}: dead"
+                assert put == (pend and q in chain), f"seed {seed}: put off"
+                seen["head put off"] += put
                 seen["pend" if pend else "dead" if dead else "in doubt, right" if q.doubt else "sure"] += 1
+            else:
+                assert not (pend or dead or put), f"seed {seed}: nothing is there"
             assert int(d.ev_dead.value) == dead_due
             tags = {t for q, t in fifo if q.doubt}
             assert len(tags) < TAGS or int(d.full.value), f"seed {seed}: every tag is in use, and `full` is not set"
@@ -129,4 +135,4 @@ async def test_against_a_list(dut):
                 fifo.append((p, tag))
     dut._log.info(f"{dict(seen)}")
     assert all(seen[x] > 20 for x in ("pend", "dead", "in doubt, right", "sure", "no tag", "no room", "vouched for", "vouched for too late",
-                                      "put off", "several wrong at once", "several right at once")), seen
+                                      "put off", "head put off", "several wrong at once", "several right at once", "newest right, those that wait wrong")), seen

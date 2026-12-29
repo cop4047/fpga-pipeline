@@ -34,12 +34,13 @@ u64 repeats_counted = 0;                                                       /
 enum Verdict : uint8_t { NONE, SURE, OPEN, RIGHT, WRONG, DROPPED };            // NONE: nothing in it was new
 const char* const NAME[] = {"-", "sure", "open", "right", "wrong", "dropped"};
 
-// ------------------------------------------------------------------ the rule, from docs/ITCH50.md (version of finding 37's fix) and the head of "sequence tracking" in mdp_itch_frame.sv
+// ------------------------------------------------------------------ the rule, from docs/ITCH50.md (version of the fix of findings 40 to 44) and the head of "sequence tracking" in mdp_itch_frame.sv
 struct Rule {
     struct Doubt { int id; u64 end; bool partial; u64 since; };                // id -1: a heartbeat that says there are messages up to `end`
     u64 at = 1;                                                                // the line has got to here
     std::optional<Doubt> newest;
     std::vector<int> waiting; u64 wait_end = 0, wait_since = 0;                // packets that were put off; the end of the last one; messages since then
+    bool front = false;                                                        // the packet in doubt stands in front of that end: it is right, or those that wait are
     int tags = 0;
     std::vector<Verdict> verdict; std::vector<u64> used;                       // of the last packet: the numbers of the messages that are handed over
     bool say = false, again = false;
@@ -55,41 +56,46 @@ struct Rule {
         const u64 end = p.start + p.n, s = p.start;
         const u64 fresh = std::max(s, at);
         const bool news = end > at && p.n;
-        const bool finds_place = tags < TAGS, sure = s == at || (newest && s == newest->end && !newest->since) || (!waiting.empty() && s == wait_end && !wait_since);
+        const bool finds_place = tags < TAGS, sure = (s == at && waiting.empty()) || (newest && s == newest->end && !newest->since) || (!waiting.empty() && s == wait_end && !wait_since);
         if (s < at && news && !sure && !finds_place) { verdict[id] = DROPPED; return; }    // not used, and it shows no hole either
         if (s < at && !news) return;                                           // a repeat without anything new says nothing
         // how a packet stands to an end: in front of it (or closer than there have been messages since), exactly there, close behind, or too far behind to prove anything
         enum { FRONT, EXACT, NEAR, BEYOND };
         auto stands = [&](u64 e, u64 since) { return s < e || s - e < (STRICT ? since : std::min(since, FAR)) ? FRONT : s == e ? EXACT : s - e < FAR ? NEAR : BEYOND; };
         const int to_new = newest ? stands(newest->end, newest->since) : BEYOND, to_wait = waiting.empty() ? BEYOND : stands(wait_end, wait_since);
-        if (newest && newest->id < 0 && !p.n && to_new == EXACT) {             // the same heartbeat again
+        const bool here = s == at && waiting.empty();                          // where the line has got to.  That place in front of its outages is no such place while packets wait
+        if (!here && to_wait != EXACT && newest && newest->id < 0 && !p.n && to_new == EXACT) {    // the same heartbeat again.  If it fits those that wait as well, nobody is wrong: see below
             say = again = true;
-            if (!waiting.empty()) at = wait_end;
-            all(RIGHT); return;
+            if (!waiting.empty() && !front) at = wait_end;
+            all(front ? WRONG : RIGHT); front = false; return;
         }
-        if (s == at || to_new == EXACT || to_wait == EXACT) {                  // the line goes on
+        if (here || to_new == EXACT || to_wait == EXACT) {                     // the line goes on
             if (newest && newest->id >= 0) verdict[newest->id] = to_new == EXACT ? RIGHT : WRONG;
-            all(to_new == EXACT || to_wait == EXACT ? RIGHT : WRONG);
-            newest.reset();
+            all(to_wait == EXACT || !front ? RIGHT : WRONG);
+            newest.reset(); front = false;
             if (p.n) verdict[id] = SURE;
             for (u64 x = s; x < end; x++) used.push_back(x);
             at = end; return;
         }
         // in doubt
-        const bool partial = s < at || (newest && to_new == FRONT);
+        const bool partial = s < at || (newest && to_new == FRONT) || (!waiting.empty() && to_wait == FRONT);
         if (news) { verdict[id] = finds_place ? OPEN : DROPPED; if (finds_place) { tags++; for (u64 x = fresh; x < end; x++) used.push_back(x); } }
         const u64 brought = end - fresh;
-        if (newest && to_new != FRONT && !newest->partial && s >= at) {
+        if (newest && to_new != FRONT && !newest->partial && !partial) {
             if (to_new == NEAR) {
                 if (newest->id >= 0) { verdict[newest->id] = RIGHT; at = newest->end; } else if (!waiting.empty()) at = wait_end;
                 all(RIGHT);
             } else if (newest->id >= 0) {                                      // put off
                 waiting.push_back(newest->id); wait_end = newest->end; wait_since = newest->since + brought;
             } else wait_since += brought;
+        } else if (!waiting.empty() && to_wait == FRONT && !front) {           // it contradicts all that wait: nothing is decided, the newest one waits with them
+            if (newest->id >= 0) { waiting.push_back(newest->id); wait_end = newest->end; wait_since = newest->since; }
+            front = true;
         } else {
             if (newest && newest->id >= 0) verdict[newest->id] = WRONG;
-            if (newest && to_new != FRONT) wait_since += brought;              // not for a repeat
-            if (to_wait == NEAR) { at = wait_end; all(RIGHT); } else if (to_wait == FRONT) all(WRONG);
+            if (newest && (front ? to_wait : to_new) != FRONT) wait_since += brought;      // not for a repeat
+            if (!waiting.empty() && to_wait != FRONT) front = false;
+            if (!waiting.empty() && to_wait == NEAR) { at = wait_end; all(RIGHT); }
         }
         newest = Doubt{news && finds_place ? id : -1, end, partial, 0};
         say = newest->id < 0;

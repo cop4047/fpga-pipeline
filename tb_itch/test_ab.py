@@ -31,11 +31,13 @@ def save(key, value):
 class Receiver:
     """One line: which messages came on it intact, and under which numbers (`got`).  Each of them has to reach the book.  A packet that does not start where the line has got to is
     in doubt until the next one comes (mdp_itch_frame, WITNESS = 1).  If that one contradicts it, its messages are in `unsure`: the other line may have vouched for them, but nobody
-    promises that they are used.  If that one starts cfg.far or more behind it nothing is decided: the packet is put off (`waiting`), and the packets behind it decide."""
+    promises that they are used.  If that one starts cfg.far or more behind it nothing is decided: the packet is put off (`waiting`), and the packets behind it decide.  One that starts
+    in front of the end of those that wait does not decide either: the newest one waits with them, and `front` says that now only one side can be right."""
     def __init__(self, cfg):
         self.cfg, self.got, self.unsure, self.blocks = cfg, {}, {}, 0
         self.next, self.open_end, self.open, self.low = 1, None, {}, False   # number behind everything certain; behind the packet in doubt, its messages, does it repeat some?
         self.prev, self.waiting, self.put_off = None, {}, 0                  # number behind the newest packet that was put off, the messages of all of them; how many there were
+        self.front = False                                                   # the packet in doubt stands in front of `prev`
         self.behind, self.behind_prev = 0, 0                                 # messages that came behind these two, but under numbers that are wrong
         self.st = dict(frm_good=0, frm_bad=0, heartbeats=0, eos=0, trunc=0, far=0, gaps=0)
 
@@ -68,20 +70,23 @@ class Receiver:
         self.blocks += len(p.emitted)
         new = {seq + i: m for i, m in enumerate(p.emitted) if seq + i >= self.next}
         c_in, p_in = self.inside(seq, self.open_end, self.behind), self.inside(seq, self.prev, self.behind_prev)
-        end, low = max(seq, self.next) + len(new), seq < max(self.next, self.open_end or 0) or c_in     # low: repeats a part of what the line has shown, or the number is too low
+        in_front = self.prev is not None and (seq < self.prev or p_in)
+        again = seq < max(self.next, self.open_end or 0) or c_in         # repeats a part of what the line has shown, or the number is too low
+        end, low = max(seq, self.next) + len(new), again or in_front
         goes_on, was_right = seq == self.open_end and not c_in, seq == self.prev and not p_in      # it starts just where the packet in doubt ends, or the newest one that was put off
         near = self.prev is not None and 0 <= seq - self.prev < self.cfg.far and not p_in
-        self.st["gaps"] += seq > max(self.next, self.open_end or 0) and not c_in      # behind everything that the line has shown
+        self.st["gaps"] += seq > self.prev and not p_in if self.front else seq > max(self.next, self.open_end or 0) and not c_in      # behind everything that the line has shown
         self.st["far"] += seq - self.next >= self.cfg.far and not goes_on and not near
-        if seq == self.next or (goes_on and (new or self.open)) or was_right:
+        if (seq == self.next and self.prev is None) or (goes_on and (new or self.open)) or was_right:
             self.decide(goes_on)
-            self.decide_waiting(goes_on or was_right)
+            self.decide_waiting(was_right or not self.front)
             self.got.update(new)
-            self.next, self.open_end = end, None
+            self.next, self.open_end, self.front = end, None, False
         elif goes_on:                                                    # a heartbeat for the second time
-            self.next = self.prev or self.next
-            self.decide_waiting(True)
-        elif seq > self.next or new:
+            self.next = self.next if self.front else self.prev or self.next
+            self.decide_waiting(not self.front)
+            self.front = False
+        elif seq > self.next or new or (seq == self.next and self.prev is not None):
             up = self.open_end is not None and seq > self.open_end and not self.low and not c_in
             if up and seq - self.open_end >= self.cfg.far:               # behind a long outage, or a wrong number: no proof
                 if self.open:
@@ -93,15 +98,20 @@ class Receiver:
                 self.next = self.open_end if self.open else self.prev or self.next
                 self.decide(True)
                 self.decide_waiting(True)
+            elif in_front and not self.front:                            # it or those that wait: the next packet says which
+                if self.open:
+                    self.put_off += 1
+                    self.waiting.update(self.open)
+                    self.prev, self.open, self.behind_prev = self.open_end, {}, self.behind
+                self.front = True
             else:
                 self.decide(False)
                 if near:
                     self.next = self.prev
                     self.decide_waiting(True)
-                elif self.prev is not None and (seq < self.prev or p_in):
-                    self.decide_waiting(False)
-                elif not low:                                            # a repeat has been counted already
+                elif not (in_front if self.front else again):            # a repeat has been counted already
                     self.behind_prev += len(new)
+                self.front = self.front and in_front
             self.open_end, self.open, self.low, self.behind = end, new, low, 0
 
 
@@ -536,6 +546,64 @@ async def test_messages_in_between(dut):
             assert env.used == [first[i] + j for i in used for j in range(sizes[i])], (line, what, env.used)
             env.check_union(dict(env.rx[line].got))
             assert int((dut.cnt_ab_wrong_b if line else dut.cnt_ab_wrong_a).value) == wrong, (line, what)
+
+
+@cocotb.test()
+async def test_in_front_of_those_that_wait(dut):
+    """Findings 40, 42, 43 and 44 of docs/AUDIT.md.  The other line is dead.  Packets wait behind long outages, and then comes one that starts in front of them: a number that is too low, a copy, a late
+    packet, or the right one if those that wait are stray.  Nobody is thrown away before the next packet has said which side is right.  Written down by hand."""
+    env = Env(dut)
+    hb = lambda n: ("hb", n)
+    far = [130, 2, 130, 2, 2, 2, 2]                                       # first messages: 1, 131, 133, 263, 265, 267, 269.  Packets 0 and 2 are lost outages
+    late = [130, 2, 2, 130, 2, 2, 2]                                      # 1, 131, 133, 135, 265, 267, 269
+    three = [130, 2, 130, 2, 2, 130, 2, 2]                                # 1, 131, 133, 263, 265, 267, 397, 399
+    cases = (("40: one number that is too low", far, [1, 3, (4, -256), 5, 6], (1, 3, 5, 6), 1),
+             ("two of them in a row", far + [2], [1, 3, (4, -256), (5, -200), 6, 7], (1, 3, 6, 7), 2),
+             ("and then a third outage", three, [1, 3, (4, -256), 6, 7], (1, 3, 6, 7), 1),
+             ("a heartbeat that is too low", far, [1, 3, hb(9), 4, 5], (1, 3, 4, 5), 0),
+             ("42: a second copy", far, [1, 3, 1, 4, 5], (1, 3, 4, 5), 1),
+             ("a second copy of both", far, [1, 3, 1, 3, 4, 5], (1, 3, 4, 5), 1),       # packet 4 fits behind the copy of 3 and behind 3 itself: both are right
+             ("43: the place where the line stood before its outages", far, [1, 3, (4, -264), 5, 6], (1, 3, 5, 6), 1),
+             ("44: a packet that is late by an outage", late, [1, 4, 2, 5, 6], (1, 4, 5, 6), 1),
+             # the other side is right: two stray packets, and the line goes on where it was.  The packet behind them needs one more behind it
+             ("two stray packets", [2] * 5, [0, (1, 1000), (2, 9000), 1, 2, 3], (0, 1, 2, 3), 2),
+             ("two stray packets, two heartbeats", [2] * 4, [0, (1, 1000), (2, 9000), hb(3), hb(3), 1, 2], (0, 1, 2), 2),
+             # the price: if the line has lost something just there as well, the packet between the stray ones and the loss goes with them.  Two wrong numbers and a loss next to each other
+             ("two stray packets, then a loss", [2] * 6, [0, (1, 1000), (2, 9000), 2, 4, 5], (0, 4, 5), 3))
+    for line in (0, 1):
+        for what, sizes, come, used, wrong in cases:
+            await env.start()
+            first = [1 + sum(sizes[:i]) for i in range(len(sizes))]
+            items = []
+            for x in come:
+                i, by = x if isinstance(x, tuple) else (x, 0)
+                items.append((30, I.build_frame([], env.cfg, by) if i == "hb" else renumber(I.build_frame([I.pack_other(ord("S"))] * sizes[i], env.cfg, first[i]), by), "ok"))
+            await env.play(line, items)
+            await env.drain(env.hold + 60, 20000)
+            assert env.used == [first[i] + j for i in used for j in range(sizes[i])], (line, what, env.used)
+            env.check_union(dict(env.rx[line].got))
+            assert int((dut.cnt_ab_wrong_b if line else dut.cnt_ab_wrong_a).value) == wrong, (line, what)
+
+
+@cocotb.test()
+async def test_a_packet_that_waits_hides_nothing(dut):
+    """Finding 41 of docs/AUDIT.md: a long outage on both lines, one packet from the middle of it on one of them, and behind it an order that both lines have brought.  Nothing comes after that.
+    The arbiter sees only the packet from the middle, which nothing confirms; it may not wait for longer than cfg_ab_hold."""
+    env = Env(dut)
+    size = 4
+    for line in (0, 1):
+        for reach in (1, 3):                                             # packets from the middle, each between two outages
+            await env.start()
+            n = 40 * (reach + 1)
+            fr = [I.build_frame([I.pack_other(ord("S"))] * size, env.cfg, 1 + size * i) for i in range(n)]
+            fr.append(I.build_frame([add(77, I.SIDE_S, 100, 0, 20, env.cfg)], env.cfg, 1 + size * n))
+            middle = [40 * (k + 1) for k in range(reach)]
+            more, less = ([(9, fr[i], "ok") for i in which] for which in ([0, *middle, n], [0, n]))
+            await env.both(*((less, more) if line else (more, less)), (0, 60) if line else (60, 0))
+            for _ in range((reach + 1) * (env.hold + 20)):               # no packet comes: before the change the order was still missing here
+                await RisingEdge(dut.clk)
+            assert len(env.orders) == 1 and int(dut.cnt_ab_wrong_a.value) == int(dut.cnt_ab_wrong_b.value) == 0, (line, reach, len(env.orders))
+            assert [x for x in env.used if x > size] == [1 + size * i + j for i in middle for j in range(size)] + [1 + size * n], (line, reach, env.used)
 
 
 @cocotb.test()

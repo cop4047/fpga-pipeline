@@ -7,6 +7,8 @@ The rule, from the comment of the module and from docs/ITCH50.md, "Two lines":
     or as soon as the line needs its places.  Then the smallest number at hand is due
   * a word in doubt is not used and does not say that its line is ahead.  If its line finds that the number is wrong it is thrown away.  It is right if the other line shows the
     same text under the same number, in doubt as well, or if the other line is ahead of it and has waited in vain
+  * a line that is ahead waits `hold` cycles from its last message on, whatever the other line shows, but for a word in doubt in front of its own: that one gets `hold` cycles of its own
+  * both heads in doubt, and one of them was put off by its line: after `hold` cycles, or if a line needs its places, the smaller one is right; with equal numbers the one that was put off
   * two lines that have nothing at hand and whose heartbeats say the same later number: it is due at once.  One line alone has to say it twice while the other one is not
     heard, and then `hold` cycles have to pass
 A second check looks only at what came out: with a wait longer than one line lags behind the other, every message that came on at least one line is there, once and in order.
@@ -32,7 +34,7 @@ class Bench:
 
     async def reset(self):
         d = self.d
-        for s in (d.a_valid, d.b_valid, d.a_num, d.b_num, d.a_data, d.b_data, d.a_press, d.b_press, d.o_rd, d.cfg_hold, d.a_pend, d.b_pend, d.a_dead, d.b_dead,
+        for s in (d.a_valid, d.b_valid, d.a_num, d.b_num, d.a_data, d.b_data, d.a_press, d.b_press, d.o_rd, d.cfg_hold, d.a_pend, d.b_pend, d.a_dead, d.b_dead, d.a_put, d.b_put,
                   d.a_live, d.b_live, d.a_say, d.b_say, d.a_say_rep, d.b_say_rep, d.a_say_vld, d.b_say_vld, d.a_say_num, d.b_say_num):
             s.value = 0
         d.rst.value = 1
@@ -45,14 +47,14 @@ class Bench:
         self.jump_at = []
 
     async def run(self, lines, hold, ready=lambda t: True, press=lambda t: (False, False), limit=200000, beats=((), ()), rest=0):
-        """lines: for A and B a list of (cycle from which on the message can be there, number), and for a word in doubt also (cycle in which the line decides, right?, text).
+        """lines: for A and B a list of (cycle from which on the message can be there, number), and for a word in doubt also (cycle in which the line decides, right?, text[, cycle in which it is put off]).
         text: True: the one of its number, False: another one, (n,): the one of message n, which is what a packet with a wrong number brings.
         beats: for A and B a list of (cycle, number or None): an intact packet, with a number: a heartbeat that says that messages in front of this number are missing.
         Runs until everything has been taken, and `rest` cycles more."""
         d, rng = self.d, self.rng
         d.cfg_hold.value = hold
         pos, t, quiet, verdict = [0, 0], 0, 0, {}
-        lines = [[(*x, None, None, True)[:5] if len(x) == 2 else x for x in q] for q in lines]
+        lines = [[(*x, None, None, True, None) if len(x) == 2 else (*x, None)[:6] for x in q] for q in lines]
         beats, level, said = [dict(x) for x in beats], [None, None], [None, None]
         due_beats = [{}, {}]
         while quiet < 3 or t < rest:
@@ -62,13 +64,14 @@ class Bench:
             known = [None if h is None or h[2] is None else verdict.get((i, pos[i]), h[3] if h[2] <= t else None) for i, h in enumerate(here)]
             pend = [h is not None and h[2] is not None and k is None for h, k in zip(here, known)]
             dead = [h is not None and h[2] is not None and k is False for h, k in zip(here, known)]
+            put = [p and h[5] is not None and h[5] <= t for h, p in zip(here, pend)]
             r, pr = int(ready(t)), press(t)
             text = [None if h is None else word(h[4][0]) if isinstance(h[4], tuple) else word(h[1]) ^ (not h[4]) for h in here]
-            for i, (v, n, w, p, x, y) in enumerate(((d.a_valid, d.a_num, d.a_data, d.a_press, d.a_pend, d.a_dead), (d.b_valid, d.b_num, d.b_data, d.b_press, d.b_pend, d.b_dead))):
+            for i, (v, n, w, p, x, y, z) in enumerate(((d.a_valid, d.a_num, d.a_data, d.a_press, d.a_pend, d.a_dead, d.a_put), (d.b_valid, d.b_num, d.b_data, d.b_press, d.b_pend, d.b_dead, d.b_put))):
                 v.value = int(heads[i] is not None)
                 n.value = heads[i] if heads[i] is not None else rng.choice((self.due, self.due + 1, rng.getrandbits(64)))     # without `valid` it means nothing
                 w.value = text[i] | i << 15 if heads[i] is not None else rng.getrandbits(16)
-                p.value, x.value, y.value = int(pr[i]), int(pend[i]), int(dead[i])
+                p.value, x.value, y.value, z.value = int(pr[i]), int(pend[i]), int(dead[i]), int(put[i])
             # what the framers say: `live` now, `say` two cycles later, and the level from then on until something new comes
             live, say, rep = [False, False], [False, False], [False, False]
             for i in (0, 1):
@@ -108,10 +111,17 @@ class Bench:
             self.pending_lost, self.jumped = 0, False
             # ---- what the edge does
             out_of_time = self.waited >= hold
-            tired = [ahead[i] and (((silent[1 - i] or (open_[1 - i] and self.held)) and out_of_time) or ((silent[1 - i] or open_[1 - i]) and pr[i])) for i in (0, 1)]
+            front = [open_[i] and ahead[1 - i] and heads[i] < heads[1 - i] for i in (0, 1)]       # a word in doubt in front of a certain one
+            stuck = all(open_) and any(put)
+            tired = [ahead[i] and (((silent[1 - i] or (open_[1 - i] and (self.held or not front[1 - i]))) and out_of_time) or ((silent[1 - i] or open_[1 - i]) and pr[i])) for i in (0, 1)]
             vouch = [open_[i] and tired[1 - i] and heads[i] < heads[1 - i] for i in (0, 1)]     # the other line has a hole there for certain, so nothing contradicts this word
+            if stuck and ((self.held and out_of_time) or any(pr)):
+                small = heads.index(min(heads)) if heads[0] != heads[1] else put.index(True)
+                vouch[small] = True
+                self.seen["vouched for: put off, both in doubt" if heads[0] != heads[1] else "vouched for: put off, the same number"] += 1
             twins = all(open_) and heads[0] == heads[1] and text[0] == text[1]
-            held = (ahead[0] and open_[1]) or (ahead[1] and open_[0])
+            held = any(front) or stuck
+            behind = any(ahead[i] and open_[1 - i] and not front[1 - i] for i in (0, 1))
             alone = any((ahead[i] or open_[i]) and silent[1 - i] for i in (0, 1))
             told = self.told is not None and all(silent)
             why = to = None
@@ -119,13 +129,13 @@ class Bench:
                 why = "both ahead"
             elif any(tired[i] and not vouch[1 - i] for i in (0, 1)):
                 who = ahead.index(True)
-                why = ("waited" if silent[1 - who] else "waited for a word in doubt") if out_of_time and (silent[1 - who] or self.held) else "press"
+                why = ("waited" if silent[1 - who] else "waited for a word in doubt") if out_of_time and (silent[1 - who] or self.held or not front[1 - who]) else "press"
             if why:
                 to = min(h for h, x in zip(heads, ahead) if x)
             elif told and (not self.told[1] or out_of_time):
                 why, to = "one line says it twice" if self.told[1] else "both lines say it", self.told[0]
             for i in (0, 1):
-                self.seen["vouched for: the other line has a hole"] += vouch[i]
+                self.seen["vouched for: the other line has a hole"] += vouch[i] and ahead[1 - i]
             self.seen["vouched for: twins"] += twins
             self.seen["same text, another number"] += all(open_) and heads[0] != heads[1] and text[0] == text[1]
             self.seen["same number, another text"] += all(open_) and heads[0] == heads[1] and text[0] != text[1]
@@ -143,8 +153,9 @@ class Bench:
                 self.seen[why] += 1
             if take or why or (held and not self.held):
                 self.waited = 0
-            elif alone or held or told:
+            elif alone or held or behind or told:
                 self.waited += 1
+                self.seen["the clock goes on behind a word in doubt"] += behind
             elif any(ahead) or any(open_):
                 self.seen["clock stands still"] += self.waited > 0
             else:
@@ -294,13 +305,32 @@ async def test_words_in_doubt(dut):
             ("the same number with another text is no witness", [(0, 1), (3, 3, *bad)], [(0, 1), (9, 3, 40, True, False)], 800, [1, 3]),
             ("the same text under another number is no witness", [(0, 1), (3, 9, 40, False, (3,))], [(0, 1), (9, 3, 200, True, True)], 800, [1, 3]),
             ("line B is ahead for certain and has waited: the word in front of it is right", [(0, 1), (3, 3, 900, True, True)], [(0, 1), (3, 5)], 20, [1, 3, 5]),
-            ("and one behind it is not touched", [(0, 1), (3, 9, 300, False, True)], [(0, 1), (3, 5)], 20, [1, 5])):
+            ("and one behind it is not touched", [(0, 1), (3, 9, 300, False, True)], [(0, 1), (3, 5)], 20, [1, 5]),
+            # finding 41: line A has brought 3 between two outages, and 9 stands behind it; line B has brought 9 as well.  Only 3 was put off
+            ("put off: the smaller of two words in doubt is right after the wait", [(0, 1), (3, 3, 900, True, True, 6), (6, 9, 900, True, True)], [(0, 1), (9, 9, 900, True, True)], 20, [1, 3, 9]),
+            ("not put off: both wait for their lines, and one of them is wrong", [(0, 1), (3, 3, 900, False, True)], [(0, 1), (9, 9, 950, True, True)], 20, [1, 9]),
+            ("the larger one was put off, the smaller one is right", [(0, 1), (3, 3, 900, True, True)], [(0, 1), (3, 9, 900, True, True, 6)], 20, [1, 3, 9]),
+            ("put off, and the other line is silent: nobody vouches for it", [(0, 1), (3, 3, 900, False, True, 6)], [(0, 1)], 20, [1]),
+            ("put off, with the same number and another text: the other one may be wrong", [(0, 1), (3, 3, 900, True, True, 6)], [(0, 1), (3, 3, 900, False, False)], 20, [1, 3])):
         await b.reset()
         await b.run([a, c], hold)
         assert b.out == want, f"{name}: {b.out}"
         await b.reset()
         await b.run([c, a], hold)
         assert b.out == want, f"{name}, lines the other way round: {b.out}"
+    # the exact cycle, and what must not start the wait again: line A certain of 5 from cycle 3 on, line B in doubt about a larger, the same or a smaller number from cycle 13 on
+    for number, jump in ((9, 23), (5, 23), (4, 36)):                       # 23 = 3 + 20, as next to a silent line; 36: 13 + 1 + 20, and two cycles for the verdict
+        for turn in (0, 1):
+            lines = [[(0, 1), (3, 5)], [(0, 1), (13, number, 900, False, False)]]
+            await b.reset()
+            await b.run(lines[::-1] if turn else lines, 20)
+            assert (b.jump_at[0][0], b.out[:2]) == (jump, [1, 4 if number == 4 else 5]), (number, b.jump_at, b.out)
+    # a line whose every word is wrong and too high does not hold up the other one: before 2026-12-29 each new one started the wait again (finding 36)
+    for turn in (0, 1):
+        lines = [[(0, 1), (3, 5)], [(0, 1)] + [(5 + 12 * i, 900 + 9 * i, 5 + 12 * i + 11, False, True) for i in range(20)]]
+        await b.reset()
+        await b.run(lines[::-1] if turn else lines, 30)
+        assert b.out == [1, 5] and b.jump_at[0][0] < 3 + 30 + 20, b.jump_at
     # line A is ahead for certain and has waited for `hold` cycles, and just then line B shows a word in doubt: that one gets `hold` cycles of its own.  Here it is wrong, which
     # line B says 10 cycles later.  The cycle in which both meet is one of these; the model in run() has the exact one
     for at in range(18, 30):
@@ -349,7 +379,7 @@ async def test_random_doubt(dut):
     """Random lines with words in doubt, right and wrong ones, verdicts that come early, late or together with the arbiter's, and heartbeats; every cycle against the model."""
     b = await begin(dut, 7)
     rng, total = b.rng, 0
-    for k in range(220):
+    for k in range(400):
         await b.reset()
         nums, x = [], rng.choice((1, 1, 2, (1 << 32) - 40, rng.getrandbits(62)))
         for _ in range(rng.choice((20, 120))):
@@ -362,9 +392,9 @@ async def test_random_doubt(dut):
             for t, n in timetable(rng, nums, lag * i, loss, spread=rng.choice((2, 8))):
                 u = rng.random()
                 if u < 0.12:                                             # a wrong number: too high or too low
-                    out.append((t, max(1, n + rng.choice((-3, -1, 1, 2, 9, 500))), t + rng.choice((0, 1, 2, 5, 30, 90)), False, rng.choice((True, False, (n,), (n,)))))
+                    out.append((t, max(1, n + rng.choice((-3, -1, 1, 2, 9, 500))), t + rng.choice((0, 1, 2, 5, 30, 90)), False, rng.choice((True, False, (n,), (n,))), t + rng.choice((0, 1, 3, 20, 999))))
                 elif u < 0.4:
-                    out.append((t, n, t + rng.choice((0, 1, 2, 5, 30, 90)), True, rng.random() < 0.9))
+                    out.append((t, n, t + rng.choice((0, 1, 2, 5, 30, 90)), True, rng.random() < 0.9, t + rng.choice((0, 1, 3, 20, 999))))
                 else:
                     out.append((t, n))
             lines.append(out)
@@ -383,5 +413,6 @@ async def test_random_doubt(dut):
         total += len(b.out)
     dut._log.info(f"{total} messages; {dict(b.seen)}")
     for x in ("in step", "both ahead", "waited", "waited for a word in doubt", "press", "both lines say it", "one line says it twice", "vouched for: twins", "vouched for: the other line has a hole",
-              "same number, another text", "same text, another number", "wrong number thrown away", "thrown away while in doubt", "clock stands still"):
+              "same number, another text", "same text, another number", "wrong number thrown away", "thrown away while in doubt", "clock stands still",
+              "vouched for: put off, both in doubt", "the clock goes on behind a word in doubt"):
         assert b.seen[x] > 20, (x, b.seen[x])

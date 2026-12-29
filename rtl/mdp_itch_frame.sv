@@ -261,6 +261,9 @@ module mdp_itch_frame #(
     //                    is decided (w_keep): the packet waits, prev_q is the number behind it, and the next one is the packet in doubt now.  What proves that one
     //                    right proves both, since the numbers go up (w_all_yes).  If that one is wrong the packet that shows it is compared with prev_q by the same
     //                    rules.  Only the newest prev_q is kept: all packets that wait share one verdict.  A heartbeat that is said twice counts as proof here
+    //   in front of those that wait  (front_q) either this packet's number is too low, or theirs are too high.  Nobody is thrown away yet: the newest packet waits with them, and this one is the packet
+    //                    in doubt.  The next one starts exactly at its end: then it is right, and those that wait are wrong.  Or at prev_q or less than 2^FAR_W behind it: then they are right, and it is wrong.
+    //                    Or neither: then it is wrong alone, and they go on waiting.  exp_q has not moved while packets wait, so a packet that starts there is no exception: it is in doubt as well
     //   messages in between  the line has brought n messages behind the packet in question, but under a number that is wrong.  Then a right number is at least n behind
     //                    that packet's end, and one that is less far behind contradicts it.  since_q counts them for prev_q, wild_n_q for cand_q (numbers of 2^63 and more)
     //   partly repeated  (low_cand_q) only a next packet exactly at cand_q agrees: if the number is too low the next one starts behind cand_q.  The same for a packet that starts
@@ -272,6 +275,7 @@ module mdp_itch_frame #(
     logic        near_q;                                             // the packet starts at cand_q or less than 2^FAR_W behind it
     logic [63:0] prev_q;                                             // number behind the last message of the newest packet that waits
     logic        prev_vld_q, pat_q, pnear_q, ppast_q;                // there is one; the packet starts at prev_q; there or less than 2^FAR_W behind it; behind it
+    logic        front_q;                                            // the packet in doubt starts in front of prev_q: it is right, or those that wait are
     /* verilator lint_off UNUSEDSIGNAL */
     wire  [63:0] after_p = seq_q - prev_q;
     /* verilator lint_on UNUSEDSIGNAL */
@@ -279,7 +283,7 @@ module mdp_itch_frame #(
     wire         c_in   = (after[63:FAR_W]   == '0) && ({1'b0, after[FAR_W-1:0]}   < wild_n_q);      // too near: there have been more messages than that in between
     wire         p_in   = (after_p[63:FAR_W] == '0) && ({1'b0, after_p[FAR_W-1:0]} < since_q);
     wire  [15:0] n_all  = far_q ? n_dup_q : n_msg_q;                 // messages of this packet, used or not
-    wire         sure   = (ahead == '0) || (cand_vld_q && seq_q == cand_q && !c_in) || (prev_vld_q && seq_q == prev_q && !p_in);
+    wire         sure   = (ahead == '0 && !prev_vld_q) || (cand_vld_q && seq_q == cand_q && !c_in) || (prev_vld_q && seq_q == prev_q && !p_in);
     wire         agree  = cand_vld_q && past_q && !low_cand_q && !old_q;                 // the numbers go up
     wire         news   = (n_msg_q != 16'd0);
     function automatic logic [FAR_W:0] more(input logic [FAR_W:0] a, input logic [15:0] n);
@@ -308,7 +312,7 @@ module mdp_itch_frame #(
             fin_q <= 1'b0; fin_ok_q <= 1'b0; n_msg_q <= 16'd0; n_dup_q <= 16'd0;
             at_q <= 1'b0; past_q <= 1'b0; big_q <= 1'b0; wild_q <= 1'b0; hasm_q <= 1'b0; low_cand_q <= 1'b0; doubt_q <= 1'b0;
             near_q <= 1'b0; prev_q <= 64'd0; prev_vld_q <= 1'b0; pat_q <= 1'b0; pnear_q <= 1'b0; ppast_q <= 1'b0;
-            since_q <= '0; wild_n_q <= '0;
+            since_q <= '0; wild_n_q <= '0; front_q <= 1'b0;
         end else begin
             if (sync1_q) begin                       // stage 1: compare
                 old_q  <= ahead[64];
@@ -336,22 +340,23 @@ module mdp_itch_frame #(
             n_msg_q <= fin_q ? 16'd0 : n_msg_q + 16'(m_valid);
             n_dup_q <= fin_q ? 16'd0 : n_dup_q + 16'(d0_dup | d1_dup);
             if (fin_ok_q && WITNESS != 0) begin
-                if ((!old_q && !gap_q) || (at_q && (news || hasm_q)) || pat_q) begin     // the line goes on where it was, or where a packet in doubt said
+                if ((!old_q && !gap_q && !prev_vld_q) || (at_q && (news || hasm_q)) || pat_q) begin     // the line goes on where it was, or where a packet in doubt said
                     exp_q      <= seq_e;
-                    cand_vld_q <= 1'b0; hasm_q <= 1'b0; prev_vld_q <= 1'b0;
+                    cand_vld_q <= 1'b0; hasm_q <= 1'b0; prev_vld_q <= 1'b0; front_q <= 1'b0;
                     w_yes      <= hasm_q && at_q;
                     w_no       <= hasm_q && !at_q;
-                    w_all_yes  <= prev_vld_q && (at_q || pat_q);
-                    w_all_no   <= prev_vld_q && !at_q && !pat_q;
+                    w_all_yes  <= prev_vld_q && (!front_q || pat_q);
+                    w_all_no   <= prev_vld_q && front_q && !pat_q;
                 end else if (at_q) begin                                         // the same number again, and still no message
                     w_say <= 1'b1; w_rep <= 1'b1;
-                    w_all_yes  <= prev_vld_q;
-                    prev_vld_q <= 1'b0;
-                    if (prev_vld_q) exp_q <= prev_q;
+                    w_all_yes  <= prev_vld_q && !front_q;
+                    w_all_no   <= prev_vld_q && front_q;
+                    prev_vld_q <= 1'b0; front_q <= 1'b0;
+                    if (prev_vld_q && !front_q) exp_q <= prev_q;
                 end else if (wild_q) begin                                       // decides nothing, but its messages have been here
                     wild_n_q <= more(wild_n_q, n_all);
                     since_q  <= more(since_q, n_all);
-                end else if ((gap_q || news)) begin                              // in doubt
+                end else if (gap_q || news || (prev_vld_q && !old_q)) begin      // in doubt
                     if (agree && near_q) begin
                         w_yes      <= hasm_q;
                         w_all_yes  <= prev_vld_q;
@@ -365,27 +370,32 @@ module mdp_itch_frame #(
                             prev_vld_q <= 1'b1;
                         end
                         since_q <= more(hasm_q ? wild_n_q : since_q, n_all);
+                    end else if (prev_vld_q && !ppast_q && !front_q) begin       // in front of all that wait.  Its messages are not counted: it may be a copy, or late
+                        w_keep  <= hasm_q;
+                        front_q <= 1'b1;
+                        if (hasm_q) begin
+                            prev_q  <= cand_q;
+                            since_q <= wild_n_q;
+                        end
                     end else begin
                         w_no <= hasm_q;
-                        if (past_q) since_q <= more(since_q, n_all);              // not for a repeat: those messages have been counted
+                        if (front_q ? ppast_q : past_q) since_q <= more(since_q, n_all);      // not for a repeat: those messages have been counted
+                        front_q <= front_q && !ppast_q && !pnear_q;
                         if (pnear_q) begin                                       // only the newest one was wrong
                             w_all_yes  <= 1'b1;
                             prev_vld_q <= 1'b0;
                             exp_q      <= prev_q;
-                        end else if (!ppast_q) begin
-                            w_all_no   <= prev_vld_q;
-                            prev_vld_q <= 1'b0;
                         end
                     end
                     cand_q     <= seq_e;
                     wild_n_q   <= '0;
-                    cand_vld_q <= 1'b1; hasm_q <= news; low_cand_q <= old_q || (cand_vld_q && !past_q);
+                    cand_vld_q <= 1'b1; hasm_q <= news; low_cand_q <= old_q || (cand_vld_q && !past_q) || (prev_vld_q && !ppast_q);
                     w_new      <= news;
                     w_say      <= !news;
                 end
                 w_drop    <= far_q;
                 ev_far    <= big_q && !at_q && !pnear_q;
-                ev_gap    <= gap_q && !wild_q && !(cand_vld_q && !past_q);               // the packet in doubt has shown this hole already: count it once
+                ev_gap    <= gap_q && !wild_q && !(cand_vld_q && !(front_q ? ppast_q : past_q));               // the packet in doubt has shown this hole already: count it once
                 ev_hb     <= hb_q;
                 ev_eos    <= eos_q;
                 ev_msg    <= n_msg_q;
@@ -493,7 +503,8 @@ module mdp_itch_frame #(
         if (!rst && fin_ok_q && gap_q && !(seq_q > exp_q)) $fatal(1, "mdp_itch_frame: the expected number would go back");
         if (!rst && WITNESS != 0 && hasm_q && !cand_vld_q)  $fatal(1, "mdp_itch_frame: messages in doubt, but no number behind them");
         if (!rst && prev_vld_q && (!cand_vld_q || prev_q <= exp_q)) $fatal(1, "mdp_itch_frame: packets wait that nothing can decide");
-        if (!rst && prev_vld_q && cand_q < prev_q + 64'(since_q)) $fatal(1, "mdp_itch_frame: more messages behind a packet that waits than there are numbers");
+        if (!rst && front_q && !(prev_vld_q && low_cand_q)) $fatal(1, "mdp_itch_frame: a packet stands in front of packets that do not wait, or a later one could confirm it");
+        if (!rst && prev_vld_q && !front_q && cand_q < prev_q + 64'(since_q)) $fatal(1, "mdp_itch_frame: more messages behind a packet that waits than there are numbers");
         if (!rst && far_q && m_valid)                      $fatal(1, "mdp_itch_frame: a message of a packet that is too far ahead is handed over");
     end
 `endif

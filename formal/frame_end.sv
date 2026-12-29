@@ -25,7 +25,9 @@ module frame_end_props #(parameter int WITNESS = 0) (
         a_live: assert (!up || !(ev_good && good != '0));
         a_when: assert (!up || !(w_say || w_yes || w_no || w_keep || w_all_yes || w_all_no || w_new) || good[1] || $past(rst));
         a_both: assert (!up || !(w_yes && w_no) && !(w_say && w_new));
-        a_all:  assert (!up || !(w_all_yes && w_all_no) && !(w_yes && w_all_no) && !(w_keep && (w_yes || w_no || w_all_yes || w_all_no)));
+        a_side: assert (!up || !(w_yes && w_all_no) || $past(dut.front_q));         // the newest one is right and those that wait are wrong: only if it stands in front of them
+        i_side: assert (!up || !dut.front_q || (dut.prev_vld_q && dut.cand_vld_q && dut.low_cand_q));
+        a_all:  assert (!up || !(w_all_yes && w_all_no) && !(w_keep && (w_yes || w_no || w_all_yes || w_all_no)));
         a_wait: assert (!up || !dut.prev_vld_q || dut.cand_vld_q);
         a_off:  assert (!up || WITNESS != 0 || !(w_say || w_yes || w_no || w_keep || w_all_yes || w_all_no || w_new));
         i_fin:  assert (!up || dut.fin_ok_q == good[0] || $past(rst));

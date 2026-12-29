@@ -327,7 +327,7 @@ module mdp_itch_top #(
         logic [TS_W-1:0] bf_ts;
         logic [HQ_AW:0]  hb_count;
         logic [HW-1:0]   hb_word;
-        logic            bf_doubt, fb_yes, fb_no, fb_keep, fb_all_yes, fb_all_no, fb_new, fb_drop, fb_say, fb_rep, fb_vld, fb_full, a_pend, a_dead, b_pend, b_dead, a_trust, b_trust;
+        logic            bf_doubt, fb_yes, fb_no, fb_keep, fb_all_yes, fb_all_no, fb_new, fb_drop, fb_say, fb_rep, fb_vld, fb_full, a_pend, a_dead, a_put, b_pend, b_dead, b_put, a_trust, b_trust;
         logic [TAG_W:0]  wrong_a, wrong_b;             // packets of each line that have just turned out to have a wrong number
         logic [TAG_W-1:0] fb_tag;
         logic [63:0]     fb_num;
@@ -372,19 +372,19 @@ module mdp_itch_top #(
         mdp_ab_trust #(.TAG_W(TAG_W)) u_trust_a (
             .clk(clk), .rst(rst_n), .w_yes(fa_yes), .w_no(fa_no), .w_keep(fa_keep), .w_all_yes(fa_all_yes), .w_all_no(fa_all_no), .w_new(fa_new), .tag(fa_tag), .full(fa_full),
             .empty(ha_count == '0), .h_doubt(ha_valid && ha_word[HW-1]), .h_tag(ha_word[HW-2 -: TAG_W]), .h_rd(ha_rd), .trust(a_trust),
-            .h_pend(a_pend), .h_dead(a_dead), .ev_dead(wrong_a)
+            .h_pend(a_pend), .h_dead(a_dead), .h_put(a_put), .ev_dead(wrong_a)
         );
         mdp_ab_trust #(.TAG_W(TAG_W)) u_trust_b (
             .clk(clk), .rst(rst_n), .w_yes(fb_yes), .w_no(fb_no), .w_keep(fb_keep), .w_all_yes(fb_all_yes), .w_all_no(fb_all_no), .w_new(fb_new), .tag(fb_tag), .full(fb_full),
             .empty(hb_count == '0), .h_doubt(hb_valid && hb_word[HW-1]), .h_tag(hb_word[HW-2 -: TAG_W]), .h_rd(hb_rd), .trust(b_trust),
-            .h_pend(b_pend), .h_dead(b_dead), .ev_dead(wrong_b)
+            .h_pend(b_pend), .h_dead(b_dead), .h_put(b_put), .ev_dead(wrong_b)
         );
         mdp_ab_arb #(.W(MW), .CMP(MW - TS_W)) u_arb (          // the time stamp in front is that of this line
             .clk(clk), .rst(rst_n), .cfg_hold(cfg_ab_hold),
             .a_valid(ha_valid), .a_num(ha_word[MW +: 64]), .a_data(ha_word[MW-1:0]), .a_press(pa_q), .a_rd(ha_rd),
-            .a_pend(a_pend), .a_dead(a_dead), .a_live(ev_good), .a_say(fa_say), .a_say_rep(fa_rep), .a_say_vld(fa_vld), .a_say_num(fa_num),
+            .a_pend(a_pend), .a_dead(a_dead), .a_put(a_put), .a_live(ev_good), .a_say(fa_say), .a_say_rep(fa_rep), .a_say_vld(fa_vld), .a_say_num(fa_num),
             .b_valid(hb_valid), .b_num(hb_word[MW +: 64]), .b_data(hb_word[MW-1:0]), .b_press(pb_q), .b_rd(hb_rd),
-            .b_pend(b_pend), .b_dead(b_dead), .b_live(eb_good), .b_say(fb_say), .b_say_rep(fb_rep), .b_say_vld(fb_vld), .b_say_num(fb_num),
+            .b_pend(b_pend), .b_dead(b_dead), .b_put(b_put), .b_live(eb_good), .b_say(fb_say), .b_say_rep(fb_rep), .b_say_vld(fb_vld), .b_say_num(fb_num),
             .a_trust(a_trust), .b_trust(b_trust),
             .o_valid(hold_valid), .o_data(hold_word), .o_rd(hold_rd),
             .ev_a(ab_use_a), .ev_b(ab_use_b), .ev_old(ab_old), .ev_jump(ab_jump), .lost(cnt_ab_lost)

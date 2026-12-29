@@ -31,6 +31,7 @@ module mdp_ab_trust #(
     input  logic             trust,         // the arbiter says that it is right: the other line shows the same, or has lost it for certain (mdp_ab_arb)
     output logic             h_pend,
     output logic             h_dead,
+    output logic             h_put,         // with h_pend: put off, so what comes next on the line may not decide either
     output logic [TAG_W:0]   ev_dead        // so many packets have just turned out to have a wrong number
 );
     localparam int N = 1 << TAG_W;
@@ -42,6 +43,7 @@ module mdp_ab_trust #(
     assign full   = (next == first);
     assign h_pend = h_doubt && !known[h_tag];
     assign h_dead = h_doubt && known[h_tag] && !good[h_tag];
+    assign h_put  = h_pend && chain[h_tag];
 
     // what the framer decides now, one bit for each tag.  Nothing for one that the arbiter has decided already: a packet has one verdict
     wire  [N-1:0]     newest   = N'(1) << last;
