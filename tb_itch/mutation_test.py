@@ -916,7 +916,8 @@ AB_MUTANTS = [
     (TRU, "(w_all_no  ? chain : '0)", "'0", "trust: packets that were put off never turn out wrong"),
     (TRU, "chain[last] <= 1'b1;", "chain <= newest;", "trust: only the last packet that was put off gets the verdict"),
     (TRU, "                chain[next] <= 1'b0;\n", "", "trust: a tag takes its place among those put off along to the next packet"),
-    (TRU, "if (w_all_yes || w_all_no) chain       <= '0;\n            else if", "if", "trust: a packet stays among those put off behind the verdict"),
+    # equivalent, by induction on both modules side by side: behind the verdict every packet of the chain is `known`, and only w_new takes that back, together with the bit in `chain`
+    (TRU, "if (w_all_yes || w_all_no) chain       <= '0;\n            else if", "if", "trust: a packet stays among those put off behind the verdict (equivalent)"),
     (TRU, "$countones(says_no)", "|says_no", "trust: several wrong packets counted as one"),
     (TRU, "last = tag - 1'b1,", "last = tag,", "trust: the verdict goes to the next packet"),
     (TRU, "known[next] <= 1'b0;", "", "trust: a tag keeps the verdict of the packet that had it before"),

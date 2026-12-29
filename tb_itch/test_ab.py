@@ -187,9 +187,9 @@ class Env(P.Env):
             await x
         await self.drain(self.hold + 60)
 
-    async def drain(self, extra=60):
+    async def drain(self, extra=60, limit=400000):
         d, quiet = self.dut, 0
-        for _ in range(400000):
+        for _ in range(limit):
             await RisingEdge(d.clk)
             busy = (int(d.ha_count.value) or int(d.g_ab.hb_count.value) or int(d.dbg_msgq_count.value) or int(d.dbg_ordq_count.value) or int(d.dbg_txq_count.value)
                     or int(d.u_book.busy.value) or int(d.m_tvalid.value) or int(d.a_tvalid.value) or int(d.g_ab.b_tvalid.value))
@@ -515,6 +515,12 @@ async def test_messages_in_between(dut):
              ("four wrong ones, only the last has messages", [2] * 5, [0, (1, 1), hb(5000), hb(3000), (2, 9000), 3, 4], (0, 3, 4), 2),
              ("a wrong packet that comes twice counts once", [2] * 6, [0, 2, (3, 5000), (3, 5000), 4, 5], (0, 2, 4, 5), 2),
              ("the count starts again behind the next packet", [2] * 6, [0, 2, (3, W), 4, 5], (0, 2, 4, 5), 1),
+             # packet 4 proves 2 right at once, not only the packet behind it, whose number is too low and contradicts both.  4 itself goes, 5 as well, and 7 confirms 6
+             ("the verdict comes with the first proof", [2] * 8, [0, 2, (3, 5000), 4, (5, -5), 6, 7], (0, 2, 6, 7), 3),
+             # packet 3 starts just where 2 ends, so it is certain.  What contradicts it later is itself the wrong one, and the only one that counts
+             ("exactly behind a packet that waits", [2] * 7, [0, 2, hb(5000), 3, (4, -1), 5, 6], (0, 2, 3, 5, 6), 1),
+             # two packets that do not belong here, then the line goes on where it was: both were wrong, and neither may block what is behind it
+             ("two stray packets", [2] * 4, [0, (1, 1000), (2, 9000), 1, 2, 3], (0, 1, 2, 3), 2),
              ("256 messages in between", [2, 2, 64, 64, 64, 64, 2, 2], [0, (1, 200), (2, W), (3, W), (4, W), (5, W), 6, 7], (0, 6, 7), 5))
     for line in (0, 1):
         for what, sizes, come, used, wrong in cases:
@@ -526,7 +532,7 @@ async def test_messages_in_between(dut):
                 i, by = x if isinstance(x, tuple) else (x, 0)
                 items.append((30, I.build_frame([], env.cfg, by) if i == "hb" else renumber(fr[i], by), "ok"))
             await env.play(line, items)
-            await env.drain(env.hold + 60)
+            await env.drain(env.hold + 60, 20000)                         # a packet that nobody decides about blocks the line
             assert env.used == [first[i] + j for i in used for j in range(sizes[i])], (line, what, env.used)
             env.check_union(dict(env.rx[line].got))
             assert int((dut.cnt_ab_wrong_b if line else dut.cnt_ab_wrong_a).value) == wrong, (line, what)

@@ -213,6 +213,12 @@ def test_a_small_mistake_and_a_large_one(k1, k2, gap, lag):
     assert (r["missing"], r["extra"], r["altered"], r["wrong_a"], r["cnt_ab_lost"]) == (0, 0, 0, 2, 0)
 
 
+def test_the_line_is_of_use_again_behind_two_lies():
+    """Line B loses packet 9, a while after the two wrong numbers on line A: line A has it."""
+    r = play("new", 600, 400, 20, [1] * 12, "1" * 12, "11111111.111", "A:3:1000", "A:4:5000")
+    assert (r["missing"], r["extra"], r["altered"], r["wrong_a"], r["cnt_ab_lost"]) == (0, 0, 0, 2, 0)
+
+
 # ------------------------------------------------------------------ 35: more than 7 packets in doubt
 HALF = "1." * 11 + "11"                                                          # line A loses every second packet
 

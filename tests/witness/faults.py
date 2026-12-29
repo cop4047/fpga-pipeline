@@ -15,6 +15,8 @@ FINE = {"histories", "due", "holes", "lost_on_both", "big_losses"}
 CASES = [*(("loss", 4, 2, 0, i, 7) for i in (0, 3)), *(("wide", 5, 2, 130, i, 29) for i in (0, 3, 11)), *(("bits", i, 7) for i in (0, 2, 5)), *(("two", i, 47) for i in (0, 5, 9)), *(("lie", 4, 2, 0, i, 7) for i in (1, 4)), *(("random", s, 200, 0) for s in (101, 102, 103)), *(("random", s, 200, 1) for s in (101, 102)), *(("liar", s, 200) for s in (101, 102)), ("lie", 4, 2, 1, 2, 29),
          ("play", 600, 400, 20, ",".join("1" * 12), "1111.1111111", "1111.1111111"),
          ("play", 60, 40, 0, ",".join("1" * 12), "1.1.r1111111", "dead"),
+         ("play", 600, 400, 20, ",".join("1" * 12), "111111111111", "11111111.111", "A:3:1000", "A:4:5000"),             # line A has to be of use again behind two lies
+         *(("play", 600, 4, 30, ",".join("2" * 10), "1" * 10, "1" * 10, "A:4:1", f"A:5:{k}") for k in (2**62, 2**63 - 1)),                  # a small mistake and a large one
          ("play", 40, 4, -20, "2,2,2,2", "1111", "1.11", "A:1:2"), ("play", 60, 4, -50, "2,2,2,2,2", "11111", "1..11", "A:1:2")]     # 7: no choice of the enumeration has so many values
 F, T, A, P = "mdp_itch_frame.sv", "mdp_ab_trust.sv", "mdp_ab_arb.sv", "mdp_itch_top.sv"
 FAULTS = [
