@@ -34,6 +34,7 @@ fixed, so that the marker gets removed.
 | 27 | *Fixed on 2026-12-28, see [FIXES.md](FIXES.md), 10.* A reset just behind a packet of the exchange: fills in it can be in no position, and no warning says so | up to 3,400 shares in the test, if the reset comes 1 to 102 cycles (0.65 us) behind a packet with 34 fills. The host has done what ITCH50.md asks. A `cfg_ox_first` that is 300 cycles old avoids it | `make -C tests/restart check` now guards it |
 | 28 | Two clocks: the order table is also read while the message FIFO can be empty, which the documents and the check behind the waiver rule out | no wrong result is shown. In the second step of a replace only the gates in front of the address and of 64 flops hold off a word that moves with the other clock, and no check looks at them. A mistake there corrupts the table, unseen by `cdc_check.tcl` | `make -C tests/epoch open` (xfail) |
 | 29 | Answers of the exchange: after one packet with too high a number, one late heartbeat can again take `ox_gap` back although an answer is missing | the promise of the fix for finding 26 does not hold behind the case of finding 25. Until the exchange's next packet that is not late, the host sees no reason to ask. Without a wrong number the promise holds | `make -C tests/receiver check` (xfail) |
+| 30 | A new name in the watch list without a reset takes over everything of the old one: its offers, its trading state, its used-up trigger and its exposure | an order leaves for a stock at a price at which only the old one was offered, or for one that is halted; or the order that is due does not leave. `mdp_itch_top.sv` allows the change while the pipeline is idle, and no document asks for a reset | `make -C tests/settings check` (xfail) |
 
 **1. Target part.** All post-route results are for `xc7k70tfbg676-2`. In the FBG676 package a -2 Kintex-7 transceiver reaches 6.6 Gb/s; 10GBASE-R needs 10.3125 (AMD DS182 v2.16, table 56, read in a
 [mirror copy](https://yibeiic-shop.oss-cn-hangzhou.aliyuncs.com/media/store/1/file/20250403/1743664873861207.pdf)). The same table allows 10.3125 Gb/s in the FBG484 package, in which the data sheet also
@@ -372,10 +373,39 @@ heartbeat that is late by a single packet hides the loss [simulation, receiver a
   overtaking each other keep a wrong number up for longer. The other suites, the timing and the model were not tried with it.
 - A second opinion from `agy` came to the same result from reading, and found no cycle in which `ox_next` is in front of what is booked (the fix of finding 27).
 
+**30. Another stock in the same place.** `mdp_itch_top.sv` says that all of `cfg_*` is "written while the pipeline is idle", [PTP_CDC.md](PTP_CDC.md) that it is changed "while traffic is stopped". [ITCH50.md](ITCH50.md) names one setting that needs a reset, the base price. `cfg_watch` needs one as well: the book,
+the trading state, the used-up trigger and the exposure belong to the place in the list, and the name is only looked up when a message comes in and when an order goes out. In the test AAPL is in place 0, the design is idle, and MSFT is written there together with a new threshold [simulation, RTL of 1b67452 and of 34f03d9; one
+clock, two clocks, and a small size]:
+
+| Before the change | First message about MSFT | Due | What leaves |
+|---|---|---|---|
+| AAPL offered at $150.30, threshold $150.25 | MSFT offered at $150.50, threshold now $150.40 | nothing | **an order for MSFT at $150.30**, where nobody has offered it |
+| the feed has said that MSFT is halted and that AAPL trades | MSFT offered at $150.30, threshold now $150.40 | nothing | **an order for MSFT**, which is halted |
+| an order for AAPL has left, its offer at $150.20 is still there | MSFT offered at $150.19 | an order | nothing, the trigger is used up |
+| the same, the offer is gone, and the one order has used up `cfg_max_exp` | the same | an order | nothing, refused for the exposure |
+
+- Controls: with a reset at the change (in the second case with `cfg_trading` = 0) all four are right. With the old name left in place, the first case brings the order for AAPL at $150.30, as it should.
+- From reading, not simulated: `pos_shares`, `pos_open` and `pos_err` belong to the place too, so shares of both stocks are added up. The old offers go when the feed deletes them, because a Delete is looked up by its reference and not by its name; so the state gets better with time, but nothing says when.
+- The weight depends on the host. One that writes the list once a day, before the reset, never sees this. One that swaps a stock during the day and follows the documents buys at a price of another stock.
+- Idea, not tried: one sentence in ITCH50.md and in the head of `mdp_itch_top.sv`, "a new name needs a reset, like a new base price". Clearing one place without a reset would need a walk through the order table.
+- The criteria were written down before the first run (849383c). The last two cases were added after it. What the other settings do is under "Settings that change without a reset", below.
+- A second opinion from `agy` came to the same result for `cfg_watch` from reading.
+
 *Smaller points*, all in [CLAIMS.md](CLAIMS.md): the limit of 213 orders (finding 10) still stands in the README; "no order leaves until it trades again" leaves out orders that are already in the queue; the sentence on the
 229 orders due leaves out 7 that nobody asked for.
 
 ## Checked without a finding
+
+- **Settings that change without a reset, apart from finding 30**: while the design is idle, a new value acts on every message that comes later and on nothing else. `make -C tests/settings check` [simulation; RTL of 1b67452, and again with the hold FIFO of 34f03d9]. The proofs of `tests/trigger` and `tests/epoch`
+  take most settings for fixed while running, and the other random benches of the audit set them once for each reset:
+  - 5.5 million random messages in three builds (one clock, two clocks, and 2 stocks with a small order table), stopped and drained again and again to change one or several of (82,930 new values in all): on/off, microprice, its edge, guard, order size, largest size, limit on the exposure, thresholds, collars, kill switch, everything fixed in the order
+    frame, port and session of the feed. Every book update, refusal, risk reject and order frame is the one of a reference that is written from ITCH50.md and reads its settings for every message, with one clock in the same cycle too. 9.7 million more with other seeds on the RTL of 34f03d9: no difference either.
+  - Book, exposure and numbers stay. Nothing leaves on a change itself, and a used-up trigger does not fire again because a setting went away and came back. `cfg_trading` and `cfg_ox_first` do nothing before the next reset. Packets with the port or the session from before a change (17,333) only count as bad.
+  - How long a change takes: threshold and collar needed a pause of up to 537 cycles of the book's clock in front of the next packet, the longest that four seeds showed; other traffic showed 454, so it is no limit. It is below the 579 cycles up to the decision that `tests/trigger` proves, and the 1,024 of ITCH50.md. For the others none was needed, with one clock or two.
+  - Each setting mattered: at least 2,031 decisions in each build would have been different with the old value, or, for the frame and the feed, orders and book updates came behind such a change.
+  - Would it notice a wrong design? 27 of 27 planted faults (`make -C tests/settings faults`), like a limit that is only read at a reset, a collar that is worked out once, or a trigger that is armed again when the design is switched off (seen in 1 of 8 runs, the others in all 8).
+  - The promises were written down before the first run (849383c) and none was changed. Added after it, in the bench: packets from the old port or session, which `agy` had missed in it; sessions that differ in one bit, because a planted fault had passed without them; and that the other settings need no pause.
+  - Not covered: a base price without a reset (ITCH50.md asks for one), a session that starts at 1 again ([SHARED.md](research/SHARED.md), 5), changes while messages or orders are in the design (the documents exclude them), `cfg_ab_hold`, `cfg_pos_en`, a new prefix or address while answers are due, metastability.
 
 - **Which order never left**: the order tracker is told the right number for every order that the kill switch takes out of the TX FIFO. `make -C tests/cut check sim faults` [formal and simulation; RTL of 1b67452, whose way of an order to the MAC is byte for byte the same in 34f03d9].
   `tests/track` had to take this for granted (`e_cut` there), because the number comes from a counter in `mdp_itch_top.sv` that was in no proof. If that counter were wrong once, every later kill would take the open shares of the wrong order out of `pos_open`:
