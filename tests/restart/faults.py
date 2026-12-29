@@ -65,7 +65,7 @@ def one(k):
     seen, why = [], ""
     for seed in range(1, SEEDS + 1):
         try:
-            r = subprocess.run([os.path.join(d, "restart"), "random", str(seed), str(PACKETS)], capture_output=True, text=True, timeout=1800)
+            r = subprocess.run([os.path.join(d, "restart"), "random", str(seed), str(PACKETS), build[1]], capture_output=True, text=True, timeout=1800)
         except subprocess.TimeoutExpired:
             return name, None, f"seed {seed}: no end after 1800 s"
         if r.returncode:

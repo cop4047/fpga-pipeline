@@ -26,7 +26,7 @@ COMPARE = ("$eq", "$ne", "$eqx", "$nex", "$lt", "$le", "$gt", "$ge")
 def netlist(which, top, par):
     out = os.path.join(BUILD, "paths_" + "_".join([which, top, *(f"{k}{v}" for k, v in par.items())]))
     os.makedirs(out, exist_ok=True)
-    files = " ".join(f"{DIR[which]}/rtl/{n}.sv" for n in (["mdp_pkt_fifo"] if top == "mdp_pkt_fifo" else NAMES))
+    files = " ".join(f"{DIR[which]}/rtl/{n}.sv" for n in (["mdp_pkt_fifo"] if top == "mdp_pkt_fifo" else NAMES) if os.path.exists(f"{DIR[which]}/rtl/{n}.sv"))
     script = (f"read_slang --unroll-limit=100000 -DSYNTHESIS {' '.join(f'-G {k}={v}' for k, v in par.items())} --top {top} {files}; "
               f"hierarchy -check -top {top}; proc; flatten; opt_clean; memory -nordff -nomap; opt_clean; write_json {out}/n.json")
     with open(f"{out}/yosys.txt", "w") as f:

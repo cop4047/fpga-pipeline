@@ -1,38 +1,40 @@
-Regression of 2026-12-28 (docs/FIXES.md, 11: the hold FIFO's read does not address its memory).  Read by scripts/evidence.py.  Icarus 12, Verilator 5.032, cocotb 2.1.0,
+Regression of 2026-12-29 (docs/FIXES.md, 12: a packet that does not continue its line waits for a second witness).  Read by scripts/evidence.py.  Icarus 12, Verilator 5.032, cocotb 2.1.0,
 WSL2 on a laptop that was busy with other jobs: the seconds are no measure of the tests.
-Tests: the suites of scripts/regress.sh on a clean export of the tree below, which is the one of commit 34f03d9.  Each cocotb test ran in a simulation of its own, 10 at a time; the seconds
-of a suite run from its first start to its last end, so they overlap.
-After that tree only documents, scripts/evidence.py and the reports in syn/runs changed.
-Mutation: mutants, tests, seeds and verdict of tb_itch/mutation_test.py on the same tree, all suites in one pool, the most promising test first; a survivor has passed every
-test.  The unmutated design passed every one of these tests under the same conditions.
+Tests: the suites of scripts/regress.sh on a clean export of commit b1c2464.  Each cocotb test ran in a simulation of its own, several at a time; the seconds
+of a suite run from its first start to its last end, so they overlap.  arb, trust, ab1 and ab2 ran once more with the tests of the tree below, which differ from b1c2464 only in
+test_arb.py, test_trust.py, test_ab.py, mutation_test.py and three benches under tests/.  rtl/ is the same in both.
+Mutation: mutants, tests, seeds and verdict of tb_itch/mutation_test.py on the same RTL, all suites in one pool, the most promising test first; a survivor has passed every
+test.  The unmutated design passed every one of these tests under the same conditions.  The suite ab ran again with the later tests, apart from one mutant whose verdict comes from a test that is the same
+in both; so did three mutants of framer whose pattern had to be mended.
 
-tree 7bfae73ad6cc75cc9f3dbcf9ae424a8f6688d6bf
-rtl eb4b0cf63f7e292a9e535c876e4d58048ff4905f
-units exit=0 619s TESTS=5 PASS=5 FAIL=0 SKIP=0;
-fifo exit=0 622s TESTS=5 PASS=5 FAIL=0 SKIP=0;
-sfifo exit=0 4s TESTS=1 PASS=1 FAIL=0 SKIP=0;
-pfifo exit=0 627s TESTS=2 PASS=2 FAIL=0 SKIP=0;
-txfifo exit=0 632s TESTS=3 PASS=3 FAIL=0 SKIP=0;
-hist exit=0 10s TESTS=2 PASS=2 FAIL=0 SKIP=0;
-framer exit=0 680s TESTS=13 PASS=13 FAIL=0 SKIP=0;
-book exit=0 904s TESTS=17 PASS=17 FAIL=0 SKIP=0;
-book_s exit=0 791s TESTS=17 PASS=17 FAIL=0 SKIP=0;
-pipe1 exit=0 906s TESTS=42 PASS=42 FAIL=0 SKIP=0;
-pipe2 exit=0 797s TESTS=42 PASS=42 FAIL=0 SKIP=0;
-pipe_s exit=0 650s TESTS=42 PASS=42 FAIL=0 SKIP=0;
-arb exit=0 515s TESTS=4 PASS=4 FAIL=0 SKIP=0;
-rx exit=0 27s TESTS=2 PASS=2 FAIL=0 SKIP=0;
-ab1 exit=0 566s TESTS=10 PASS=10 FAIL=0 SKIP=0;
-ab2 exit=0 588s TESTS=10 PASS=10 FAIL=0 SKIP=0;
-orx exit=0 519s TESTS=9 PASS=9 FAIL=0 SKIP=0;
-track exit=0 521s TESTS=6 PASS=6 FAIL=0 SKIP=0;
-exec1 exit=0 633s TESTS=14 PASS=14 FAIL=0 SKIP=0;
-exec2 exit=0 631s TESTS=14 PASS=14 FAIL=0 SKIP=0;
-rtest exit=0 22s 23 passed in 21.23s;
-lint exit=0 25s 
-lite exit=0 127s TESTS=10 PASS=10 FAIL=0 SKIP=0;
-cppchk exit=0 181s 
-seqs exit=0 290s 
+tree 4b81905992c7e11dd8b28b5c054ff5a278514c84
+rtl fcb37ee661ffa74475379d18021c7aff69f3c722
+units exit=0 586s TESTS=5 PASS=5 FAIL=0 SKIP=0;
+fifo exit=0 588s TESTS=5 PASS=5 FAIL=0 SKIP=0;
+sfifo exit=0 5s TESTS=1 PASS=1 FAIL=0 SKIP=0;
+pfifo exit=0 594s TESTS=2 PASS=2 FAIL=0 SKIP=0;
+txfifo exit=0 611s TESTS=3 PASS=3 FAIL=0 SKIP=0;
+hist exit=0 49s TESTS=2 PASS=2 FAIL=0 SKIP=0;
+framer exit=0 734s TESTS=13 PASS=13 FAIL=0 SKIP=0;
+book exit=0 1139s TESTS=17 PASS=17 FAIL=0 SKIP=0;
+book_s exit=0 949s TESTS=17 PASS=17 FAIL=0 SKIP=0;
+pipe1 exit=0 1183s TESTS=42 PASS=42 FAIL=0 SKIP=0;
+pipe2 exit=0 1198s TESTS=42 PASS=42 FAIL=0 SKIP=0;
+pipe_s exit=0 1105s TESTS=42 PASS=42 FAIL=0 SKIP=0;
+arb exit=0 74s TESTS=7 PASS=7 FAIL=0 SKIP=0;
+trust exit=0 11s TESTS=1 PASS=1 FAIL=0 SKIP=0;
+rx exit=0 77s TESTS=2 PASS=2 FAIL=0 SKIP=0;
+ab1 exit=0 692s TESTS=17 PASS=17 FAIL=0 SKIP=0;
+ab2 exit=0 938s TESTS=17 PASS=17 FAIL=0 SKIP=0;
+orx exit=0 916s TESTS=9 PASS=9 FAIL=0 SKIP=0;
+track exit=0 874s TESTS=6 PASS=6 FAIL=0 SKIP=0;
+exec1 exit=0 1058s TESTS=14 PASS=14 FAIL=0 SKIP=0;
+exec2 exit=0 1076s TESTS=14 PASS=14 FAIL=0 SKIP=0;
+rtest exit=0 10s 23 passed in 9.64s;
+lint exit=0 11s
+lite exit=0 51s TESTS=10 PASS=10 FAIL=0 SKIP=0;
+cppchk exit=0 128s
+seqs exit=0 137s
 burst 64 orders in 332 cycles (5.19 per order): 64 sent, 0 lost, peak queue 47, last order waited 3936 ns
 burst 213 orders in 1156 cycles (5.43 per order): 213 sent, 0 lost, peak queue 128, last order waited 10106 ns
 burst 214 orders in 1162 cycles (5.43 per order): 213 sent, 1 lost, peak queue 128, last order waited 10106 ns
@@ -43,30 +45,30 @@ wire rate, 198 orders: 197 sent, 1 lost, a frame every 14.374 cycles, last order
 replay-real 92 of 92 sets: 32 replays of windows of 600,000 Nasdaq messages, 60 synthetic sets of 20,000, RTL and C++ against the model
 replay-ab 5 of 5 sets: 1 % of the packets lost or damaged on each line, lines 1 us apart, A or B first; the control with cfg_ab_hold = 0 fails, as it has to
 replay-ab-far 0 of 2 sets: 0.1 % on each line, 10 us apart; the lost messages are counted
-formal make -C formal check: exit=0 346s
+formal make -C formal check: exit=0 414s
 
-mut_ab exit=0 4219s 0 not run (pattern or build problem); 35 killed, 0 survived, 1 equivalent (cannot be killed), of 36 mutants
-mut_book exit=0 4219s 0 not run (pattern or build problem); 178 killed, 0 survived, 0 equivalent (cannot be killed), of 178 mutants
-mut_cdc-pipe exit=0 4219s 0 not run (pattern or build problem); 6 killed, 0 survived, 0 equivalent (cannot be killed), of 6 mutants
-mut_exec exit=0 4219s 0 not run (pattern or build problem); 101 killed, 0 survived, 1 equivalent (cannot be killed), of 102 mutants
-mut_fifo exit=0 4219s 0 not run (pattern or build problem); 13 killed, 0 survived, 0 equivalent (cannot be killed), of 13 mutants
-mut_framer exit=0 4219s 0 not run (pattern or build problem); 59 killed, 0 survived, 1 equivalent (cannot be killed), of 60 mutants
-mut_halt exit=0 4219s 0 not run (pattern or build problem); 28 killed, 0 survived, 0 equivalent (cannot be killed), of 28 mutants
-mut_hazard exit=0 4219s 0 not run (pattern or build problem); 186 killed, 0 survived, 0 equivalent (cannot be killed), of 186 mutants
-mut_hist exit=0 4219s 0 not run (pattern or build problem); 30 killed, 0 survived, 1 equivalent (cannot be killed), of 31 mutants
-mut_hold exit=0 4219s 0 not run (pattern or build problem); 10 killed, 0 survived, 0 equivalent (cannot be killed), of 10 mutants
-mut_inv-book exit=0 4219s 0 not run (pattern or build problem); 10 killed, 0 survived, 0 equivalent (cannot be killed), of 10 mutants
-mut_inv-cdc exit=0 4219s 0 not run (pattern or build problem); 1 killed, 0 survived, 0 equivalent (cannot be killed), of 1 mutants
-mut_inv-exec exit=0 4219s 0 not run (pattern or build problem); 8 killed, 0 survived, 0 equivalent (cannot be killed), of 8 mutants
-mut_inv-fifo exit=0 4219s 0 not run (pattern or build problem); 6 killed, 0 survived, 0 equivalent (cannot be killed), of 6 mutants
-mut_inv-pfifo exit=0 4219s 0 not run (pattern or build problem); 10 killed, 0 survived, 0 equivalent (cannot be killed), of 10 mutants
-mut_inv-pipe exit=0 4219s 0 not run (pattern or build problem); 3 killed, 0 survived, 0 equivalent (cannot be killed), of 3 mutants
-mut_inv-sfifo exit=0 4219s 0 not run (pattern or build problem); 7 killed, 0 survived, 0 equivalent (cannot be killed), of 7 mutants
-mut_inv-txfifo exit=0 4219s 0 not run (pattern or build problem); 4 killed, 0 survived, 0 equivalent (cannot be killed), of 4 mutants
-mut_ouch exit=0 4219s 0 not run (pattern or build problem); 41 killed, 0 survived, 0 equivalent (cannot be killed), of 41 mutants
-mut_pfifo exit=0 4219s 0 not run (pattern or build problem); 34 killed, 0 survived, 1 equivalent (cannot be killed), of 35 mutants
-mut_rtc exit=0 4219s 0 not run (pattern or build problem); 8 killed, 0 survived, 0 equivalent (cannot be killed), of 8 mutants
-mut_size exit=0 4219s 0 not run (pattern or build problem); 15 killed, 0 survived, 0 equivalent (cannot be killed), of 15 mutants
-mut_ts-framer exit=0 4219s 0 not run (pattern or build problem); 5 killed, 0 survived, 0 equivalent (cannot be killed), of 5 mutants
-mut_ts-pipe exit=0 4219s 0 not run (pattern or build problem); 16 killed, 0 survived, 1 equivalent (cannot be killed), of 17 mutants
-mut_txfifo exit=0 4219s 0 not run (pattern or build problem); 30 killed, 0 survived, 0 equivalent (cannot be killed), of 30 mutants
+mut_ab exit=0 4411s 0 not run (pattern or build problem); 68 killed, 0 survived, 0 equivalent (cannot be killed), of 68 mutants
+mut_book exit=0 4411s 0 not run (pattern or build problem); 178 killed, 0 survived, 0 equivalent (cannot be killed), of 178 mutants
+mut_cdc-pipe exit=0 4411s 0 not run (pattern or build problem); 6 killed, 0 survived, 0 equivalent (cannot be killed), of 6 mutants
+mut_exec exit=0 4411s 0 not run (pattern or build problem); 101 killed, 0 survived, 1 equivalent (cannot be killed), of 102 mutants
+mut_fifo exit=0 4411s 0 not run (pattern or build problem); 13 killed, 0 survived, 0 equivalent (cannot be killed), of 13 mutants
+mut_framer exit=0 4411s 0 not run (pattern or build problem); 59 killed, 0 survived, 1 equivalent (cannot be killed), of 60 mutants
+mut_halt exit=0 4411s 0 not run (pattern or build problem); 28 killed, 0 survived, 0 equivalent (cannot be killed), of 28 mutants
+mut_hazard exit=0 4411s 0 not run (pattern or build problem); 186 killed, 0 survived, 0 equivalent (cannot be killed), of 186 mutants
+mut_hist exit=0 4411s 0 not run (pattern or build problem); 30 killed, 0 survived, 1 equivalent (cannot be killed), of 31 mutants
+mut_hold exit=0 4411s 0 not run (pattern or build problem); 10 killed, 0 survived, 0 equivalent (cannot be killed), of 10 mutants
+mut_inv-book exit=0 4411s 0 not run (pattern or build problem); 10 killed, 0 survived, 0 equivalent (cannot be killed), of 10 mutants
+mut_inv-cdc exit=0 4411s 0 not run (pattern or build problem); 1 killed, 0 survived, 0 equivalent (cannot be killed), of 1 mutants
+mut_inv-exec exit=0 4411s 0 not run (pattern or build problem); 8 killed, 0 survived, 0 equivalent (cannot be killed), of 8 mutants
+mut_inv-fifo exit=0 4411s 0 not run (pattern or build problem); 6 killed, 0 survived, 0 equivalent (cannot be killed), of 6 mutants
+mut_inv-pfifo exit=0 4411s 0 not run (pattern or build problem); 10 killed, 0 survived, 0 equivalent (cannot be killed), of 10 mutants
+mut_inv-pipe exit=0 4411s 0 not run (pattern or build problem); 3 killed, 0 survived, 0 equivalent (cannot be killed), of 3 mutants
+mut_inv-sfifo exit=0 4411s 0 not run (pattern or build problem); 7 killed, 0 survived, 0 equivalent (cannot be killed), of 7 mutants
+mut_inv-txfifo exit=0 4411s 0 not run (pattern or build problem); 4 killed, 0 survived, 0 equivalent (cannot be killed), of 4 mutants
+mut_ouch exit=0 4411s 0 not run (pattern or build problem); 41 killed, 0 survived, 0 equivalent (cannot be killed), of 41 mutants
+mut_pfifo exit=0 4411s 0 not run (pattern or build problem); 34 killed, 0 survived, 1 equivalent (cannot be killed), of 35 mutants
+mut_rtc exit=0 4411s 0 not run (pattern or build problem); 8 killed, 0 survived, 0 equivalent (cannot be killed), of 8 mutants
+mut_size exit=0 4411s 0 not run (pattern or build problem); 15 killed, 0 survived, 0 equivalent (cannot be killed), of 15 mutants
+mut_ts-framer exit=0 4411s 0 not run (pattern or build problem); 5 killed, 0 survived, 0 equivalent (cannot be killed), of 5 mutants
+mut_ts-pipe exit=0 4411s 0 not run (pattern or build problem); 16 killed, 0 survived, 1 equivalent (cannot be killed), of 17 mutants
+mut_txfifo exit=0 4411s 0 not run (pattern or build problem); 30 killed, 0 survived, 0 equivalent (cannot be killed), of 30 mutants

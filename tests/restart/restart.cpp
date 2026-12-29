@@ -3,7 +3,8 @@
 //
 //   restart cut <fills> <wait>        <fills> orders are accepted, then one packet says that all of them are filled.  <wait> cycles behind its last beat the host notes ox_next and pos_shares and
 //                                     resets as docs/ITCH50.md asks: cfg_ox_first is that ox_next, the last two characters of the prefix change.  Then the exchange answers every request
-//   restart random <seed> <packets>   everything at once, and a reset in any cycle; every third one behind a complete settlement
+//   restart random <seed> <packets> [1]  everything at once, and a reset in any cycle; every third one behind a complete settlement.  1, with two lines: before a settlement each line brings one
+//                                     heartbeat, as a real feed does after a second of silence.  A last packet behind a loss waits for it (docs/FIXES.md, 12)
 // The last line is RESULT with what was counted.  Exit code 1: a difference, printed.
 #include <algorithm>
 #include <cstdarg>
@@ -165,7 +166,7 @@ int do_cut(int fills, int wait) {
 struct Order { int run = 0; int s = 0; unsigned epoch = 0; long live = QTY; size_t last = 0; };          // last: number of the exchange's last message about it
 struct Said { int run = -1; int s = 0; char what = 0; long n = 0; };                                      // run -1: about no order of ours.  what: 'E' fill, 'B' broken trade, 'J' reject, 'x' another record, 0 no record
 
-int do_random(u64 seed, int packets) {
+int do_random(u64 seed, int packets, bool closing) {
     std::mt19937_64 rng(seed);
     auto roll = [&](int n) { return int(rng() % u64(n)); };
     static constexpr u64 CORE[] = {5000, 4003, 7997};
@@ -397,6 +398,7 @@ int do_random(u64 seed, int packets) {
     // ---- the end of a run
     auto settle = [&] {                                                          // nothing new comes, the exchange ends every order and every answer arrives
         calm = true; kill_left = 0;
+        if (AB && closing) for (auto& l : b.in) l.q.push_back({packet(number, {}), false, wire + u64(std::labs(skew)), 3});
         for (int i = 0; i < 6000; i++) drive();
         ending = true; loss = 0; for (int i = 0; i < 4000; i++) { loss = 0; drive(); }
         for (int i = 0; i < 400000 && (b.d.ox_next != hist.size() || cursor < hist.size() || !b.back.q.empty()); i++) { loss = 0; drive(); }
@@ -485,7 +487,7 @@ int do_random(u64 seed, int packets) {
 int main(int argc, char** argv) {
     const std::string w = argc > 1 ? argv[1] : "";
     if (w == "cut" && argc == 4) return do_cut(std::atoi(argv[2]), std::atoi(argv[3]));
-    if (w == "random" && argc == 4) return do_random(std::strtoull(argv[2], nullptr, 10), std::atoi(argv[3]));
+    if (w == "random" && (argc == 4 || argc == 5)) return do_random(std::strtoull(argv[2], nullptr, 10), std::atoi(argv[3]), argc == 5 && std::atoi(argv[4]));
     std::fprintf(stderr, "see the head of restart.cpp\n");
     return 2;
 }

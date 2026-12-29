@@ -8,7 +8,7 @@
 # Generated files go to build/ and out/ (ignored by git).
 ROOT := $(abspath $(CURDIR)/../..)
 RTL  := $(addprefix $(ROOT)/rtl/,mdp_fifo.sv mdp_pkt_fifo.sv mdp_sync2.sv mdp_async_fifo.sv mdp_rst_sync.sv mdp_ptp_rtc.sv mdp_lat_stats.sv mdp_lat_hist.sv mdp_itch_unit.sv \
-          mdp_itch_frame.sv mdp_itch_book.sv mdp_ouch_tx.sv mdp_tx_fifo.sv mdp_rx_cdc.sv mdp_ab_arb.sv mdp_ouch_rx.sv mdp_order_track.sv mdp_itch_top.sv)
+          mdp_itch_frame.sv mdp_itch_book.sv mdp_ouch_tx.sv mdp_tx_fifo.sv mdp_rx_cdc.sv mdp_ab_trust.sv mdp_ab_arb.sv mdp_ouch_rx.sv mdp_order_track.sv mdp_itch_top.sv)
 PORT := $(ROOT)/baseline/cpu_itch50.cpp
 J    ?= $(shell expr \( $$(nproc) + 1 \) / 2)
 SEED ?= 1

@@ -26,6 +26,8 @@
 //     can belong to it.  Inside the framer nothing that outlives the frame changes before that verdict: the
 //     expected sequence number does not move, so an intact copy that comes next is accepted, a later packet
 //     shows up as a gap, and no event is reported.
+//   * WITNESS = 1 is for a line that has a second one next to it.  Then a packet is only believed at once if it starts exactly where its line has got to.
+//     Any other one is handed over "in doubt" (m_doubt) and waits in the hold FIFO for what comes behind it, or for the other line: see "sequence tracking"
 //
 // Block tracking: `nb` is the distance (in bytes, from lane 0 of the beat being
 // processed) to the end of the newest learned block, which is also the start of
@@ -39,8 +41,9 @@
 // both derived without waiting for the nb / left adders.  Behaviour is unchanged.
 module mdp_itch_frame #(
     parameter int TS_W  = 40,
-    parameter int FAR_W = 7             // 2^FAR_W: more messages than the largest packet has (1,514 bytes: 103), so the packet behind one that is
-                                        // lost or not used is never far ahead.  At most 16
+    parameter int FAR_W = 7,            // 2^FAR_W: more messages than the largest packet has (1,514 bytes: 103), so the packet behind one that is
+                                        // lost or not used is never far ahead.  At most 16.  With WITNESS = 1 it only says what ev_far counts
+    parameter int WITNESS = 0           // 1: a second line carries the same messages (mdp_ab_arb)
 ) (
     input  logic         clk,
     input  logic         rst,
@@ -62,6 +65,19 @@ module mdp_itch_frame #(
     output logic [63:0]  m_num,         // number of the message; comes from a register
     output logic         m_commit,      // the frame is over and intact: its messages, this cycle's included, are good
     output logic         m_abort,       // the frame is over and damaged: none of them is
+    // WITNESS = 1 only, else 0.  Everything but m_doubt is one-cycle pulses about intact packets, two cycles behind m_commit
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  logic         w_full,        // no tag is free for a packet in doubt: its messages are not handed over
+    /* verilator lint_on UNUSEDSIGNAL */
+    output logic         m_doubt,       // the messages of this packet are in doubt
+    output logic         w_yes,         // the newest packet in doubt is right after all: its number and the one that has come now agree ...
+    output logic         w_no,          // ... or wrong: they contradict each other
+    output logic         w_new,         // the packet that is over now is itself in doubt, and has messages.  It is the newest one from now on
+    output logic         w_drop,        // it was not used, because w_full was set
+    output logic         w_say,         // it has no message, but says that there are some which this line has not brought; w_num is the next number then
+    output logic         w_rep,         // with w_say: the packet in front said the same
+    output logic         w_vld,         // level: w_num is what the line says, and no message behind it has come
+    output logic [63:0]  w_num,
     // one-cycle event pulses, and message counts that are valid for one cycle; nothing for a damaged frame
     output logic         ev_good,
     output logic         ev_bad,
@@ -231,6 +247,25 @@ module mdp_itch_frame #(
     wire  [63:0] seq_e  = (gap_q ? seq_q : exp_q) + 64'(far_q ? n_dup_q : n_msg_q);   // behind the last message of this packet
     wire         unused = far_q || (conf_q && n_msg_q == 16'd0);
 
+    // WITNESS = 1.  Both lines carry the same messages, so there is no hurry to believe a line that does not agree with itself.  A packet that starts exactly at
+    // exp_q is good.  So is one with a message that starts exactly at cand_q, behind the packet in doubt in front of it.  Every other one is in doubt, however
+    // near it is: a number that is too high would throw away what the other line brings in between, one that is a little too low would pass for a partial
+    // repeat, and its last messages would be used under the numbers of others.
+    //   ahead of exp_q   what comes next decides.  The numbers of a line go up, so a next packet at cand_q or behind it agrees: w_yes.  One in front of it
+    //                    contradicts: w_no.  If only this packet's number is wrong the next one starts where this one should have ended, so in front of cand_q.
+    //                    That takes a line that loses nothing right behind the wrong packet, or less than the number is wrong by
+    //   partly repeated  (low_cand_q) only a next packet exactly at cand_q agrees: if the number is too low the next one starts behind cand_q.  The same for a packet that starts
+    //                    in front of the end of the one in doubt: it repeats a part of that one, or its number is too low
+    // A number of 2^63 or more is never right.  Such a packet is not used and decides nothing, so no number behind its last message can start again at 0.
+    // A repeat without anything new says nothing.  Exactly one packet can be undecided, the last one that brought something: every other one is decided by the one behind it.
+    logic        at_q, past_q, big_q, hasm_q, low_cand_q;            // the packet starts at cand_q; behind it; 2^FAR_W ahead or more.  cand_q has messages that are in doubt; they start in front of exp_q
+    logic        doubt_q, wild_q;                                    // wild: 2^63 or more
+    wire         sure   = (ahead == '0) || (cand_vld_q && seq_q == cand_q);
+    wire         news   = (n_msg_q != 16'd0);
+    assign m_doubt = doubt_q;
+    assign w_vld   = (WITNESS != 0) && cand_vld_q && !hasm_q;
+    assign w_num   = cand_q;
+
     always_ff @(posedge clk) begin
         ev_hb   <= 1'b0;
         ev_eos  <= 1'b0;
@@ -238,6 +273,7 @@ module mdp_itch_frame #(
         ev_far  <= 1'b0;
         ev_msg  <= 16'd0;
         ev_dup  <= 16'd0;
+        {w_yes, w_no, w_new, w_drop, w_say, w_rep} <= '0;
         sync2_q <= sync1_q;
         fin_q    <= flush_q;
         fin_ok_q <= ev_good;                         // intact, and with a header that is for us
@@ -245,6 +281,7 @@ module mdp_itch_frame #(
             exp_q <= 64'd1; cand_q <= 64'd0; cand_vld_q <= 1'b0; skip_q <= 17'd0;
             sync2_q <= 1'b0; old_q <= 1'b0; gap_q <= 1'b0; far_q <= 1'b0; conf_q <= 1'b0; many_q <= 1'b0; low_q <= 17'd0;
             fin_q <= 1'b0; fin_ok_q <= 1'b0; n_msg_q <= 16'd0; n_dup_q <= 16'd0;
+            at_q <= 1'b0; past_q <= 1'b0; big_q <= 1'b0; wild_q <= 1'b0; hasm_q <= 1'b0; low_cand_q <= 1'b0; doubt_q <= 1'b0;
         end else begin
             if (sync1_q) begin                       // stage 1: compare
                 old_q  <= ahead[64];
@@ -253,12 +290,47 @@ module mdp_itch_frame #(
                 conf_q <= far && fits;
                 many_q <= (ahead[64:16] != '1);      // not one of the 65,536 numbers in front of exp_q: then no block of the packet is wanted
                 low_q  <= ahead[16:0];
+                if (WITNESS != 0) begin
+                    doubt_q <= !sure;
+                    far_q   <= !sure && (w_full || seq_q[63]);
+                    if (!sure && (w_full || seq_q[63])) many_q <= 1'b1;
+                    wild_q  <= seq_q[63];
+                    at_q    <= cand_vld_q && (seq_q == cand_q);
+                    past_q  <= (seq_q > cand_q);
+                    big_q   <= far;
+                end
             end
             if (sync2_q)                             // stage 2: how many blocks of this frame are not wanted
                 skip_q <= !skip_any ? 17'd0 : many_q ? 17'h1FFFF : -low_q;
             n_msg_q <= fin_q ? 16'd0 : n_msg_q + 16'(m_valid);
             n_dup_q <= fin_q ? 16'd0 : n_dup_q + 16'(d0_dup | d1_dup);
-            if (fin_ok_q) begin
+            if (fin_ok_q && WITNESS != 0) begin
+                if ((!old_q && !gap_q) || (at_q && (news || hasm_q))) begin      // the line goes on where it was, or where the packet in doubt said
+                    exp_q      <= seq_e;
+                    cand_vld_q <= 1'b0; hasm_q <= 1'b0;
+                    w_yes      <= hasm_q && at_q;
+                    w_no       <= hasm_q && !at_q;
+                end else if (at_q) begin                                         // the same number again, and still no message
+                    w_say <= 1'b1; w_rep <= 1'b1;
+                end else if ((gap_q || news) && !wild_q) begin                   // in doubt
+                    if (hasm_q && past_q && !low_cand_q && !old_q) begin
+                        w_yes <= 1'b1;
+                        exp_q <= cand_q;
+                    end else
+                        w_no  <= hasm_q;
+                    cand_q     <= seq_e;
+                    cand_vld_q <= 1'b1; hasm_q <= news; low_cand_q <= old_q || (cand_vld_q && !past_q);
+                    w_new      <= news;
+                    w_say      <= !news;
+                end
+                w_drop    <= far_q;
+                ev_far    <= big_q && !at_q;
+                ev_gap    <= gap_q && !wild_q && !(cand_vld_q && !past_q);               // the packet in doubt has shown this hole already: count it once
+                ev_hb     <= hb_q;
+                ev_eos    <= eos_q;
+                ev_msg    <= n_msg_q;
+                ev_dup    <= far_q ? 16'd0 : n_dup_q;
+            end else if (fin_ok_q) begin
                 if (unused) cand_q <= seq_e;
                 else        exp_q  <= seq_e;
                 if (!old_q) cand_vld_q <= unused;
@@ -359,6 +431,7 @@ module mdp_itch_frame #(
         if (!rst && m_valid && num_q != (gap_q ? seq_q : exp_q) + 64'(n_msg_q)) $fatal(1, "mdp_itch_frame: wrong message number");
         // whatever numbers the packets carry
         if (!rst && fin_ok_q && gap_q && !(seq_q > exp_q)) $fatal(1, "mdp_itch_frame: the expected number would go back");
+        if (!rst && WITNESS != 0 && hasm_q && !cand_vld_q)  $fatal(1, "mdp_itch_frame: messages in doubt, but no number behind them");
         if (!rst && far_q && m_valid)                      $fatal(1, "mdp_itch_frame: a message of a packet that is too far ahead is handed over");
     end
 `endif

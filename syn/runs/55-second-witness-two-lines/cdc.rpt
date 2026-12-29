@@ -1,0 +1,58 @@
+Copyright 1986-2022 Xilinx, Inc. All Rights Reserved. Copyright 2022-2026 Advanced Micro Devices, Inc. All Rights Reserved.
+-----------------------------------------------------------------------------------------------------------------------------------------------------
+| Tool Version : Vivado v.2026.1 (win64) Build 6511674 Tue Jun 16 11:02:23 MDT 2026
+| Date         : Tue Dec 29 03:55:32 2026
+| Host         : A-Laptop running 64-bit major release  (build 9200)
+| Command      : report_cdc -details -file C:/Users/alros/Documents/Projects/FPGA-Project/fpga-pipeline/syn/runs/55-second-witness-two-lines/cdc.rpt
+| Design       : mdp_itch_top
+| Device       : 7k70t-fbg676
+| Speed File   : -2  PRODUCTION 1.12 2017-02-17
+| Design State : Routed
+-----------------------------------------------------------------------------------------------------------------------------------------------------
+
+CDC Report
+
+ID     Severity  Count  Description
+-----  --------  -----  ------------------------------------------
+CDC-3  Info          4  1-bit synchronized with ASYNC_REG property
+
+ID      Waived Endpoints  
+------  ----------------  
+CDC-6                 16  
+CDC-15               148  
+CDC-26                 3  
+
+Note: for multi-bits checks, the reported number is the number of waived endpoints.
+
+Source Clock: clk_a
+Destination Clock: clk
+CDC Type: No Common Primary Clock
+
+Row  ID     Severity  Description                                 Depth  Exception                Source (From)                     Destination (To)
+---  -----  --------  ------------------------------------------  -----  -----------------------  --------------------------------  ------------------------------------
+  1  CDC-3  Info      1-bit synchronized with ASYNC_REG property      2  Max Delay Datapath Only  g_ab.u_rx_a/u_fifo/wbin_reg[4]/C  g_ab.u_rx_a/u_fifo/u_w2r/s1_reg[4]/D
+
+Source Clock: clk_b
+Destination Clock: clk
+CDC Type: No Common Primary Clock
+
+Row  ID     Severity  Description                                 Depth  Exception                Source (From)                     Destination (To)
+---  -----  --------  ------------------------------------------  -----  -----------------------  --------------------------------  ------------------------------------
+  1  CDC-3  Info      1-bit synchronized with ASYNC_REG property      2  Max Delay Datapath Only  g_ab.u_rx_b/u_fifo/wbin_reg[4]/C  g_ab.u_rx_b/u_fifo/u_w2r/s1_reg[4]/D
+
+Source Clock: clk
+Destination Clock: clk_a
+CDC Type: No Common Primary Clock
+
+Row  ID     Severity  Description                                 Depth  Exception                Source (From)                     Destination (To)
+---  -----  --------  ------------------------------------------  -----  -----------------------  --------------------------------  ------------------------------------
+  1  CDC-3  Info      1-bit synchronized with ASYNC_REG property      2  Max Delay Datapath Only  g_ab.u_rx_a/u_fifo/rbin_reg[4]/C  g_ab.u_rx_a/u_fifo/u_r2w/s1_reg[4]/D
+
+Source Clock: clk
+Destination Clock: clk_b
+CDC Type: No Common Primary Clock
+
+Row  ID     Severity  Description                                 Depth  Exception                Source (From)                     Destination (To)
+---  -----  --------  ------------------------------------------  -----  -----------------------  --------------------------------  ------------------------------------
+  1  CDC-3  Info      1-bit synchronized with ASYNC_REG property      2  Max Delay Datapath Only  g_ab.u_rx_b/u_fifo/rbin_reg[4]/C  g_ab.u_rx_b/u_fifo/u_r2w/s1_reg[4]/D
+

@@ -72,7 +72,7 @@ itch-pipe:
 	$(MAKE) -C tb_itch TOP=pipeline
 
 ITCH_RTL = rtl/mdp_fifo.sv rtl/mdp_pkt_fifo.sv rtl/mdp_sync2.sv rtl/mdp_async_fifo.sv rtl/mdp_rst_sync.sv rtl/mdp_ptp_rtc.sv rtl/mdp_lat_stats.sv rtl/mdp_lat_hist.sv \
-           rtl/mdp_itch_unit.sv rtl/mdp_itch_frame.sv rtl/mdp_itch_book.sv rtl/mdp_ouch_tx.sv rtl/mdp_tx_fifo.sv rtl/mdp_rx_cdc.sv rtl/mdp_ab_arb.sv rtl/mdp_ouch_rx.sv rtl/mdp_order_track.sv rtl/mdp_itch_top.sv
+           rtl/mdp_itch_unit.sv rtl/mdp_itch_frame.sv rtl/mdp_itch_book.sv rtl/mdp_ouch_tx.sv rtl/mdp_tx_fifo.sv rtl/mdp_rx_cdc.sv rtl/mdp_ab_trust.sv rtl/mdp_ab_arb.sv rtl/mdp_ouch_rx.sv rtl/mdp_order_track.sv rtl/mdp_itch_top.sv
 
 itch-lint: ptp-lint
 

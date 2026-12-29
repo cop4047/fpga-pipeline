@@ -23,6 +23,7 @@ overtake each other (26).  After a reset the feed starts at number 1 again.
 Finding 27 is fixed (docs/FIXES.md, 10): `ox_next` goes up only when everything in front of it is booked.  So test_fill_in_neither_run is a plain test now, and the random traffic asks for more than before: no answer in front of
 `ox_next` may be missing in the books, where 66 were allowed; an answer counts in the exposure 40 cycles behind it, not 300; and every share bought is in the position noted at a reset or reported by `pos_err` behind it, without a remainder.
 Shares that are in the noted position and are reported again, because the reset came while their packet was being booked, are counted (`again`); they have to come up.
+Since docs/FIXES.md, 12, a packet behind a loss waits until its line or the other one confirms it.  So with two lines the random traffic ends with one heartbeat per line; the traffic as it was stays as a strict xfail.
 A new open finding gets a strict xfail (`bug`): green while the bug is there, red once it is fixed.
 """
 import os
@@ -92,9 +93,20 @@ def test_fill_in_neither_run(build, fills):
 
 @BUILDS
 def test_random(build):
-    rs = many(build, [("random", s, PACKETS) for s in SEEDS])
+    closing = (1,) if build[1] == "1" else ()                            # two lines: a heartbeat at the end, see test_bug_the_last_packet_waits
+    rs = many(build, [("random", s, PACKETS, *closing) for s in SEEDS])
     total = {k: sum(r[k] for r in rs) for k in rs[0]}
     total["most_ahead"] = max(r["most_ahead"] for r in rs)
     print(build, total)
     free = {"strict", "again_resets", "most_ahead", "paused"} | (set() if build[1] == "1" else {"only_a", "only_b"})
     assert all(total[k] >= 100 for k in total if k not in free) and total["again_resets"] >= 5, total
+
+
+@bug(16, "what is left of it: a last packet behind a loss waits for something behind it, and here nothing comes")
+@pytest.mark.parametrize("build, seed", [("01", 1), ("11", 5)])
+def test_bug_the_last_packet_waits(build, seed):
+    try:
+        run(build, "random", seed, 3000)
+    except RuntimeError as e:
+        assert "at the end: 0 orders wait, 0 answers are due" not in str(e), e
+        raise
