@@ -553,3 +553,21 @@ Even without the memory the way behind the arbiter was too long: the compare of 
 - **156.25 MHz with two lines is met, but with little reserve**: +0.011 to +0.130 ns over five placements, out of context, without the rest of a chip around it. The next step would be a second reset flop for the book, or a reset on a clock buffer [not tried].
 - "Explore" starts with the placement of the default flow, so it is not much of a second opinion. AltSpreadLogic_high was added for that reason, before its result was known.
 - The depth is the same, so two lines 10 us apart still lose messages (section 8). `AB` = 1 together with two clocks passes in simulation and still has no constraints for Vivado.
+
+## 12. Two receive lines: a number that does not continue its line needs a second witness (audit findings 16, 17 and 18; 2026-12-29)
+
+**The problem.** Each line's framer decided alone whether to believe the number of a packet. Up to 127 messages ahead it believed everything, so one wrong number on line A replaced what a perfect line B had brought (finding 18). From 128 on it believed nothing, so an intact
+packet was thrown away (finding 16). And what both lines had lost was only counted with the next message, not with a heartbeat (finding 17).
+
+**A fourth case, found before the change** [simulation, RTL of 93a0798, `tests/lines/build/two/lines number <2^64 - j> <pause> 0`]: a number that is too **low**. A packet of 5 messages that says 1 to 4 too little looks like a partial repeat, and its tail was used under
+the wrong numbers. In 8 of 8 cases (j = 1 to 4, pauses of 40 and 1,000 cycles) 1 or 2 messages of a perfect line B never reach the book, and `cnt_gap` and `cnt_ab_lost` stay 0. j = 5, 6 and 100 do no harm.
+
+### Targets, set before the work
+
+1. Line B perfect, one packet of line A with a wrong number: nothing of line B is missing, repeated or altered. For 1 to 127 too high, 128 and more, 1 to 6 too low, heartbeats, and pauses of 40 and 1,000 cycles.
+2. No intact message is missing behind an outage: 0 in the audit's 40 random runs (`make -C tests/lines check`), where 1,340 were.
+3. What both lines have lost is in `cnt_gap` and `cnt_ab_lost` after one heartbeat on each line, without a further message; with one line dead, after two heartbeats of the other one.
+4. A packet that continues its line costs no cycle more: 4 cycles = 25.6 ns for a message alone in its packet.
+5. With `AB` = 0 every rule and every latency stays as it is.
+6. Two lines still meet 156.25 MHz in the default Vivado flow, without a block RAM more.
+7. Every planted fault is caught or shown to change nothing.
