@@ -14,7 +14,7 @@
 //   e_apart   orders are at least 3 cycles apart, numbers 1, 2, 3 ... from the reset on.  tx_props.sv proves 12 cycles and the numbers for mdp_ouch_tx
 //   e_early   no record names an order in the very cycle in which that order is entered: an answer cannot come before the order has left.  Built with -DEARLY it is not granted, to see what it hides
 //   e_cut     cuts are at least 3 cycles apart, name an order that has been entered, and that order still has its place when the cut counts.  In the design they are 12 cycles apart and the TX FIFO holds
-//             a handful of the 1,024 orders in the ring.  That is not proved here: checks in the RTL ("two orders cut within three cycles", "an order that never left is not known") look at it in simulation
+//             a handful of the 1,024 orders in the ring.  That is proved in tests/cut, on the real top level; checks in the RTL ("two orders cut within three cycles", "an order that never left is not known") look at it in simulation
 //   e_wrap    fewer than 2^32 - 2 orders since the reset
 module track_props #(
     parameter int SYM_W = 3,
