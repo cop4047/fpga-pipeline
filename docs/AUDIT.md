@@ -47,6 +47,9 @@ fixed, so that the marker gets removed.
 | 40 | Two receive lines, 0146eb7 (the fix of finding 37): one wrong number that is too low throws away every packet that was put off, up to 7 of them | messages that arrived intact are missing, if the other line does not bring them. Before the fix the same histories lose nothing. Needs an outage of 128 messages or more behind a packet that is in doubt, and then the wrong number | `make -C tests/putoff check` (xfail) |
 | 41 | **Two receive lines, 0146eb7: a packet that was put off holds up the one behind it, although both lines have brought that one** | an order waits for the next packet, in a quiet market for a heartbeat: 20,027 cycles (128 us) in the test, before the fix 70. Needs no wrong number: a long outage on both lines, and one packet in the middle of it on one of them. Nothing is lost, and no counter shows it | `make -C tests/putoff check` (xfail) |
 | 42 | Two receive lines, 0146eb7: a second copy of a packet that was put off, behind the next packet, throws both away | messages that arrived intact are missing, if the other line is dead. Before the fix none. Needs a line that repeats packets, like finding 34 | `make -C tests/putoff check` (xfail) |
+| 43 | **Two receive lines, 0146eb7: while packets are put off, the line forgets how far it has come: a wrong number that says the place where it stood before its outages is believed at once** | the same messages are used twice, once under a wrong number, and the intact packets that waited are thrown away. Before the fix the same histories do no harm. Needs two long outages, one wrong number of exactly that value, and a line B that has not brought those messages either | `make -C tests/verdict check` (xfail) |
+| 44 | Two receive lines, 0146eb7: a packet that arrives behind a later one, with an outage in between, throws away everything that waits | three intact packets are missing instead of one, or instead of none if line B has the later part. Needs no wrong number, but a packet that is late by 128 messages | `make -C tests/verdict check` (xfail) |
+| 45 | Two receive lines, b1c2464 and 0146eb7: while seven packets are in doubt, repeats and heartbeats count in `cnt_ab_wrong_a/b` | the counter speaks of wrong numbers on a line that has none. Nothing is lost by it | `make -C tests/verdict check` (xfail) |
 
 **1. Target part.** All post-route results are for `xc7k70tfbg676-2`. In the FBG676 package a -2 Kintex-7 transceiver reaches 6.6 Gb/s; 10GBASE-R needs 10.3125 (AMD DS182 v2.16, table 56, read in a
 [mirror copy](https://yibeiic-shop.oss-cn-hangzhou.aliyuncs.com/media/store/1/file/20250403/1743664873861207.pdf)). The same table allows 10.3125 Gb/s in the FBG484 package, in which the data sheet also
@@ -582,10 +585,56 @@ Of 388 histories of 5 packets with one such copy and a dead line B 36 lose messa
   The author's bench of 0146eb7 gives the same counts with and without it: all pairs of flipped bits (70 do harm), all 42,336 pairs of wrong numbers, `wide 5 2 130`, repeats, and one wrong number with and without losses on line B. The author's cocotb tests, the proofs and the timing were not tried with it, and it does nothing for finding 41.
 - Corrected after the first run, in the bench: the directed test for finding 40 expected one lost packet before the fix, as the suspicion said. It is none. No promise was changed. The runs with 6 packets (`LONG=1`) were not made. A second opinion from `agy` was not to be had (quota).
 
+**43 to 45. Which packets of a line are believed?** `formal/README.md` says that the rule for packets in doubt is "tested, not proved". `make -C tests/verdict check` compares it, for the framer and `mdp_ab_trust` alone, with a reference that is written from the text of `ITCH50.md` (the version of the fix, not committed yet
+when this was written) and the comments in the RTL, and replays what it finds on the whole design. The rule is built as it is described; what holds is under "Checked without a finding". These three are what the rule itself does. "Before" is b1c2464. Promises and suspicions were written down before the first run (9e73a74) [simulation].
+
+**43. The place where the line stands.** `exp_q` is the number that the line has got to, and a packet that starts exactly there is believed without a witness (`sure = (ahead == '0) || ...`). Before the fix each packet behind an outage confirmed the one in front of it and `exp_q` went along. A packet that is put off does not move it.
+Line A misses 130 messages, brings 131 and 132, misses 130 more, brings 263 and 264, and the next packet, 265 and 266, says that it is number 1. Line B is silent up to 264 and brings everything from there on:
+
+| | Used by the book | Missing although they arrived |
+|---|---|---|
+| 0146eb7 | **265, 266, 265, 266**, 267 ... | 131, 132, 263, 264 |
+| Before | 131, 132, 263, 264, 265, 266, 267 ... | none |
+
+- An execution or a cancel that is used twice would take its shares off twice (from reading; the test has Adds). `cnt_ab_wrong_a` says 2, and those are the two packets that were right.
+- With a line B that brings everything, or has the same outages, there is no harm. With a dead line B the messages are used once, under the wrong number.
+- All histories of 6 packets (there, 2 messages lost, or 6 lost, which is far with 2^`FAR_W` = 4) with one wrong number: of 41,796 the fix believes a wrong one in 21 where the RTL before it did not, and the other way round in 21. All 21 say exactly the place where the line stood.
+  With two wrong numbers it is 1,624 of 925,020, against 45,449 the other way round, so the fix is a clear gain there. 66 of the 1,624 are longer stories: a number between that place and the packets that wait is no longer old, and a later packet confirms it.
+- The weight is low: one value of the number does it, a single flipped bit only if the distance is a power of two.
+- Idea, tried on a copy (`tests/verdict/idea.py`): while packets wait, a packet at `exp_q` is in doubt like any other. Then none of the 21 is left and 110 of the 1,624, nothing is used twice in the case above, and no more intact packets are lost than without the idea. The four packets of the table are still lost, that is finding 40.
+  The price: a line that goes on behind two stray packets is believed one packet later. The author's tests, the proofs and the timing were not tried with it. The idea for 40 and 42 (`tests/putoff/idea.py`) does not help here.
+
+**44. Late, with an outage in between.** Findings 39 and 40 together. Line A brings 131 and 132, then 265 and 266, and only then 133 and 134, which were sent in front of the outage:
+
+| Line B | Messages missing although they arrived, 0146eb7 | Before |
+|---|---|---|
+| dead | 131 to 134, 265, 266 | 265, 266 |
+| brings 265 and everything behind it | 131 to 134 | none |
+| brings everything | none | none |
+
+- Packet 133 fits exactly behind the one that waits, but the two messages of packet 265 have been counted in between, so it passes for a contradiction (`p_in`), and all go. `cnt_ab_wrong_a` says 3, and no number is wrong.
+- All histories of 7 packets with one that arrives a place late: 4,978 intact packets not used instead of 4,630 (3,044 histories, `LONG=1`). None is better than before.
+- The weight is low: the packet has to be late by the whole outage, 128 messages or more. How often that happens on a real line was not looked up.
+
+**45. The counter.** `w_drop <= far_q`, and `far_q` is set for everything that is not certain while no place is free, also for a packet that brings nothing new and needs no place. In the test seven packets wait for `cfg_ab_hold` next to a dead line B, then four repeats come: `cnt_ab_wrong_a` is 4, every message is used, none is missing.
+`ITCH50.md` counts there what is wrong, finds no place or has a number of 2^63 or more. So was it before the fix. Heartbeats that show a loss count as well (from the comparison of the two modules, not replayed on the whole design).
+
+- One more difference between text and RTL, without a number: "a later packet that starts closer behind the one in doubt than there have been messages since contradicts it". The RTL counts no further than 128 (its comment says so). With more messages under wrong numbers, which takes two packets of them at least, a packet 128 or more behind
+  only puts the one in doubt off (`test_the_count_stops`). The text should name the limit.
+- Corrected after the first runs, all in the bench: the reference had the limit of 128 built in, which would have hidden the last point; what a packet without a place does if it starts in front of where the line stands, which no text says; and the explanation of finding 43, which at first left out the 66. Promise P18 was too narrow
+  (a wrong number that is just the one that is due makes the line look right, before the fix too: 152 histories, 426 before). No promise was changed. A second opinion from `agy` was not to be had (quota).
+
 *Smaller points*, all in [CLAIMS.md](CLAIMS.md): the limit of 213 orders (finding 10) still stands in the README; "no order leaves until it trades again" leaves out orders that are already in the queue; the sentence on the
 229 orders due leaves out 7 that nobody asked for.
 
 ## Checked without a finding
+
+- **The rule for packets in doubt, apart from findings 40 to 45**: framer and `mdp_ab_trust` of 0146eb7 do what the text says, behind every packet of every short history. `make -C tests/verdict check` [simulation, the two modules alone, one line]:
+  - Every history of 5 packets that start at 1 to 14 or at 2^63 and have 0 to 2 messages, with 2^`FAR_W` = 4 so that every distance of the rule fits in (`LONG=1`, 188,721,945 steps; 4 packets in the normal run): the verdicts on all packets so far, the messages handed over, their numbers, and what the line says about messages it has not brought. No difference.
+  - 4 million random histories of 12 packets at the size that is built (128) and 4 million at the small one, with seeds other than the regular ones, with pauses of 0 to 6 cycles and more than seven packets in doubt: no difference but the counter of finding 45. This is a comparison, not a proof.
+  - Losses only: in all 9,840 histories of up to 8 packets, with short and long outages, every packet that arrived is believed.
+  - Would it notice a wrong design? 34 of 34 planted faults (`make -C tests/verdict faults`), with the checks in the RTL compiled out. At first one passed, messages of a later packet that are not counted; it needs more random histories, and has them now.
+  - Not covered: the arbiter and its `trust`, which takes part in the verdict, places that become free again, damaged packets, a reset in the middle, numbers between 15 and 2^63 other than at random, two wrong numbers next to a late packet, timing.
 
 - **Packets that are put off, apart from findings 40 to 42**: the fix of finding 37 (0146eb7) loses nothing if packets are only lost, whatever the length of the outages. `make -C tests/putoff check` [simulation, the whole design with a small book]:
   - 21,600 random histories of 40 packets with short losses and outages of 128 messages and more, on one line or both, line B dead in one of eight: nothing that arrived is missing, repeated, out of order or altered, and used + `cnt_ab_lost` = sent. In 1,628 of them a packet was put off.
