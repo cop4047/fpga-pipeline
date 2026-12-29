@@ -14,7 +14,11 @@
 // does not depend on free places.
 //
 // Timing: rd_data comes from a head register, and the two questions the reader's side asks ("is anything stored", "may it be
-// read") are answered by flops, not by comparing pointers.  See mdp_fifo for the head register.
+// read") are answered by flops, not by comparing pointers.
+// rd_en may come late: with two receive lines it waits for a 64-bit compare of rd_data itself (mdp_ab_arb).  So it must not address the memory
+// any more.  The two oldest words are both in registers, head and nxt, the memory is read at the place behind them, whose address is a register,
+// and every compare of pointers is done without rd_en.  A read then only chooses between words that are there already (Vivado run 51: the way through
+// the address was -0.863 ns at 6.4 ns, and the one through the compare behind it still -0.704).
 module mdp_pkt_fifo #(
     parameter int W  = 344,
     parameter int AW = 7
@@ -31,9 +35,13 @@ module mdp_pkt_fifo #(
     output logic [AW:0]   count,             // stored words, hidden ones included
     output logic          ovf                // pulse: a word found no place and is lost
 );
+    if (AW < 2) begin : g_chk
+        $error("mdp_pkt_fifo: needs at least four places, the third oldest word must not be the oldest one");
+    end
     logic [W-1:0] mem [0:(1<<AW)-1];
-    logic [W-1:0] head;                      // the oldest stored word, hidden or not
+    logic [W-1:0] head, nxt;                 // the oldest stored word, hidden or not, and the one behind it
     logic [AW:0]  wp, cp, rp, rp_p1;         // next place to write; end of the last good packet; next place to read, and that plus 1
+    logic [AW-1:0] rp_p2;                    // plus 2: the place that is read from the memory
     logic         any_q, vis_q;              // wp != rp: something is stored;  cp != rp: something readable is stored
 
     assign count    = wp - rp;
@@ -47,15 +55,24 @@ module mdp_pkt_fifo #(
     wire push = put && !(take && !any_q);    // a word that goes straight through is not stored
 
     wire [AW:0]   wp_n  = wp + (AW+1)'(push);
-    wire [AW-1:0] rp_n  = pop ? rp_p1[AW-1:0] : rp[AW-1:0];
     // what is left after this cycle, without a compare behind the pointer adders
     wire          any_n = push || (any_q && !(pop && rp_p1 == wp));
     wire          vis_n = vis_q && !(pop && rp_p1 == cp);
 
+    // Is the word that is being written the oldest one, the second one, the third one?
     // `put`, not `push`: a word that goes straight through is also written to the free place behind the last word, where it does no harm
+    wire          is_1st = put && !any_q;
+    wire          is_2nd = put && (wp == rp_p1);
+    wire          is_3rd = put && (wp[AW-1:0] == rp_p2);
+    wire [W-1:0]  third  = mem[rp_p2];
     always_ff @(posedge clk) begin
-        if (put && (wp[AW-1:0] == rp_n)) head <= wr_data;
-        else                             head <= mem[rp_n];
+        if (pop) begin
+            head <= is_2nd ? wr_data : nxt;
+            nxt  <= is_3rd ? wr_data : third;
+        end else begin
+            if (is_1st) head <= wr_data;
+            if (is_2nd) nxt  <= wr_data;
+        end
         if (put) mem[wp[AW-1:0]] <= wr_data;
     end
 
@@ -65,6 +82,7 @@ module mdp_pkt_fifo #(
             cp    <= '0;
             rp    <= '0;
             rp_p1 <= (AW+1)'(1);
+            rp_p2 <= AW'(2);
             any_q <= 1'b0;
             vis_q <= 1'b0;
             ovf   <= 1'b0;
@@ -77,6 +95,7 @@ module mdp_pkt_fifo #(
             if (pop) begin
                 rp    <= rp_p1;
                 rp_p1 <= rp_p1 + 1'b1;
+                rp_p2 <= rp_p2 + 1'b1;
             end
         end
     end
@@ -101,6 +120,7 @@ module mdp_pkt_fifo #(
             if (32'(count) != ck_vis + ck_hid) $fatal(1, "mdp_pkt_fifo: %0d words stored, expected %0d", count, ck_vis + ck_hid);
             if (any_q != (wp != rp) || vis_q != (cp != rp)) $fatal(1, "mdp_pkt_fifo: flags disagree with the pointers");
             if (any_q && head !== mem[rp[AW-1:0]]) $fatal(1, "mdp_pkt_fifo: head register is not the oldest word");
+            if (count > (AW+1)'(1) && nxt !== mem[rp_p1[AW-1:0]]) $fatal(1, "mdp_pkt_fifo: next register is not the second oldest word");
             if (ovf != ck_lost_q)            $fatal(1, "mdp_pkt_fifo: dropped write not reported, or reported without a drop");
         end
     end

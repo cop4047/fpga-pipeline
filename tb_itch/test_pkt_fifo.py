@@ -62,22 +62,24 @@ async def test_every_step(dut):
         dut.clk.value = v
         await Timer(10, unit="ns")
     dut.rst.value = 0
-    regs = {r: int(getattr(dut, r).value) for r in ("wp", "cp", "rp", "rp_p1", "any_q", "vis_q", "ovf")}
-    assert regs == dict(wp=0, cp=0, rp=0, rp_p1=1, any_q=0, vis_q=0, ovf=0), f"state after reset: {regs}"
+    regs = {r: int(getattr(dut, r).value) for r in ("wp", "cp", "rp", "rp_p1", "rp_p2", "any_q", "vis_q", "ovf")}
+    assert regs == dict(wp=0, cp=0, rp=0, rp_p1=1, rp_p2=2, any_q=0, vis_q=0, ovf=0), f"state after reset: {regs}"
     steps, reached = 0, set()
     for rp in range(WRAP):
         for n in range(DEPTH + 1):
             for vis in range(n + 1):
                 for wr, end, rd in ((w, e, r) for w in (0, 1) for e in ("", "commit", "abort") for r in (0, 1)):
-                    mem = rng.sample(range(1 << W), DEPTH + 1)
-                    data = mem.pop()
+                    mem = rng.sample(range(1 << W), DEPTH + 3)
+                    data, *junk = [mem.pop() for _ in range(3)]
                     ref = Ref([mem[(rp + i) % DEPTH] for i in range(n)], vis)
                     for i, x in enumerate(mem):
                         dut.mem[i].value = x
-                    dut.rp.value, dut.rp_p1.value = rp, (rp + 1) % WRAP
+                    dut.rp.value, dut.rp_p1.value, dut.rp_p2.value = rp, (rp + 1) % WRAP, (rp + 2) % DEPTH
                     dut.cp.value, dut.wp.value = (rp + vis) % WRAP, (rp + n) % WRAP
                     dut.any_q.value, dut.vis_q.value = int(n > 0), int(vis > 0)
-                    dut.head.value = mem[rp % DEPTH]
+                    # a register whose word is not stored holds something that is nowhere else: nobody may rely on it
+                    dut.head.value = mem[rp % DEPTH] if n else junk[0]
+                    dut.nxt.value = mem[(rp + 1) % DEPTH] if n > 1 else junk[1]
                     dut.ck_vis.value, dut.ck_hid.value, dut.ck_lost_q.value, dut.ovf.value = vis, n - vis, 0, 0
                     commit, abort = int(end == "commit"), int(end == "abort")
                     drive(dut, wr, data, commit, abort, rd)
@@ -89,13 +91,14 @@ async def test_every_step(dut):
                     dut.clk.value = 1
                     ref.step(wr, data, commit, abort, rd)
                     await Timer(10, unit="ns")
-                    g = {r: int(getattr(dut, r).value) for r in ("wp", "cp", "rp", "rp_p1", "any_q", "vis_q", "ovf", "count", "head")}
+                    g = {r: int(getattr(dut, r).value) for r in ("wp", "cp", "rp", "rp_p1", "rp_p2", "any_q", "vis_q", "ovf", "count", "head", "nxt")}
                     m = [int(dut.mem[i].value) for i in range(DEPTH)]
                     left, ready = len(ref.stored), ref.vis
                     assert g["count"] == left and [m[(g["rp"] + i) % DEPTH] for i in range(left)] == ref.stored, f"{where}: stored words"
                     assert (g["cp"] - g["rp"]) % WRAP == ready and (g["wp"] - g["rp"]) % WRAP == left, f"{where}: pointers {g}"
-                    assert g["rp_p1"] == (g["rp"] + 1) % WRAP and g["any_q"] == (left > 0) and g["vis_q"] == (ready > 0), f"{where}: flags {g}"
+                    assert g["rp_p1"] == (g["rp"] + 1) % WRAP and g["rp_p2"] == (g["rp"] + 2) % DEPTH and g["any_q"] == (left > 0) and g["vis_q"] == (ready > 0), f"{where}: flags {g}"
                     assert (not left or g["head"] == ref.stored[0]) and g["ovf"] == ref.lost, f"{where}: head or overflow {g}"
+                    assert left < 2 or g["nxt"] == ref.stored[1], f"{where}: second register {g}"
                     reached.add((g["rp"], left, ready))
                     dut.clk.value = 0
                     await Timer(10, unit="ns")

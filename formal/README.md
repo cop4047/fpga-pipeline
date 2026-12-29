@@ -46,13 +46,13 @@ As built: 8 stocks, 64 levels, 4,096 sets of 4 orders. The smallest the design a
 
 | Command | Result | Time |
 |---|---|---|
-| `make check` | all proofs hold; all 42 cover points reached: 17 for the FIFOs and the framer, 8 for the crossing and the arbiter, 17 for the book | 7 min, and 15 min for the part without the book on a busy machine |
+| `make check` | all proofs hold; all 43 cover points reached: 18 for the FIFOs and the framer, 8 for the crossing and the arbiter, 17 for the book | 7 min, and 15 min for the part without the book on a busy machine |
 | `make built`, order table and level totals | hold | 9 min |
 | `make built`, cached book, stock 0 | 573 of 573 facts hold | 12 min |
-| `make faults` | 60 of 60 found | 10 min |
+| `make faults` | 63 of 63 found | 10 min |
 
 ## Would they notice a wrong design?
 
-`make faults` plants 60 faults in copies of the design, one at a time, and all 60 are found: 6 in `mdp_fifo`, 8 in `mdp_pkt_fifo`, 9 in `mdp_async_fifo` (2 in its output register), 4 in `mdp_rx_cdc`, 7 in `mdp_ab_arb`, 12 in the order table, 4 in the level totals and 10 in the
+`make faults` plants 63 faults in copies of the design, one at a time, and all 63 are found: 6 in `mdp_fifo`, 11 in `mdp_pkt_fifo`, 9 in `mdp_async_fifo` (2 in its output register), 4 in `mdp_rx_cdc`, 7 in `mdp_ab_arb`, 12 in the order table, 4 in the level totals and 10 in the
 cached book. Among them is each forwarding path of the order table and of the level RAM, removed or given the wrong priority. In the FIFOs "found" means that the ports do something wrong in the cycles after a reset. In the
 book it means that the step no longer goes through: there is a state that agrees with all facts and in which one of them breaks a cycle later.

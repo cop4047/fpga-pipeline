@@ -1,0 +1,29 @@
+Copyright 1986-2022 Xilinx, Inc. All Rights Reserved. Copyright 2022-2026 Advanced Micro Devices, Inc. All Rights Reserved.
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------
+| Tool Version : Vivado v.2026.1 (win64) Build 6511674 Tue Jun 16 11:02:23 MDT 2026
+| Date         : Mon Dec 28 21:49:16 2026
+| Host         : A-Laptop running 64-bit major release  (build 9200)
+| Command      : report_clock_interaction -file C:/Users/alros/Documents/Projects/FPGA-Project/fpga-pipeline/syn/runs/52-second-word-two-lines/clock_interaction.rpt
+| Design       : mdp_itch_top
+| Device       : 7k70t-fbg676
+| Speed File   : -2  PRODUCTION 1.12 2017-02-17
+| Design State : Routed
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+Clock Interaction Report
+
+Clock Interaction Table
+-----------------------
+
+                            WNS                            TNS Failing  TNS Total    WNS Path         Clock-Pair           Inter-Clock              
+From Clock    To Clock      Clock Edges  WNS(ns)  TNS(ns)    Endpoints    Endpoints  Requirement(ns)  Classification       Constraints              
+------------  ------------  -----------  -------  -------  -----------  -----------  ---------------  -------------------  -----------------------  
+clk           clk           rise - rise     0.03     0.00            0        85709             6.40  Clean                Timed                    
+clk           clk_a         rise - rise     5.74     0.00            0            5             6.40  Ignored              Max Delay Datapath Only  
+clk           clk_b         rise - rise     5.81     0.00            0            5             6.40  Ignored              Max Delay Datapath Only  
+clk_a         clk           rise - rise     4.96     0.00            0           79             6.40  Ignored              Max Delay Datapath Only  
+clk_a         clk_a         rise - rise     3.12     0.00            0          704             6.40  Clean                Timed                    
+clk_b         clk           rise - rise     4.94     0.00            0           79             6.40  Ignored              Max Delay Datapath Only  
+clk_b         clk_b         rise - rise     3.43     0.00            0          704             6.40  Clean                Timed                    
+
+

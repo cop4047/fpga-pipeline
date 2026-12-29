@@ -205,8 +205,8 @@ The Yosys figures are estimates and the LUT difference between builds is optimis
 
 ## 7. What is not verified
 
-* **A 250 MHz core is not met by today's RTL.** Vivado run 50 (default flow, post-route, out-of-context, xc7k70t-2): network clock +0.243 ns, core clock at 4.0 ns
-  **-1.056 ns**, crossings clean. An older RTL met it by 0.001 ns in run 29, after passes behind the routing; two other builds of that one missed by 0.012 and 0.097 ns.
+* **A 250 MHz core is not met by today's RTL.** Vivado run 54 (default flow, post-route, out-of-context, xc7k70t-2): network clock +0.112 ns, core clock at 4.0 ns
+  **-1.026 ns**, crossings clean. An older RTL met it by 0.001 ns in run 29, after passes behind the routing; two other builds of that one missed by 0.012 and 0.097 ns.
 * **Metastability is modelled, not physical.** The aperture model checks the *logic* of the
   crossing. It cannot show that a 2-flop synchroniser has enough MTBF at the real clock rates.
 * **Two real CDC bugs are invisible in RTL simulation:** a 1-flop instead of a 2-flop
