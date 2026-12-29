@@ -35,6 +35,13 @@ fixed, so that the marker gets removed.
 | 28 | Two clocks: the order table is also read while the message FIFO can be empty, which the documents and the check behind the waiver rule out | no wrong result is shown. In the second step of a replace only the gates in front of the address and of 64 flops hold off a word that moves with the other clock, and no check looks at them. A mistake there corrupts the table, unseen by `cdc_check.tcl` | `make -C tests/epoch open` (xfail) |
 | 29 | Answers of the exchange: after one packet with too high a number, one late heartbeat can again take `ox_gap` back although an answer is missing | the promise of the fix for finding 26 does not hold behind the case of finding 25. Until the exchange's next packet that is not late, the host sees no reason to ask. Without a wrong number the promise holds | `make -C tests/receiver check` (xfail) |
 | 30 | A new name in the watch list without a reset takes over everything of the old one: its offers, its trading state, its used-up trigger and its exposure | an order leaves for a stock at a price at which only the old one was offered, or for one that is halted; or the order that is due does not leave. `mdp_itch_top.sv` allows the change while the pipeline is idle, and no document asks for a reset | `make -C tests/settings check` (xfail) |
+| 31 | A step of the clock (`ptp_set_en`) while an order is on its way goes into the latency that the hardware reports | a step back makes the design look faster than it is, or, if it is larger than the latency, gives 4.29 s. No signal says so, and mean and maximum keep it until `stat_clear`. The orders themselves are not touched, and no document says when a step is allowed | `make -C tests/latency check` (xfail) |
+| 32 | "A latency above 2^32 units (0.5 s) cannot occur": it can, and 2^32 units are 16.8 ms | documents and mutation test only, the RTL is right. A planted fault that the project counts as one that changes nothing makes the sum wrong as soon as the MAC stands still for 17 ms | `make -C tests/latency check` (xfail) |
+| 33 | Two receive lines, b1c2464: one packet with a wrong number is still believed if its line loses the right packet next to it: behind it if the number is too high, in front of it if it is too low | messages of a perfect line B are missing and others come twice, and `cnt_gap`, `cnt_ab_lost` and `cnt_ab_wrong_a` stay 0. 518 of 215,040 short histories, before the change 94,983 | `make -C tests/witness check` (xfail) |
+| 34 | Two receive lines, b1c2464: a packet that comes twice behind a loss contradicts itself, and behind another loss both copies are thrown away | a message that arrived intact twice is missing, if the other line has lost it. The RTL before the change used it. Needs a line that repeats packets | `make -C tests/witness check` (xfail) |
+| 35 | Two receive lines, b1c2464: only 7 packets in doubt can wait on a line, the next one is not used | in the test a line that loses every second packet, with line B 220 cycles (1.4 us) or more behind, although `cfg_ab_hold` is 600. The RTL before the change used them. Counted in `cnt_ab_wrong`, `cnt_ovf` stays 0 | `make -C tests/witness check` (xfail) |
+| 36 | Two receive lines, b1c2464: a line whose every packet has a wrong number of its own makes the other one wait longer than `cfg_ab_hold` | 6,807 cycles (44 us) instead of 193 behind one lost message, with `cfg_ab_hold` = 600. Nothing is lost, but the book stands still | `make -C tests/witness check` (xfail) |
+| 37 | **Two receive lines, b1c2464: two wrong numbers in a row that have nothing to do with each other count as two witnesses if the second one is larger** | a perfect line B is silenced until a reset, the damage of finding 8. Worse than before the change: of all pairs of one flipped bit each, 1,829 of 4,096 do it, before 493 | `make -C tests/witness check` (xfail) |
 
 **1. Target part.** All post-route results are for `xc7k70tfbg676-2`. In the FBG676 package a -2 Kintex-7 transceiver reaches 6.6 Gb/s; 10GBASE-R needs 10.3125 (AMD DS182 v2.16, table 56, read in a
 [mirror copy](https://yibeiic-shop.oss-cn-hangzhou.aliyuncs.com/media/store/1/file/20250403/1743664873861207.pdf)). The same table allows 10.3125 Gb/s in the FBG484 package, in which the data sheet also
@@ -391,10 +398,106 @@ clock, two clocks, and a small size]:
 - The criteria were written down before the first run (849383c). The last two cases were added after it. What the other settings do is under "Settings that change without a reset", below.
 - A second opinion from `agy` came to the same result for `cfg_watch` from reading.
 
+**31. A step of the clock counts as latency.** [PTP_CDC.md](PTP_CDC.md) calls the step (`ptp_set_en`, `ptp_set_time`) one of "the two controls a PTP servo uses" and defines the latency as the time from the "capture edge of the last market-data byte" to the "launch edge of the first order beat". The design subtracts two values of
+the clock. If the clock is stepped in between, the step is in the result. One order, a step 5 cycles behind the one that brings its last byte [simulation, RTL of 34f03d9]:
+
+| Step | One clock: reported (right: 44.8 ns) | Two clocks (right: 83.2 ns) | Stays in |
+|---|---|---|---|
+| +100 ns | 144.8 ns | 183.2 ns | `lat_max`, `lat_sum`, histogram |
+| -12 ns | **32.8 ns**, faster than the design is | 71.2 ns | `lat_min`, `lat_sum`, histogram |
+| -100 ns | 4,294,967,240.8 ns, that is 4.29 s | 4,294,967,279.2 ns | `lat_max`, `lat_sum`, last bin |
+
+- Every cycle in which the order is on its way is hit: 7 cycles with one clock, 13 with two (two receive lines: the same number, 3 cycles later). A step outside of them does nothing, and the next order is right. Orders that wait in a queue or for the MAC are on their way for longer.
+- The trim, the other control, is harmless: it changed while orders were on their way in the random traffic below, and every value was right.
+- What speaks for the design: PTP_CDC.md asks that `cfg_*` is changed while traffic is stopped, and a host may well read that as "steps too". But `ptp_set_en` is no `cfg_*`, and market data does not stop for a servo.
+- The weight is low for trading and higher for the numbers that this project shows: one step at the wrong moment ruins minimum, maximum or mean, and nobody can see from the outputs that it happened. No result in the documents is known to be affected; the benches there step the clock only while nothing is on its way.
+- Ideas, not tried: one sentence, "after a step pulse `stat_clear` once the orders on their way have left". Or one bit that changes with every step and travels with the stamp, so that such an order is left out of the statistics and counted.
+
+**32. A latency of more than 16.8 ms.** [PTP_CDC.md](PTP_CDC.md), section 5, says that "a latency above 2^32 units (0.5 s) cannot occur, so the upper 8 bits of the latency sum are always zero"; `tb_itch/mutation_test.py` and [mutation_report.txt](mutation_report.txt) say the same about 2^32 units. Two things are wrong with it:
+- The unit is 1/256 ns, so 2^32 units are 16.8 ms. The comment in `mutation_test.py` counts with 0.125 ns, which gives the 0.5 s.
+- Since 2026-12-27 an order waits for its MAC, without a limit, and the wait counts. With a MAC that takes nothing for 17 ms the design reports 16.9999 ms, 4,351,977,062 units with one clock, which is right, and `lat_sum`, `lat_max` and the last bin are right too [simulation, all four builds].
+- The planted fault "sum drops the high bits (equivalent)" then gives a sum of 57,021,235 instead of 4,351,988,531. So it is not equivalent; the suite has no case that shows it, and its count of "48 caught, 1 equivalent" should be 48 of 49. `make -C tests/latency faults` finds it.
+- Beyond 2^40 units (4.29 s) the value comes round, as the documents say ("modulo 2^40"): 4.352 s are reported as 0.057 s, and they are in no way marked. To simulate that in minutes each cycle counted as 256 ns.
+
+For both: the criteria were written down before the first run (e718d91), and none was changed. `agy` came to the same result from reading, and corrected that only a step back that is larger than the latency gives 4.29 s.
+
+**33 to 37. The second witness.** Commit b1c2464 (in the author's local `main`, not on GitHub when this was written, so `make -C tests/witness` takes its RTL from the local history) fixes findings 16 to 18: a packet that does not continue its line waits until the next packet of the line, or
+the other line, confirms it. The audit played every short history of the two lines on the whole design and compared with the RTL before the change, 93a0798. Where line A only loses packets the fix is right in every case (see "Losses on two lines", below), and of the histories with one wrong number next to a perfect line B it
+leaves 518 with harm out of 94,983. All of this is [simulation, one core clock, a small book, all clocks with their edges at the same time; checks inside the RTL on, none has fired]. The author's section 12 in FIXES.md is not finished, so some of this may be known: `tests/lines/lines.cpp` leaves the
+histories of finding 33 out of its regular run and says so, and the head of `mdp_itch_frame.sv` names the first half of it.
+
+**33. A loss that confirms.** Line B is perfect. A packet of line A says a number that is k too high, and line A loses the k messages behind it; or it is k too low, and line A has lost k messages in front of it. The next packet then looks as if it came later on the same line, and the wrong one is used:
+
+| Four packets with 2, 2, 0 and 2 messages, line B 20 cycles behind | The book gets | `cnt_gap`, `cnt_ab_lost`, `cnt_ab_wrong_a` |
+|---|---|---|
+| packet 1 of line A says 2 instead of 1, packet 2 is lost | 1, 2, **2**, 4, 5, 6: message 3 is missing | 0, 0, 0 |
+
+- All histories of 5 packets, each one a heartbeat or 2 messages, with one wrong number (-8 to +12), all losses of line A and six timings: 215,040. In 9,408 of them a loss confirms the number, and 518 of these do harm. No harm of any other kind. Before the change: 94,983.
+- A wrong number and a loss next to each other are not independent: whatever damages one packet may damage its neighbour. How often it happens is not known.
+- From line A alone nobody can tell, as the author writes. Line B can: it shows the same number with another text. Today the arbiter compares the texts only if both words are in doubt, and otherwise takes line A's. Idea, not tried: count that case, so that at least a signal says that one line is wrong.
+- If line B loses one packet of its own as well (4 packets, 141,312 histories), 4,392 do harm, before the change 69,732.
+
+**34. A repeat contradicts itself.** Behind a loss a packet is in doubt. Its copy starts in front of its end, so the framer takes the first one for wrong (`w_no`), and the second one is from then on only right if the next packet starts exactly behind it. If that one is lost too, both are thrown away:
+line B loses packet 2, brings packet 3 twice and loses packet 4, and line A has lost packet 3 (the shortest case: `play 40 4 0 0,2,2,2 11.1 1.2.`).
+
+- All histories of 4 packets in which each one is lost, comes once or comes twice, with at most one heartbeat: 4,260 of 199,260 lose messages that arrived, 8,736 in all. The RTL before the change: none.
+- Whether a real feed or network ever repeats a packet on one line was not looked up; ITCH50.md has rules for repeats. The weight is low, since it also takes two losses on one line and one on the other. Idea, not tried: remember where the packet in doubt starts, and ignore one that starts there.
+
+**35. Seven tags.** Every packet in doubt has a tag of 3 bits. In the test 24 packets of one message come 4 cycles apart, line A loses every second one, `cfg_ab_hold` is 600, and line B is so much behind and loses one that line A has:
+
+| Line B behind | 200 cycles | 220 | 300 | 400 |
+|---|---|---|---|---|
+| Messages that go missing if line B has lost them, although line A brought them | none | 17 | 17, 19, 21 | 17, 19, 21, 23 |
+
+- The hold FIFO has room for 256 messages and holds fewer than 24. The RTL before the change loses none. The packets count in `cnt_ab_wrong_a`, whose comment says "or, rare, because too many were in doubt", and the message in `cnt_ab_lost`. [ITCH50.md](ITCH50.md) names one limit, 144 messages.
+- The weight is low: it takes a line that loses half of its packets and lines more than 1.3 us apart.
+
+**36. The wait that starts again.** A line that is ahead waits for a word in doubt of the other line, "`cfg_hold` cycles from then on" (`mdp_ab_arb.sv`). When the next packet contradicts that word the next word in doubt takes its place, and the wait starts at 0. In the test line A loses message 3 and
+goes on, 400 cycles from packet to packet; every packet of line B has a wrong number, each one smaller than the one before.
+
+- Message 4 is certain when 5 has come. It is used 6,807 cycles later, about 600 behind the last packet of line B, instead of 193 with the RTL before the change. The only bound is a queue that fills up, or the end of the wrong numbers.
+- Nothing is lost in the test. But the book stands still on a line that is right, and orders leave late, or do not leave. It takes a line that is broken in this special way: numbers that rise are finding 37, one constant distance is believed anyway.
+- Idea, not tried: start the wait again only if the one before has not run out for this word of the line that is ahead.
+
+**37. Any larger number is a witness.** The packet in doubt is confirmed by "a next packet at `cand_q` or behind it", however far behind. Before the change a number 128 or more ahead needed a next one less than 128 behind its end. So two packets of line A that are both wrong confirm each other as soon as the second number is
+larger, and the arbiter goes to the first one when line B has been silent for `cfg_ab_hold`. 20 packets of one message, a pause of 700 cycles between two, line B perfect and 30 cycles behind; packets 4 and 5 of line A say a number that is too high by:
+
+| Packet 4, packet 5 | b1c2464 | 93a0798, before |
+|---|---|---|
+| 1,000, 5,000 | **16 of 20 messages missing**, `cnt_ab_lost` 999 | none missing |
+| 10^12, 2 x 10^12 | **16 missing**, `cnt_ab_lost` 999,999,999,999 | none missing |
+| 5,000, 1,000 | none | none |
+| 1,000, 1,100 | 16 missing | 15 missing |
+
+- From there on everything that either line brings is old. It ends when the feed reaches the wrong number, for a large one never, or with a reset, which empties the book. `cnt_gap` goes up by one, and `cnt_ab_lost` jumps by the distance. With short pauses it waits for the first one longer than `cfg_ab_hold`.
+- One flipped bit in each of the two numbers, all 64 x 64 pairs, at pauses longer than `cfg_ab_hold`: messages are missing after 1,830, and 1,829 silence the design. Before the change 731 and 493.
+- How likely two wrong numbers in a row with right checksums are is not known. They need one cause, a device on the way that damages numbers and writes new checksums. Against exactly that line B is there.
+- Idea, tried on a copy: a later packet only confirms if it starts less than 2^FAR_W behind the end of the one in doubt, as before the change (one flop, `near_q <= (after[63:FAR_W] == '0)`, and `&& near_q` behind `past_q`). Then 70 pairs do harm instead of 1,830, and all 202,752 histories of 5 packets
+  with losses only are right. The price: with line B dead, a packet between two losses, the second one of 128 messages or more, is not used, as before the change. The author's tests, the proofs and the timing were not tried with it.
+- This one was found by accident, by the first history that was played for finding 36, so it has no criterion from before the run. The promises and suspicions for 33 to 36 were written down before (10fc14b), and none was changed; 33 was too narrow and got its second half. A second opinion from `agy` was not to be had (quota).
+
 *Smaller points*, all in [CLAIMS.md](CLAIMS.md): the limit of 213 orders (finding 10) still stands in the README; "no order leaves until it trades again" leaves out orders that are already in the queue; the sentence on the
 229 orders due leaves out 7 that nobody asked for.
 
 ## Checked without a finding
+
+- **Losses on two lines, apart from findings 33 to 37**: with the second witness of b1c2464 every message that comes intact on at least one line reaches the book, once, in order and unaltered, if packets are only lost or damaged. `make -C tests/witness check` [simulation, the whole design with a small book]:
+  - Every history of 5 packets (each one a heartbeat or 2 messages, each one lost or not on each line, six timings, and line B dead): 202,752. Every one of 6 packets of one message: 1,597,440 (`LONG=1`). 29,400 random ones of 40 packets with bursts, damaged packets and lines up to 200 cycles apart, with other
+    seeds than the regular run: no difference. Two heartbeats at the end are part of every history; without them a last packet behind a loss waits, as the author's own xfail says.
+  - The counters agree with the feed in all of them: messages used + `cnt_ab_lost` = messages sent, `cnt_ab_miss_a/b` = the holes of each line, `cnt_ab_wrong_a/b` = 0, `cnt_gap` = 0 exactly if nothing was lost. The RTL before the change left 50,592 of the 202,752 with a loss that no counter had (finding 17).
+  - 163,411 wrong numbers of line A that are not next to a loss, many in one run, next to a perfect line B: no harm. If both lines lose the same packet, the next message is used 8 cycles behind the end of the second copy, before the change 6.
+  - Would it notice a wrong design? 20 of 20 planted faults (`make -C tests/witness faults`), with the checks in the RTL compiled out. Six of the first 21 passed at first: one could never have shown and was dropped, two were moved to the line that lies, and for all five the bench got more traffic.
+  - Corrected after the first runs, all in the bench: it stopped too early where the waits for several holes add up, and its book was smaller than the design allows; with an allowed size every count was the same.
+  - Not covered: histories longer than 6 packets other than at random, lines whose clocks drift (`tests/lines` has them), `cfg_ab_hold` = 0, two clocks for the core, more than 144 waiting messages, packets that overtake each other apart from one case, wrong numbers on both lines, metastability, timing: there is no Vivado run of this RTL yet.
+
+- **The latencies that the hardware reports, apart from findings 31 and 32**: every one is the time that passes on the ports. `make -C tests/latency check` [simulation, RTL of 34f03d9; one clock, two clocks, two receive lines, both]. The entries for `tests/send` below left the values out:
+  - 48 random runs: 942,452 orders, 904,239 values (an order in the very cycle of a clear has none, as documented). With one line each value is exact to 1/256 ns. With two lines the stamp is 3 to 4 cycles behind the edge of the line, as ITCH50.md says; a line that is faster than `clk` adds up to 1 ps for each beat of its frame.
+    4,819,837 more values in 128 longer runs with other seeds: no difference.
+  - Minimum, maximum, sum, count, last value and all 64 bins, read through the port after each burst (24,361 times), are those of the orders since the last `stat_clear`. 90,450 clears, 38,213 of them in the cycle in which the MAC takes an order and 5,311 in the one behind it: an order is in all of the statistics or in none.
+  - Came up at least 1,857 times in each build: an Add, a Replace and the first message behind a halt as the cause, damaged and repeated packets, a MAC that is not ready, a trim that changes and a clock that comes round while the order is on its way, the kill switch. With one line also orders that waited for more than 100 cycles.
+  - Would it notice a wrong design? 31 of 31 planted faults (`make -C tests/latency faults`), two of them in two builds. One shows only when the MAC stands still for 17 ms, and one, a latency for an order that was cut, only in the 3 of 9 runs that use the kill switch.
+  - Corrected after the first run, all in the bench: the order of its causes, a read enable that stayed up, a clear in the middle of the comparison, frames without a gap, and lines that drifted further apart than `cfg_ab_hold`, which lost messages as ITCH50.md says it does. The bench now fails if a message is lost or the lines are too far apart.
+  - Not covered: with two lines, which of two intact copies a stamp belongs to if both would fit (either passes); two reads of the histogram at once; counters that come round; the board, so MAC, PHY and transceiver are in none of these numbers; metastability.
 
 - **Settings that change without a reset, apart from finding 30**: while the design is idle, a new value acts on every message that comes later and on nothing else. `make -C tests/settings check` [simulation; RTL of 1b67452, and again with the hold FIFO of 34f03d9]. The proofs of `tests/trigger` and `tests/epoch`
   take most settings for fixed while running, and the other random benches of the audit set them once for each reset:
