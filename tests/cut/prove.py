@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__))
 BUILD = os.path.join(HERE, "build")
 SRC = os.environ["SRC"]
-CUT = "mdp_itch_book mdp_itch_unit mdp_itch_frame mdp_pkt_fifo mdp_ouch_rx mdp_lat_hist mdp_ptp_rtc mdp_rst_sync mdp_sync2 mdp_async_fifo mdp_rx_cdc mdp_ab_arb".split()      # cut out: their outputs are free
+CUT = "mdp_itch_book mdp_itch_unit mdp_itch_frame mdp_pkt_fifo mdp_ouch_rx mdp_lat_hist mdp_ptp_rtc mdp_rst_sync mdp_sync2 mdp_async_fifo mdp_rx_cdc mdp_ab_trust mdp_ab_arb".split()      # cut out: their outputs are free
 REAL = "mdp_itch_top mdp_ouch_tx mdp_tx_fifo mdp_fifo".split()
 TOP, TX, TXQ = "mdp_itch_top", "mdp_ouch_tx", "mdp_tx_fifo"
 SIZES = {"one": (0, 0), "two": (1, 0), "lines": (0, 1)}                          # ASYNC_CORE, AB

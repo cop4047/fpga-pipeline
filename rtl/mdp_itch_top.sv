@@ -10,7 +10,8 @@
 //                                                                 mdp_ab_arb -> mdp_itch_book -> ...
 //   sb_axis (clk_b) -> mdp_rx_cdc -> mdp_itch_frame -> hold FIFO -/
 //
-//   The first intact copy of every message is used, and what one line loses the other one brings.  Everything behind mdp_rx_cdc runs on `clk`.
+//   The first intact copy of every message is used, and what one line loses the other one brings.  A packet that does not continue its own line, because one is lost in
+//   front of it or because its number is wrong, waits in the hold FIFO for a second witness: the next packet of the line, or the other line (mdp_ab_trust).  Everything behind mdp_rx_cdc runs on `clk`.
 //   A message is stamped behind that crossing, so the latency the hardware reports leaves the crossing out.
 //   All clocks have to run while `rst` is high, for at least three periods of the slowest one.
 //
@@ -63,6 +64,7 @@ module mdp_itch_top #(
     parameter int ASYNC_CORE = 0,
     parameter int AB         = 0,        // 1: two receive lines, see above
     parameter int FAR_W      = 7,        // a packet 2^FAR_W or more messages ahead is not used before the next one confirms it: see mdp_itch_frame
+    parameter int TAG_W      = 3,        // AB = 1: 2^TAG_W - 1 packets in doubt can wait on one line, see mdp_ab_trust
     parameter int TS_W       = 40       // timestamp = rtc[63 -: TS_W]: 32 bits of ns + 8 fractional bits
 ) (
     input  logic        clk,            // network clock (156.25 MHz for 10G)
@@ -183,7 +185,7 @@ module mdp_itch_top #(
     output logic [31:0] cnt_hb,
     output logic [31:0] cnt_eos,
     output logic [31:0] cnt_gap,
-    output logic [31:0] cnt_far,         // intact packets that were not used, because their sequence number was too far ahead to be believed
+    output logic [31:0] cnt_far,         // intact packets whose sequence number was too far ahead to be believed when they came.  AB = 0: they were not used
     output logic [31:0] cnt_dup,
     output logic [31:0] cnt_trunc,
     output logic [31:0] cnt_msg,
@@ -200,6 +202,8 @@ module mdp_itch_top #(
     output logic [31:0] cnt_ab_miss_a,   // times line A was found to have lost something (the other one may have had it)
     output logic [31:0] cnt_ab_miss_b,
     output logic [63:0] cnt_ab_lost,     // messages that came on neither line, or too late
+    output logic [31:0] cnt_ab_wrong_a,  // intact packets of line A that were not used, because the next one contradicted their number (or, rare, because too many were in doubt)
+    output logic [31:0] cnt_ab_wrong_b,
     output logic [31:0] cnt_ab_cut_a,    // frames of line A that did not fit through its crossing (clk_a domain): clk_a is too fast
     output logic [31:0] cnt_ab_cut_b,    // (clk_b domain)
     output logic [31:0] cnt_ox_pkt,      // UFO packets used, heartbeats included
@@ -266,14 +270,20 @@ module mdp_itch_top #(
     logic [TS_W-1:0] f_ts;
     /* verilator lint_off UNUSEDSIGNAL */
     logic [319:0] f_data;          // only bytes 0..35 are used by the book
-    logic [63:0]  f_num;           // AB = 1 only
+    logic [63:0]  f_num;           // AB = 1 only, up to here
+    logic         f_doubt, fa_yes, fa_no, fa_new, fa_drop, fa_say, fa_rep, fa_vld;
+    logic [63:0]  fa_num;
     /* verilator lint_on UNUSEDSIGNAL */
+    logic             fa_full;
+    logic [TAG_W-1:0] fa_tag;
 
-    mdp_itch_frame #(.TS_W(TS_W), .FAR_W(FAR_W)) u_frame (
+    mdp_itch_frame #(.TS_W(TS_W), .FAR_W(FAR_W), .WITNESS(AB)) u_frame (
         .clk(clk), .rst(rst_n), .cfg_dport(cfg_md_dport), .cfg_session(cfg_session),
         .s_tdata(a_tdata), .s_tkeep(a_tkeep), .s_tvalid(a_tvalid), .s_tlast(a_tlast), .s_tuser(a_tuser),
         .ts_now(ts_now),
         .m_valid(f_valid), .m_len(f_len), .m_ts(f_ts), .m_data(f_data), .m_num(f_num), .m_commit(f_commit), .m_abort(f_abort),
+        .w_full(fa_full), .m_doubt(f_doubt), .w_yes(fa_yes), .w_no(fa_no), .w_new(fa_new), .w_drop(fa_drop),
+        .w_say(fa_say), .w_rep(fa_rep), .w_vld(fa_vld), .w_num(fa_num),
         .ev_good(ev_good), .ev_bad(ev_bad), .ev_hb(ev_hb), .ev_eos(ev_eos),
         .ev_gap(ev_gap), .ev_far(ev_far), .ev_trunc(ev_trunc), .ev_msg(ev_msg), .ev_dup(ev_dup)
     );
@@ -284,9 +294,9 @@ module mdp_itch_top #(
     // Depth: a frame of 1,514 bytes has room for 103 blocks of the shortest legal length (12 + 2 bytes).  While the next frame brings a
     // message at most every 1.75 cycles the book takes one per cycle, so on one clock 128 places are never exceeded.  A jumbo frame
     // with more than 128 messages loses the rest of them, counted in cnt_ovf.
-    // AB = 1: twice as deep, because messages also wait here for the other line, and each one brings its number along.
+    // AB = 1: twice as deep, because messages also wait here for the other line, and each one brings its number along, and whether that is in doubt.
     localparam int MW = TS_W + 304;
-    localparam int HW = (AB != 0) ? MW + 64 : MW;
+    localparam int HW = (AB != 0) ? MW + 64 + TAG_W + 1 : MW;
     localparam int HQ_AW = (AB != 0) ? MSGQ_AW + 1 : MSGQ_AW;
     logic              mq_ovf, hold_valid, hold_rd;
     logic [MSGQ_AW:0]  hold_count;
@@ -299,7 +309,7 @@ module mdp_itch_top #(
 
     mdp_pkt_fifo #(.W(HW), .AW(HQ_AW)) u_hold (
         .clk(clk), .rst(rst_n),
-        .wr_en(f_valid), .wr_data(HW'({f_num, f_word})), .wr_commit(f_commit), .wr_abort(f_abort),
+        .wr_en(f_valid), .wr_data(HW'({f_doubt, fa_tag, f_num, f_word})), .wr_commit(f_commit), .wr_abort(f_abort),
         .rd_valid(ha_valid), .rd_data(ha_word), .rd_en(ha_rd),
         .count(ha_count), .ovf(mq_ovf)
     );
@@ -317,6 +327,9 @@ module mdp_itch_top #(
         logic [TS_W-1:0] bf_ts;
         logic [HQ_AW:0]  hb_count;
         logic [HW-1:0]   hb_word;
+        logic            bf_doubt, fb_yes, fb_no, fb_new, fb_drop, fb_say, fb_rep, fb_vld, fb_full, a_pend, a_dead, b_pend, b_dead, a_trust, b_trust, wrong_a, wrong_b;
+        logic [TAG_W-1:0] fb_tag;
+        logic [63:0]     fb_num;
         /* verilator lint_off UNUSEDSIGNAL */
         logic [319:0]  bf_data;                      // as f_data
         /* verilator lint_on UNUSEDSIGNAL */
@@ -331,18 +344,20 @@ module mdp_itch_top #(
             .clk(clk), .rst(rst_n), .m_tdata(b_tdata), .m_tkeep(b_tkeep), .m_tvalid(b_tvalid), .m_tlast(b_tlast), .m_tuser(b_tuser)
         );
         /* verilator lint_off PINCONNECTEMPTY */
-        mdp_itch_frame #(.TS_W(TS_W), .FAR_W(FAR_W)) u_frame_b (
+        mdp_itch_frame #(.TS_W(TS_W), .FAR_W(FAR_W), .WITNESS(1)) u_frame_b (
             .clk(clk), .rst(rst_n), .cfg_dport(cfg_md_dport), .cfg_session(cfg_session),
             .s_tdata(b_tdata), .s_tkeep(b_tkeep), .s_tvalid(b_tvalid), .s_tlast(b_tlast), .s_tuser(b_tuser),
             .ts_now(ts_now),
             .m_valid(bf_valid), .m_len(bf_len), .m_ts(bf_ts), .m_data(bf_data), .m_num(bf_num), .m_commit(bf_commit), .m_abort(bf_abort),
+            .w_full(fb_full), .m_doubt(bf_doubt), .w_yes(fb_yes), .w_no(fb_no), .w_new(fb_new), .w_drop(fb_drop),
+            .w_say(fb_say), .w_rep(fb_rep), .w_vld(fb_vld), .w_num(fb_num),
             .ev_good(eb_good), .ev_bad(eb_bad), .ev_hb(eb_hb), .ev_eos(eb_eos),
             .ev_gap(eb_gap), .ev_far(eb_far), .ev_trunc(eb_trunc), .ev_msg(), .ev_dup(eb_dup)
         );
         /* verilator lint_on PINCONNECTEMPTY */
         mdp_pkt_fifo #(.W(HW), .AW(HQ_AW)) u_hold_b (
             .clk(clk), .rst(rst_n),
-            .wr_en(bf_valid), .wr_data(HW'({bf_num, bf_ts, bf_len, bf_data[319:32]})), .wr_commit(bf_commit), .wr_abort(bf_abort),
+            .wr_en(bf_valid), .wr_data({bf_doubt, fb_tag, bf_num, bf_ts, bf_len, bf_data[319:32]}), .wr_commit(bf_commit), .wr_abort(bf_abort),
             .rd_valid(hb_valid), .rd_data(hb_word), .rd_en(hb_rd),
             .count(hb_count), .ovf(bf_ovf)
         );
@@ -352,10 +367,24 @@ module mdp_itch_top #(
             pa_q <= ha_count >= (HQ_AW+1)'(PRESS);
             pb_q <= hb_count >= (HQ_AW+1)'(PRESS);
         end
-        mdp_ab_arb #(.W(MW)) u_arb (
+        // the head word on each line says whether it is in doubt, and by which tag
+        mdp_ab_trust #(.TAG_W(TAG_W)) u_trust_a (
+            .clk(clk), .rst(rst_n), .w_yes(fa_yes), .w_no(fa_no), .w_new(fa_new), .tag(fa_tag), .full(fa_full),
+            .empty(ha_count == '0), .h_doubt(ha_valid && ha_word[HW-1]), .h_tag(ha_word[HW-2 -: TAG_W]), .h_rd(ha_rd), .trust(a_trust),
+            .h_pend(a_pend), .h_dead(a_dead), .ev_dead(wrong_a)
+        );
+        mdp_ab_trust #(.TAG_W(TAG_W)) u_trust_b (
+            .clk(clk), .rst(rst_n), .w_yes(fb_yes), .w_no(fb_no), .w_new(fb_new), .tag(fb_tag), .full(fb_full),
+            .empty(hb_count == '0), .h_doubt(hb_valid && hb_word[HW-1]), .h_tag(hb_word[HW-2 -: TAG_W]), .h_rd(hb_rd), .trust(b_trust),
+            .h_pend(b_pend), .h_dead(b_dead), .ev_dead(wrong_b)
+        );
+        mdp_ab_arb #(.W(MW), .CMP(MW - TS_W)) u_arb (          // the time stamp in front is that of this line
             .clk(clk), .rst(rst_n), .cfg_hold(cfg_ab_hold),
-            .a_valid(ha_valid), .a_num(ha_word[HW-1:MW]), .a_data(ha_word[MW-1:0]), .a_press(pa_q), .a_rd(ha_rd),
-            .b_valid(hb_valid), .b_num(hb_word[HW-1:MW]), .b_data(hb_word[MW-1:0]), .b_press(pb_q), .b_rd(hb_rd),
+            .a_valid(ha_valid), .a_num(ha_word[MW +: 64]), .a_data(ha_word[MW-1:0]), .a_press(pa_q), .a_rd(ha_rd),
+            .a_pend(a_pend), .a_dead(a_dead), .a_live(ev_good), .a_say(fa_say), .a_say_rep(fa_rep), .a_say_vld(fa_vld), .a_say_num(fa_num),
+            .b_valid(hb_valid), .b_num(hb_word[MW +: 64]), .b_data(hb_word[MW-1:0]), .b_press(pb_q), .b_rd(hb_rd),
+            .b_pend(b_pend), .b_dead(b_dead), .b_live(eb_good), .b_say(fb_say), .b_say_rep(fb_rep), .b_say_vld(fb_vld), .b_say_num(fb_num),
+            .a_trust(a_trust), .b_trust(b_trust),
             .o_valid(hold_valid), .o_data(hold_word), .o_rd(hold_rd),
             .ev_a(ab_use_a), .ev_b(ab_use_b), .ev_old(ab_old), .ev_jump(ab_jump), .lost(cnt_ab_lost)
         );
@@ -369,8 +398,10 @@ module mdp_itch_top #(
         assign hold_count = hm_q;
         always_ff @(posedge clk) begin
             if (rst_n) begin
-                cnt_ab_use_a <= '0; cnt_ab_use_b <= '0; cnt_ab_miss_a <= '0; cnt_ab_miss_b <= '0;
+                cnt_ab_use_a <= '0; cnt_ab_use_b <= '0; cnt_ab_miss_a <= '0; cnt_ab_miss_b <= '0; cnt_ab_wrong_a <= '0; cnt_ab_wrong_b <= '0;
             end else begin
+                cnt_ab_wrong_a <= cnt_ab_wrong_a + 32'(wrong_a) + 32'(fa_drop);
+                cnt_ab_wrong_b <= cnt_ab_wrong_b + 32'(wrong_b) + 32'(fb_drop);
                 if (ab_use_a) cnt_ab_use_a  <= cnt_ab_use_a  + 32'd1;
                 if (ab_use_b) cnt_ab_use_b  <= cnt_ab_use_b  + 32'd1;
                 if (ev_gap)   cnt_ab_miss_a <= cnt_ab_miss_a + 32'd1;
@@ -392,6 +423,8 @@ module mdp_itch_top #(
         assign {bf_commit, bf_abort, bf_ovf, eb_good, eb_bad, eb_hb, eb_eos, eb_far, eb_trunc} = '0;
         assign eb_dup = '0;
         assign {ab_use_a, ab_use_b, ab_jump, ab_old} = '0;
+        assign {fa_full, fa_tag} = '0;
+        assign {cnt_ab_wrong_a, cnt_ab_wrong_b} = '0;
         assign {cnt_ab_use_a, cnt_ab_use_b, cnt_ab_miss_a, cnt_ab_miss_b, cnt_ab_lost, cnt_ab_cut_a, cnt_ab_cut_b} = '0;
     end
 

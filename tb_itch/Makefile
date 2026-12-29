@@ -86,7 +86,7 @@ ifneq ($(filter pipeline ab exec,$(TOP)),)
 VERILOG_SOURCES += $(RTL_DIR)/mdp_fifo.sv $(RTL_DIR)/mdp_pkt_fifo.sv $(RTL_DIR)/mdp_itch_book.sv $(RTL_DIR)/mdp_ouch_tx.sv $(RTL_DIR)/mdp_tx_fifo.sv \
                    $(RTL_DIR)/mdp_sync2.sv $(RTL_DIR)/mdp_async_fifo.sv $(RTL_DIR)/mdp_rst_sync.sv \
                    $(RTL_DIR)/mdp_ptp_rtc.sv $(RTL_DIR)/mdp_lat_stats.sv $(RTL_DIR)/mdp_lat_hist.sv \
-                   $(RTL_DIR)/mdp_rx_cdc.sv $(RTL_DIR)/mdp_ab_arb.sv $(RTL_DIR)/mdp_ouch_rx.sv $(RTL_DIR)/mdp_order_track.sv $(RTL_DIR)/mdp_itch_top.sv
+                   $(RTL_DIR)/mdp_rx_cdc.sv $(RTL_DIR)/mdp_ab_trust.sv $(RTL_DIR)/mdp_ab_arb.sv $(RTL_DIR)/mdp_ouch_rx.sv $(RTL_DIR)/mdp_order_track.sv $(RTL_DIR)/mdp_itch_top.sv
 endif
 ifeq ($(TOP),book)
 VERILOG_SOURCES = $(RTL_DIR)/mdp_itch_book.sv

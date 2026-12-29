@@ -11,7 +11,7 @@ REV  ?= de150da
 SRC  := $(if $(wildcard $(ROOT)/rtl/mdp_ab_arb.sv),$(ROOT)/rtl,build/$(REV)/rtl)
 PY   := python3 -B
 FOLDERS ?= $(sort $(wildcard $(ROOT)/tests/moonshot/out/real/*/ $(ROOT)/tests/moonshot/out/other/*/))
-NAMES := mdp_fifo mdp_pkt_fifo mdp_sync2 mdp_async_fifo mdp_rst_sync mdp_ptp_rtc mdp_lat_stats mdp_lat_hist mdp_itch_unit mdp_itch_frame mdp_itch_book mdp_ouch_tx mdp_tx_fifo mdp_rx_cdc mdp_ab_arb $(if $(wildcard $(ROOT)/rtl/mdp_ouch_rx.sv),mdp_ouch_rx mdp_order_track) mdp_itch_top
+NAMES := mdp_fifo mdp_pkt_fifo mdp_sync2 mdp_async_fifo mdp_rst_sync mdp_ptp_rtc mdp_lat_stats mdp_lat_hist mdp_itch_unit mdp_itch_frame mdp_itch_book mdp_ouch_tx mdp_tx_fifo mdp_rx_cdc mdp_ab_trust mdp_ab_arb $(if $(wildcard $(ROOT)/rtl/mdp_ouch_rx.sv),mdp_ouch_rx mdp_order_track) mdp_itch_top
 RTL  := $(NAMES:%=$(SRC)/%.sv)
 # lines, FAR_W.  "believe": a packet is only doubted from 65,536 messages on, the control that shows where a loss comes from
 two     := 1 7

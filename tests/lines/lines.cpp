@@ -5,7 +5,7 @@
 //
 //   lines outage <messages per packet> <packets that A loses in a row> <packets that B loses right behind them>
 //   lines silence <heartbeats>        both lines lose the last packet, then only heartbeats come
-//   lines random <seed> <packets>     both lines lose packets in bursts, some arrive damaged, with heartbeats in between and one line up to 200 cycles behind
+//   lines random <seed> <packets> [1]  1: one heartbeat on each line at the very end, as a real feed sends after a second of silence.  Both lines lose packets in bursts, some arrive damaged, with heartbeats in between and one line up to 200 cycles behind
 //   lines number <k> <gap> <heartbeat>    line B is perfect; one packet of line A, intact, says a number that is k too high.  gap: cycles between two packets.  heartbeat 1: the wrong packet has no message
 //   lines clock <beat> <back>         line B is perfect; line A's clock stops while beat number <beat> of a packet is on s_axis, so that this one and the rest never arrive (0: the last beat of the packet in front); back: network cycles until it runs again, with the start of a new packet, 0: never
 //   lines endless <beats>             line B is perfect; line A sends one packet that does not end for so long, full of messages that line B does not have; at its end the MAC finds it damaged
@@ -195,7 +195,7 @@ int silence(unsigned beats) {
     return 0;
 }
 
-int random_lines(u64 seed, unsigned packets) {
+int random_lines(u64 seed, unsigned packets, bool closing) {
     std::mt19937_64 rng(seed);
     auto below = [&](u64 n) { return rng() % n; };
     Bench b; Feed feed; std::set<u64> due; u64 t = 0;
@@ -210,6 +210,10 @@ int random_lines(u64 seed, unsigned packets) {
         for (int s = 0; s < 2; s++) b.q[s].push_back({t + (s == late ? lag : 0), f, fate[s]});
         if (fate[0] == OK || fate[1] == OK) due.insert(feed.has.back().begin(), feed.has.back().end());
         t += length(f) + 30 + below(60);
+    }
+    if (closing) {                                                             // it decides about a last packet that came behind a hole: nothing else can
+        const Bytes* f = feed.heartbeat();
+        b.q[0].push_back({t, f, OK}); b.q[1].push_back({t + 100, f, OK});
     }
     b.finish();
     const Verdict v = judge(b, due);
@@ -371,7 +375,7 @@ int main(int argc, char** argv) {
     auto n = [&](int i) { return i < argc ? std::strtoull(argv[i], nullptr, 10) : 0ull; };
     if (what == "outage" && argc == 5) return outage(unsigned(n(2)), unsigned(n(3)), unsigned(n(4)));
     if (what == "silence" && argc == 3) return silence(unsigned(n(2)));
-    if (what == "random" && argc == 4) return random_lines(n(2), unsigned(n(3)));
+    if (what == "random" && (argc == 4 || argc == 5)) return random_lines(n(2), unsigned(n(3)), n(4));
     if (what == "number" && argc == 5) return wrong_number(n(2), unsigned(n(3)), n(4));
     if (what == "clock" && argc == 4) return broken_clock(unsigned(n(2)), unsigned(n(3)));
     if (what == "endless" && argc == 3) return endless(unsigned(n(2)));

@@ -11,7 +11,7 @@
 # Generated files go to build/, build_asserted/ and out/ (ignored by git).
 ROOT   := $(abspath $(CURDIR)/../..)
 RTL    := $(addprefix $(ROOT)/rtl/,mdp_fifo.sv mdp_pkt_fifo.sv mdp_sync2.sv mdp_async_fifo.sv mdp_rst_sync.sv mdp_ptp_rtc.sv mdp_lat_stats.sv mdp_lat_hist.sv mdp_itch_unit.sv \
-            mdp_itch_frame.sv mdp_itch_book.sv mdp_ouch_tx.sv mdp_tx_fifo.sv mdp_rx_cdc.sv mdp_ab_arb.sv mdp_ouch_rx.sv mdp_order_track.sv mdp_itch_top.sv)
+            mdp_itch_frame.sv mdp_itch_book.sv mdp_ouch_tx.sv mdp_tx_fifo.sv mdp_rx_cdc.sv mdp_ab_trust.sv mdp_ab_arb.sv mdp_ouch_rx.sv mdp_order_track.sv mdp_itch_top.sv)
 # the stocks with a halt or pause after 9:30 in the file of 28 November 2025 up to 10:03, without test stocks; for another file take them from the table
 HALTED := ADTX BDCX IPST KTTA LRGC NCIQ NXTT SMX ZBAI
 PY     := python3 -B
